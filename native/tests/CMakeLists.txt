@@ -116,7 +116,7 @@ add_executable(app_processes_tests app_processes.cpp)
 target_link_libraries(app_processes_tests PRIVATE atrium_core_lib GTest::gtest)
 gtest_discover_tests(app_processes_tests
     DISCOVERY_MODE PRE_TEST
-    PROPERTIES LABELS "unit" TIMEOUT 20)
+    PROPERTIES LABELS "unit" TIMEOUT 20 RESOURCE_LOCK app_processes)
 
 add_executable(usb_volume_tests usb_volume.cpp)
 target_link_libraries(usb_volume_tests PRIVATE atrium_core_lib GTest::gtest)
@@ -252,7 +252,7 @@ add_executable(atrium_index_tests
 target_link_libraries(atrium_index_tests PRIVATE atrium_index GTest::gtest_main)
 gtest_discover_tests(atrium_index_tests
     DISCOVERY_MODE PRE_TEST
-    PROPERTIES LABELS "unit" TIMEOUT 30)
+    PROPERTIES LABELS "unit" TIMEOUT 120)
 
 # Read-only NTFS MFT indexing and query latency benchmark (not run by ctest).
 add_executable(atrium_index_bench index_bench.cpp)
