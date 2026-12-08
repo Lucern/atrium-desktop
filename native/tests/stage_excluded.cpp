@@ -20,6 +20,8 @@ TEST(StageExcludedTest, AumidsMatchByPrefix)
 TEST(StageExcludedTest, WindowKeysMatchTheirApp)
 {
     EXPECT_TRUE(StageAppExcluded({L"wechat.exe"}, L"d:\\apps\\wechat\\wechat.exe|2a4")) << "a per-window key must match by its app key";
+    EXPECT_TRUE(StageAppExcluded({L"wechat.exe"}, L"d:\\apps\\wechat\\wechat.exe#pid:1234")) << "a per-instance messenger key must match by its base app key";
+    EXPECT_TRUE(StageAppExcluded({L"wechat.exe"}, L"d:\\apps\\wechat\\wechat.exe#pid:1234|2a4")) << "a per-instance window key must match by its base app key";
     EXPECT_TRUE(StageAppExcluded({L"microsoft.screensketch_"}, L"microsoft.screensketch_8wekyb3d8bbwe!app|2a4"))
         << "a packaged window key must match its package prefix";
 }

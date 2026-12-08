@@ -474,4 +474,29 @@ TEST_F(BarPainterRenderTest, EdgeCasesEmptySceneAndTinyTarget)
     EXPECT_TRUE(tinyImg.AllPremultipliedValid());
 }
 
+TEST_F(BarPainterRenderTest, DrawsSpotlightExtraMagnifier)
+{
+    const float scale = 1.f;
+    BarScene withoutSpotlight;
+    withoutSpotlight.edge = BarEdge::Bottom;
+    withoutSpotlight.scale = scale;
+    withoutSpotlight.windowW = static_cast<float>(kDefaultWidth);
+    withoutSpotlight.windowH = static_cast<float>(kDefaultHeight);
+    withoutSpotlight.bar = D2D1::RectF(14.f, 16.f, 300.f, 74.f);
+    withoutSpotlight.plateRadius = 10.f;
+
+    BarScene withSpotlight = withoutSpotlight;
+    const SceneItem item = MakeSlotItem(L"#spotlight", 72.f, 36.f, scale);
+    withSpotlight.extras.push_back(item);
+
+    const BgraImage baseImg =
+        DrawSceneToImage(withoutSpotlight, Ink{0.0f, 0.0f}, L"12:34", L"04/12", L"no-sp", AdvanceFrames(withoutSpotlight, 1000.0, 5, 16.0), true);
+    InitSurface(kDefaultWidth, kDefaultHeight);
+    const BgraImage spImg = DrawSceneToImage(withSpotlight, Ink{0.0f, 0.0f}, L"12:34", L"04/12", L"sp", AdvanceFrames(withSpotlight, 1000.0, 5, 16.0), true);
+    EXPECT_TRUE(spImg.AllPremultipliedValid());
+    const PixelRect slot = ToPixelRect(item.icon);
+    EXPECT_GT(CountDifferingPixels(baseImg, spImg, slot, true), 20);
+    EXPECT_EQ(CountDifferingPixels(baseImg, spImg, slot, false), 0);
+}
+
 } // namespace atrium::render_test

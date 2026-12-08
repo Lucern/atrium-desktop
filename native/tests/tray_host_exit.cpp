@@ -1,4 +1,5 @@
 #include "shell/tray_host.h"
+#include "shell/tray_host_wire.h"
 
 #include <gtest/gtest.h>
 
@@ -229,6 +230,54 @@ TEST(TrayHostYieldPolicyTest, RapidShellPidChurnAcrossZeroGapEntersCooldown)
     EXPECT_TRUE(policy.OnShellPid(400, false, false, t));
     EXPECT_EQ(policy.pidChurns, 0);
     EXPECT_EQ(policy.Reason(), TrayHostYieldReason::None);
+}
+
+TEST(TrayHostExitTest, QueryShellIconRectWireFormat)
+{
+    RECT empty{};
+    EXPECT_FALSE(tray_wire::QueryShellIconRect(nullptr, nullptr, 0, nullptr, empty));
+
+    WNDCLASSEXW wc{sizeof(wc)};
+    wc.lpfnWndProc = [](HWND h, UINT m, WPARAM w, LPARAM l) -> LRESULT {
+        if (m == WM_COPYDATA) {
+            const auto* cds = reinterpret_cast<const COPYDATASTRUCT*>(l);
+            if (cds && cds->dwData == 3 && cds->cbData >= sizeof(tray_wire::NotifyIconIdentifier32)) {
+                const auto* id = static_cast<const tray_wire::NotifyIconIdentifier32*>(cds->lpData);
+                if (w == tray_wire::kBypassHostQueryWParam && id->signature == tray_wire::kSignature && id->uID == 77) {
+                    if (id->message == 1)
+                        return MAKELONG(100, 200);
+                    if (id->message == 2)
+                        return MAKELONG(24, 24);
+                }
+                if (w == tray_wire::kBypassHostQueryWParam && id->signature == tray_wire::kSignature && id->uID == 78) {
+                    if (id->message == 1)
+                        return MAKELONG(static_cast<WORD>(static_cast<SHORT>(-100)), static_cast<WORD>(static_cast<SHORT>(-50)));
+                    if (id->message == 2)
+                        return MAKELONG(24, 32);
+                }
+            }
+            return 0;
+        }
+        return DefWindowProcW(h, m, w, l);
+    };
+    wc.hInstance = GetModuleHandleW(nullptr);
+    wc.lpszClassName = L"AtriumWireIconRectTest";
+    RegisterClassExW(&wc);
+    HWND mockShell = CreateWindowExW(0, wc.lpszClassName, L"", 0, 0, 0, 0, 0, HWND_MESSAGE, nullptr, wc.hInstance, nullptr);
+    ASSERT_NE(mockShell, nullptr);
+
+    RECT got{};
+    EXPECT_TRUE(tray_wire::QueryShellIconRect(mockShell, mockShell, 77, nullptr, got));
+    EXPECT_TRUE(got.left == 100 && got.top == 200 && got.right == 124 && got.bottom == 224);
+
+    RECT neg{};
+    EXPECT_TRUE(tray_wire::QueryShellIconRect(mockShell, mockShell, 78, nullptr, neg));
+    EXPECT_TRUE(neg.left == -100 && neg.top == -50 && neg.right == -76 && neg.bottom == -18);
+
+    RECT missing{};
+    EXPECT_FALSE(tray_wire::QueryShellIconRect(mockShell, mockShell, 88, nullptr, missing));
+    DestroyWindow(mockShell);
+    UnregisterClassW(wc.lpszClassName, wc.hInstance);
 }
 
 } // namespace

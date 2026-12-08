@@ -64,6 +64,89 @@ bool FullScreenInFront(HMONITOR monitor);
 // True when an auto-hidden bar or menu bar must stay hidden at the monitor's edge (an exclusive
 // or fullscreen game, or a topmost capture/screenshot overlay covering the monitor).
 bool BlocksEdgeReveal(HMONITOR monitor);
+
+inline constexpr ULONGLONG kFullscreenEdgeDwellMs = 200;
+
+enum class EdgeSummonVerdict { Blocked, Immediate, Dwell };
+
+struct EdgeSummonInput {
+    bool cursorShowing = true;
+    bool cursorConfined = false;
+    bool buttonDownOrCaptured = false;
+    bool exclusiveD3d = false;
+    bool topmostNonAllowlistedCover = false;
+    bool hasFullscreenWindow = false;
+    bool fullscreenIsGame = false;
+    bool fullscreenAllowlisted = false;
+};
+
+struct EdgeDwellState {
+    bool active = false;
+    ULONGLONG sinceMs = 0;
+    void Reset()
+    {
+        active = false;
+        sinceMs = 0;
+    }
+};
+
+// #342: remote-control mode uses a 6 px edge strip so synthesized pointer edges remain reachable.
+inline int EdgeSummonThicknessPx(bool remoteVisible, float scale)
+{
+    const float clamped = std::max(scale, 0.5f);
+    return remoteVisible ? std::max(int(std::lround(6.f * clamped)), 6) : std::max(int(std::lround(2.f * clamped)), 2);
+}
+
+inline bool IsCursorRectConfined(const RECT& clip, const RECT& virtualScreen, const RECT& monitorBounds)
+{
+    if (clip.right <= clip.left || clip.bottom <= clip.top)
+        return true;
+    const RECT& bound = (virtualScreen.right > virtualScreen.left && virtualScreen.bottom > virtualScreen.top) ? virtualScreen : monitorBounds;
+    if (bound.right <= bound.left || bound.bottom <= bound.top)
+        return false;
+    return clip.left > bound.left || clip.top > bound.top || clip.right < bound.right || clip.bottom < bound.bottom;
+}
+
+inline EdgeSummonVerdict EvaluateMouseEdgeSummon(const EdgeSummonInput& in)
+{
+    // Layer 0: hard pointer/cursor blocks.
+    if (!in.cursorShowing || in.cursorConfined || in.buttonDownOrCaptured)
+        return EdgeSummonVerdict::Blocked;
+    // Layer 1: exclusive D3D, non-allowlisted topmost cover, or fullscreen app policy.
+    if (in.exclusiveD3d || in.topmostNonAllowlistedCover)
+        return EdgeSummonVerdict::Blocked;
+    if (!in.hasFullscreenWindow)
+        return EdgeSummonVerdict::Immediate;
+    if (in.fullscreenIsGame || !in.fullscreenAllowlisted)
+        return EdgeSummonVerdict::Blocked;
+    return EdgeSummonVerdict::Dwell;
+}
+
+inline bool EdgeDwellSatisfied(EdgeSummonVerdict verdict, EdgeDwellState& state, ULONGLONG nowMs, ULONGLONG dwellMs = kFullscreenEdgeDwellMs)
+{
+    if (verdict == EdgeSummonVerdict::Blocked) {
+        state.Reset();
+        return false;
+    }
+    if (verdict == EdgeSummonVerdict::Immediate) {
+        state.Reset();
+        return true;
+    }
+    if (!state.active) {
+        state.active = true;
+        state.sinceMs = nowMs;
+        return false;
+    }
+    return nowMs >= state.sinceMs && (nowMs - state.sinceMs) >= dwellMs;
+}
+
+// True when `exePathOrStem` is in the fullscreen mouse-edge-summon allowlist (browsers + ChatGPT).
+bool IsEdgeSummonAllowlistedExe(std::wstring_view exePathOrStem);
+// True when `window` is a non-game window owned by an allowlisted fullscreen edge-summon executable.
+bool IsEdgeSummonAllowlistedWindow(HWND window);
+// Entry gate for mouse edge hover summon (Layers 0 + 1). Sets `*requireDwell = true` when
+// an allowlisted fullscreen window is active on `monitor` (Layer 2).
+bool AllowsMouseEdgeSummon(HMONITOR monitor, bool* requireDwell = nullptr);
 // True when an extended window style marks a click-through layered overlay.
 constexpr bool IsClickThroughLayered(LONG_PTR ex) { return (ex & WS_EX_TRANSPARENT) != 0 && (ex & WS_EX_LAYERED) != 0; }
 // True when DWM reports the window as cloaked (e.g. on another virtual desktop).

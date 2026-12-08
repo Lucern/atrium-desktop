@@ -65,6 +65,8 @@ add_library(atrium_core_lib STATIC
     shell/app_catalog.cpp
     shell/system_search.cpp
     shell/system_search_scope.cpp
+    shell/file_search.cpp
+    shell/quick_answer.cpp
     shell/system_settings.cpp
     shell/system_settings_index.cpp
     shell/app_catalog_stamp.cpp
@@ -104,6 +106,7 @@ add_library(atrium_core_lib STATIC
     shell/shell_launch.cpp
     shell/jump_list.cpp
     shell/folder_stacks.cpp
+    shell/desktop_shelf.cpp
     shell/wechat_source.cpp
     shell/wechat_db.cpp
     shell/feishu_source.cpp
@@ -139,6 +142,7 @@ add_library(atrium_core_lib STATIC
     ui/launchpad_input.cpp
     ui/launchpad_drag.cpp
     ui/now_playing_card.cpp
+    ui/spotlight.cpp
     ui/stage_host.cpp
     ui/stage_manager.cpp
     ui/stage_layout.cpp
@@ -154,6 +158,7 @@ add_library(atrium_core_lib STATIC
     ui/window_preview.cpp
     ui/widget_faces.cpp
     ui/widget_weather_face.cpp
+    ui/widget_extra_faces.cpp
     shell/notification_listener.cpp
     shell/usb_volume.cpp
     render/bar_painter.cpp
@@ -180,6 +185,7 @@ if(ATRIUM_DEVELOPMENT)
     target_compile_definitions(atrium_core_lib PUBLIC ATRIUM_DEVELOPMENT)
 endif()
 target_link_libraries(atrium_core_lib PUBLIC
+    atrium_index
     windowsapp d3d11 dxgi dxguid dcomp d2d1 dwrite shcore user32 gdi32 shell32 ole32
     dwmapi version propsys shlwapi xmllite oleaut32 uuid imm32 powrprof wlanapi windowscodecs winhttp setupapi taskschd
     iphlpapi advapi32 comctl32 icu wbemuuid secur32 winsqlite3 bcrypt)

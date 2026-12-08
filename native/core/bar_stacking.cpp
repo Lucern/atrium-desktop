@@ -48,7 +48,7 @@ bool IgnoredCover(HWND w, bool allowFullscreenRaise = false)
     // app) has the screen: the bar does not push itself over it (#264). A non-topmost maximized
     // app whose custom frame reaches the monitor edges (#326) is NOT exempt if the bar lost topmost.
     if (!IsGameWindow(w) && coversMon) {
-        if ((ex & WS_EX_TOPMOST) != 0)
+        if ((ex & WS_EX_TOPMOST) != 0 && !(allowFullscreenRaise && IsEdgeSummonAllowlistedWindow(w)))
             return true;
         if (!allowFullscreenRaise && (isFg || ownerFg) && FillsScreen(w))
             return true;
@@ -305,8 +305,12 @@ bool Bar::MonitorOverlappedByApp() const
 
 void Bar::UpdateCover()
 {
+    const bool anyGame =
+        GameInFront(hmonitor_) || std::ranges::any_of(displays_, [this](const DisplayInfo& d) { return d.monitor != hmonitor_ && GameInFront(d.monitor); });
+    SetDesktopBackdropPaused(anyGame);
     if (!visible_) {
         covered_ = revealed_ = revealedOverGame_ = false;
+        edgeDwell_.Reset();
         leftAt_ = 0;
         KillTimer(input_, kPointerTimer);
         UpdateAutoHide();
@@ -349,6 +353,7 @@ void Bar::UpdateCover()
         return;
     }
     covered_ = covered;
+    edgeDwell_.Reset();
     // Maximizing with the pointer on the bar keeps it up until the pointer leaves;
     // in dodge mode, dragging a window edge down with the mouse button pressed lets it tuck right away.
     POINT p{};

@@ -69,7 +69,7 @@ bool ResolveFallbackArtwork(const std::wstring& exe, const std::wstring& package
             if (LoadShellImage(detail::AppsFolderPath(aumid), 64, img))
                 return true;
     }
-    return LoadShellImage(exe, 64, img);
+    return LoadShellImage(exe, 64, img) || LoadEmbeddedExeIconSafe(exe, 64, img);
 }
 
 // The shell's process: the desktop's (Explorer, or whatever shell Windows runs).
@@ -519,7 +519,8 @@ void TrayHost::ArtworkWorker()
 LRESULT TrayHost::OnIconRect(WPARAM w, const COPYDATASTRUCT* cds)
 {
     const auto* id = static_cast<const NotifyIconIdentifier32*>(cds->lpData);
-    if (!id || cds->cbData < sizeof(NotifyIconIdentifier32) || id->signature != kSignature || g_shellQuestions > 0)
+    if (!id || cds->cbData < sizeof(NotifyIconIdentifier32) || id->signature != kSignature || g_shellQuestions > 0 || w == tray_wire::kBypassHostQueryWParam ||
+        (id->message != 1 && id->message != 2))
         return Forward(WM_COPYDATA, w, reinterpret_cast<LPARAM>(cds));
     const HWND hwnd = Handle(id->hWnd);
     const bool hasGuid = id->guidItem != GUID{};
@@ -531,7 +532,7 @@ LRESULT TrayHost::OnIconRect(WPARAM w, const COPYDATASTRUCT* cds)
     }
     if (IsRectEmpty(&r))
         return Forward(WM_COPYDATA, w, reinterpret_cast<LPARAM>(cds));
-    return id->message == 1 ? MAKELONG(WORD(SHORT(r.left)), WORD(SHORT(r.top))) : MAKELONG(WORD(SHORT(r.right)), WORD(SHORT(r.bottom)));
+    return id->message == 1 ? MAKELONG(WORD(SHORT(r.left)), WORD(SHORT(r.top))) : MAKELONG(WORD(SHORT(r.right - r.left)), WORD(SHORT(r.bottom - r.top)));
 }
 
 // Shell_NotifyIcon finds the first Shell_TrayWnd in the z-order. Explorer's comes

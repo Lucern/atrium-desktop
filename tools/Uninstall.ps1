@@ -278,6 +278,20 @@ try {
             if (!$quit.WaitForExit(15000) -or $quit.ExitCode -ne 0) { throw 'Atrium 未能退出，请关闭后重试。' }
         } finally { $quit.Dispose() }
     }
+    $indexerExe = Join-Path $installRoot 'AtriumIndexer.exe'
+    $indexerService = Get-Service -Name 'AtriumIndexer' -ErrorAction SilentlyContinue
+    if ($indexerService -and (Test-Path -LiteralPath $indexerExe -PathType Leaf)) {
+        $isAdmin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole(
+            [Security.Principal.WindowsBuiltInRole]::Administrator)
+        $uninstArgs = @{ FilePath = $indexerExe; ArgumentList = '--uninstall'; WindowStyle = 'Hidden'; PassThru = $true }
+        if (!$isAdmin) { $uninstArgs['Verb'] = 'RunAs' }
+        $uninst = Start-Process @uninstArgs
+        try {
+            if (!$uninst.WaitForExit(30000) -or $uninst.ExitCode -ne 0) {
+                throw '未能卸载 Atrium 增强搜索服务，请确认权限后重试。'
+            }
+        } finally { $uninst.Dispose() }
+    }
 
     $shell = New-Object -ComObject WScript.Shell
     $programs = [Environment]::GetFolderPath('Programs')

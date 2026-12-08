@@ -46,6 +46,8 @@ bool BarExtrasPainter::Draw(const std::wstring& key, ID2D1DeviceContext2* d2d, D
         DrawLogo(d2d, r, opacity);
     else if (key == L"#launchpad")
         DrawLaunchpad(d2d, r, brush, faded);
+    else if (key == L"#spotlight")
+        DrawSpotlight(d2d, r, brush, faded);
     else if (key == L"#music")
         DrawMusic(d2d, r, bars, brush, faded);
     else if (key == L"#stacks")
@@ -111,6 +113,28 @@ void BarExtrasPainter::DrawLaunchpad(ID2D1DeviceContext2* d2d, D2D1_RECT_F r, ID
         return;
     brush->SetColor(ink);
     d2d->DrawGeometry(path.get(), brush, stroke);
+}
+
+void BarExtrasPainter::DrawSpotlight(ID2D1DeviceContext2* d2d, D2D1_RECT_F r, ID2D1SolidColorBrush* brush, D2D1_COLOR_F ink)
+{
+    if (!roundCap_) {
+        winrt::com_ptr<ID2D1Factory> factory;
+        d2d->GetFactory(factory.put());
+        if (factory) {
+            const auto props = D2D1::StrokeStyleProperties(D2D1_CAP_STYLE_ROUND, D2D1_CAP_STYLE_ROUND);
+            factory->CreateStrokeStyle(props, nullptr, 0, roundCap_.put());
+        }
+    }
+    const D2D1_RECT_F box = Square(r, 0.76f);
+    const float s = box.right - box.left;
+    const float stroke = std::max(1.25f, s * 0.085f);
+    const float radius = 0.33f * s;
+    const float cx = box.left + 0.41f * s, cy = box.top + 0.41f * s;
+    constexpr float kInvSqrt2 = 0.70710678f;
+    brush->SetColor(ink);
+    d2d->DrawEllipse(D2D1::Ellipse(D2D1::Point2F(cx, cy), radius, radius), brush, stroke);
+    d2d->DrawLine(D2D1::Point2F(cx + radius * kInvSqrt2, cy + radius * kInvSqrt2), D2D1::Point2F(box.left + 0.90f * s, box.top + 0.90f * s), brush, stroke,
+                  roundCap_.get());
 }
 
 void BarExtrasPainter::DrawMusic(ID2D1DeviceContext2* d2d, D2D1_RECT_F r, const MusicBars& bars, ID2D1SolidColorBrush* brush, D2D1_COLOR_F ink)

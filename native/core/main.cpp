@@ -59,6 +59,10 @@ void CreateHostWindow(HINSTANCE instance)
     wc.lpfnWndProc = HostProc;
     wc.lpszClassName = kHostClass;
     wc.hIcon = LoadIconW(instance, MAKEINTRESOURCEW(IDI_ATRIUM));
+    wc.hIconSm = static_cast<HICON>(
+        LoadImageW(instance, MAKEINTRESOURCEW(IDI_ATRIUM), IMAGE_ICON, GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON), LR_DEFAULTCOLOR));
+    if (!wc.hIconSm)
+        wc.hIconSm = wc.hIcon;
     RegisterClassExW(&wc);
     g_app.host = CreateWindowExW(WS_EX_TOOLWINDOW, kHostClass, L"Atrium", WS_POPUP, 0, 0, 0, 0, nullptr, nullptr, instance, nullptr);
     g_app.taskbarCreated = RegisterWindowMessageW(L"TaskbarCreated");

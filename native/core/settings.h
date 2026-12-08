@@ -15,8 +15,8 @@
 namespace atrium {
 
 // The menu bar's entries (menuBarItems): Atrium at its left, then those on its right, from the left.
-inline constexpr const wchar_t* kMenuBarItems[] = {L"atrium",    L"settings", L"files",   L"ime",     L"weather",
-                                                   L"bluetooth", L"battery",  L"network", L"control", L"clock"};
+inline constexpr const wchar_t* kMenuBarItems[] = {L"atrium",  L"settings", L"files",     L"ime",     L"weather", L"bluetooth",
+                                                   L"battery", L"network",  L"spotlight", L"control", L"clock"};
 
 // The control centre's optional modules (controlModules), in the settings app's order.
 inline constexpr const wchar_t* kControlModules[] = {L"stage", L"energysaver", L"darkmode", L"hotspot", L"dnd", L"airplane"};
@@ -73,6 +73,9 @@ struct Settings {
     std::wstring launchpadMaterial = L"bar"; // bar: the bar's glass | tint: the glass under a black veil
     std::wstring launchpadLayout = L"window"; // window: a window in the middle | fullscreen: the whole screen, as macOS
     bool launchpadHideLabels = false; // hide app/folder names under Launchpad tiles
+    // Spotlight (ui/spotlight.h): a field that finds apps, Windows' settings, files and folders.
+    bool spotlight = true;
+    std::wstring spotlightShortcut = L"alt+space"; // alt+space | ctrl+space | off
     bool showNowPlaying = true;      // the now-playing entry (visible while a player has a media session)
     bool nowPlayingShowPaused = true;
     std::wstring nowPlayingMotion = L"normal"; // off | subtle | normal | vivid

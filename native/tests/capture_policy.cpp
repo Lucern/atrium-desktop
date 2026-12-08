@@ -1,4 +1,5 @@
 #include "render/capture_policy.h"
+#include "render/panel_glass_host.h"
 
 #include <gtest/gtest.h>
 
@@ -308,6 +309,19 @@ TEST(CapturePolicyTest, DefersBlackoutExitWhileScreenHidden)
     EXPECT_FALSE(policy.ShouldExitBlackoutWallpaper(false, true, 17000)) << "defers blackout exit when needScreen is false";
     EXPECT_TRUE(policy.ShouldExitBlackoutWallpaper(true, true, 17000)) << "exits blackout once screen demand returns";
     EXPECT_FALSE(policy.ShouldExitBlackoutWallpaper(true, false, 17000)) << "no blackout exit when not in blackout wallpaper";
+}
+
+TEST(CapturePolicyTest, DesktopBackdropRenderWaitPolicy)
+{
+    EXPECT_TRUE(atrium::ShouldWaitDesktopFrameHandle(false, false));
+    EXPECT_TRUE(atrium::ShouldWaitDesktopFrameHandle(false, true));
+    EXPECT_FALSE(atrium::ShouldWaitDesktopFrameHandle(true, false)) << "drops frame handle only when screen paused and no active desktop panels";
+    EXPECT_TRUE(atrium::ShouldWaitDesktopFrameHandle(true, true)) << "keeps frame handle when active desktop panels exist";
+
+    EXPECT_EQ(atrium::ComputeIdleWaitTimeoutMs(false, false), 1000u);
+    EXPECT_EQ(atrium::ComputeIdleWaitTimeoutMs(false, true), 1000u);
+    EXPECT_EQ(atrium::ComputeIdleWaitTimeoutMs(true, false), INFINITE) << "sleeps INFINITE only when no desktop backdrop work is pending";
+    EXPECT_NE(atrium::ComputeIdleWaitTimeoutMs(true, true), INFINITE) << "never sleeps INFINITE while desktop backdrop is pending";
 }
 
 } // namespace

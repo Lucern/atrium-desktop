@@ -17,6 +17,7 @@ else()
     add_link_options("$<$<CONFIG:Release>:/DEBUG;/OPT:REF;/OPT:ICF>")
 endif()
 
+add_subdirectory(indexer)
 add_subdirectory(core)
 
 option(ATRIUM_BUILD_TESTS "Build native regression checks" OFF)

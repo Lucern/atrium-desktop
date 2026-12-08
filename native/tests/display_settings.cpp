@@ -4,6 +4,7 @@
 #include "shell/system_chrome.h"
 #include "shell/task_model.h"
 #include "ui/notification_layout.h"
+#include "ui/desktop_widgets.h"
 #include "ui/widget_stacking.h"
 
 #include <gtest/gtest.h>
@@ -969,6 +970,61 @@ TEST(DisplaySettingsTest, IgnoreTopmostOverlayWindowPolicy)
     EXPECT_FALSE(ShouldIgnoreTopmostOverlayWindow(L"CustomDialog", WS_POPUP | WS_CAPTION | WS_SYSMENU, WS_EX_TOOLWINDOW, true, true));
     EXPECT_FALSE(ShouldIgnoreTopmostOverlayWindow(L"CustomApp", WS_POPUP, WS_EX_APPWINDOW | WS_EX_TOOLWINDOW, true, true));
     EXPECT_FALSE(ShouldIgnoreTopmostOverlayWindow(L"SnippingOverlay", WS_OVERLAPPEDWINDOW, WS_EX_TOPMOST, true, true));
+}
+
+TEST(DisplaySettingsTest, WidgetStackingShellSurfacesAndEditHost)
+{
+    const RECT mon1{0, 0, 2560, 1440};
+    const StackWindow bar = MakeStackWin(1, L"AtriumBar", mon1, false, true);
+    StackWindow widget = MakeStackWin(2, L"AtriumSurface", mon1, false);
+    widget.ours = widget.widget = true;
+    StackWindow editHost = MakeStackWin(3, L"AtriumWidgetEditHost", RECT{100, 100, 460, 270}, false);
+    editHost.ours = editHost.toolwindow = editHost.clickThrough = true;
+    StackWindow progman = MakeStackWin(4, L"Progman", mon1, false);
+    StackWindow sentinel{reinterpret_cast<HWND>(5), L"AtriumWidgetsLayerHelper", {}};
+    progman.hasDefView = sentinel.sentinel = true;
+
+    // AtriumWidgetEditHost must not count as an app, topmost anchor, or order breaker.
+    const auto normalOrdered = ComputeWidgetStackPlan({bar, sentinel, editHost, widget, progman}, mon1, editHost.hwnd, true, false);
+    EXPECT_TRUE(normalOrdered.alreadyOrdered && !normalOrdered.showDesktop && normalOrdered.lowestApp == nullptr)
+        << "AtriumWidgetEditHost is ignored in normal stacking and ordering";
+
+    for (const wchar_t* shellCls : {
+             L"Windows.UI.Core.CoreWindow",
+             L"ApplicationFrameWindow",
+             L"XamlExplorerHostIslandWindow",
+             L"TopLevelWindowForOverflowXamlIsland",
+             L"Xaml_WindowedPopupClass",
+             L"ForegroundStaging",
+             L"MultitaskingViewFrame",
+             L"Shell_InputSwitchTopLevelWindow",
+             L"NotifyIconOverflowWindow",
+         }) {
+        StackWindow shell = MakeStackWin(10, shellCls, mon1, false, true);
+        const auto plan = ComputeWidgetStackPlan({bar, shell, progman, sentinel}, mon1, shell.hwnd, false, false);
+        EXPECT_TRUE(plan.desktopRaised && plan.showDesktop && plan.topmostFloor) << "Win+D keeps widgets raised when shell surface is foreground";
+    }
+
+    const auto editDuringShowDesktop = ComputeWidgetStackPlan({bar, editHost, progman, sentinel}, mon1, editHost.hwnd, true, true);
+    EXPECT_TRUE(editDuringShowDesktop.desktopRaised && editDuringShowDesktop.showDesktop && editDuringShowDesktop.topmostFloor)
+        << "editing via AtriumWidgetEditHost during Show Desktop preserves raised widget band";
+
+    // A visible non-topmost ApplicationFrameWindow on the widget monitor is still an app window.
+    const StackWindow uwpApp = MakeStackWin(20, L"ApplicationFrameWindow", mon1, true, false);
+    const auto uwpPlan = ComputeWidgetStackPlan({bar, uwpApp, progman, sentinel}, mon1, uwpApp.hwnd, false, false);
+    EXPECT_TRUE(!uwpPlan.showDesktop && uwpPlan.after == uwpApp.hwnd) << "visible UWP app on monitor keeps widgets below it";
+}
+
+TEST(DisplaySettingsTest, WidgetShowDesktopHideAndMinimizeGuards)
+{
+    EXPECT_TRUE(ShouldBlockWidgetSysCommand(SC_MINIMIZE, true));
+    EXPECT_TRUE(ShouldBlockWidgetSysCommand(SC_MINIMIZE | 0x0002, true));
+    EXPECT_FALSE(ShouldBlockWidgetSysCommand(SC_CLOSE, true));
+    EXPECT_FALSE(ShouldBlockWidgetSysCommand(SC_MINIMIZE, false));
+
+    EXPECT_TRUE(ShouldStripWidgetHideFlag(SWP_HIDEWINDOW | SWP_NOZORDER, true));
+    EXPECT_FALSE(ShouldStripWidgetHideFlag(SWP_NOMOVE | SWP_NOSIZE, true));
+    EXPECT_FALSE(ShouldStripWidgetHideFlag(SWP_HIDEWINDOW, false));
 }
 
 } // namespace

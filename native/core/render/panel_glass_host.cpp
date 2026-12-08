@@ -240,6 +240,21 @@ bool PanelGlassHost::AnyReadbackPending() const
     return std::ranges::any_of(panels_, [](const auto& e) { return e.second.renderer && e.second.renderer->ReadbackPending(); });
 }
 
+void PanelGlassHost::SetDesktopPaused(bool paused)
+{
+    if (desktopPaused_ == paused)
+        return;
+    desktopPaused_ = paused;
+    desktop_.SetPaused(paused);
+    if (remote_) {
+        for (auto& [monitor, entry] : panelCaptures_)
+            if (entry.source)
+                entry.source->SetPaused(paused);
+    }
+}
+
+bool PanelGlassHost::DesktopBackdropPending() const { return hasActiveDesktopPanel_ && !desktopPaused_ && desktop_.Pending(); }
+
 PanelGlassHost::StepResult PanelGlassHost::SyncPanelCaptures(const std::vector<GlassPanel>& panels, bool barKeepsOwnWindowsOut,
                                                              const std::wstring& widgetBackdrop)
 {
@@ -261,9 +276,10 @@ PanelGlassHost::StepResult PanelGlassHost::SyncPanelCaptures(const std::vector<G
         extra.bounds = info.rcMonitor;
         HRESULT why = S_OK;
         bool elsewhere = false;
-        if (remote_)
+        if (remote_) {
             extra.source = std::make_unique<WallpaperCapture>(gpu_, monitor, frameEvent_, remoteMode);
-        else
+            extra.source->SetPaused(desktopPaused_);
+        } else
             extra.source = DuplicationCapture::Create(gpu_, monitor, why, elsewhere);
         if (!extra.source) {
             if (!showOwnWindows_(false))
@@ -633,6 +649,8 @@ PanelGlassHost::RenderResult PanelGlassHost::Render(const std::vector<GlassPanel
     // Widgets sample the desktop, never the windows above them; only a
     // new picture of it (or a move) draws their glass again.
     const bool widgets = std::ranges::any_of(panels, [](const GlassPanel& p) { return p.desktop && p.visible; });
+    hasActiveDesktopPanel_ = widgets;
+    desktop_.SetPaused(desktopPaused_);
     const unsigned desktopBefore = desktop_.Version();
     desktop_.Update(widgets ? settings.widgetBackdrop : std::wstring(L"off"));
     bool gpuSubmitted = desktop_.Version() != desktopBefore;

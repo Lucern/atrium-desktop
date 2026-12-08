@@ -186,7 +186,7 @@ void Bar::FitAppStrip(LayoutMetrics& m, float scale, int screenW, int maxW, int 
     auto padFor = [&](int p) { return (m.barH - p) / 2 + Px(4, scale); }; // ends: plate gap plus a little air
     auto contentWidth = [&](int count, int p, int g, bool overflow) {
         int slots = count + (overflow ? 1 : 0);
-        const int leftCount = int(st.showStart) + int(st.showLaunchpad);
+        const int leftCount = int(st.showStart) + int(st.showLaunchpad) + int(st.spotlight);
         const int prefix = leftCount > 0 ? leftCount * p + (leftCount + 1) * g : 0;
         int w = 2 * padFor(p) + prefix;                                    // logo / Launchpad and the air after
         w += slots ? slots * p + (slots - 1) * g : 0;                      // apps
@@ -439,20 +439,23 @@ void Bar::BuildLayoutScene(const RelayoutTarget& target, const LayoutMetrics& m)
     for (auto& e : right)
         e.left = rightSlot(e.width, e.shown);
     const int rightLeft = m.rightCount ? cursor + m.gap : m.insetX + m.barW - m.pad;
-    const int launchLeft = settings_.showStart ? startLeft + m.plate + m.gap : startLeft;
-    const int leftCount = int(settings_.showStart) + int(settings_.showLaunchpad);
+    const int leftCount = int(settings_.showStart) + int(settings_.showLaunchpad) + int(settings_.spotlight);
     const int appsMin = leftCount > 0 ? startLeft + leftCount * m.plate + (leftCount + 1) * m.gap : startLeft;
     const int slots = m.shownApps + (m.overflow ? 1 : 0);
     const int appsW = slots ? slots * m.plate + (slots - 1) * m.gap : 0;
     // Apps are centred in the space between the logo and the separator (matters when autoWidth is off).
     const int appsLeft = appsMin + std::max(0, (rightLeft - 2 * m.groupGap - appsMin - appsW) / 2);
-    if (settings_.showStart) {
-        scene.extras.push_back(entry(kStartKey, startLeft, L""));
-        hits_.push_back({kStartKey, RECT{m.insetX, hitTop, (settings_.showLaunchpad ? launchLeft : appsMin) - m.gap / 2, hitBottom}});
-    }
-    if (settings_.showLaunchpad) {
-        scene.extras.push_back(entry(kLaunchpadKey, launchLeft, L""));
-        hits_.push_back({kLaunchpadKey, RECT{settings_.showStart ? launchLeft - m.gap / 2 : m.insetX, hitTop, appsMin - m.gap / 2, hitBottom}});
+    int leftIdx = 0;
+    for (auto [key, enabled] :
+         {std::pair{kStartKey, settings_.showStart}, std::pair{kLaunchpadKey, settings_.showLaunchpad}, std::pair{kSpotlightKey, settings_.spotlight}}) {
+        if (!enabled)
+            continue;
+        const int left = startLeft + leftIdx * (m.plate + m.gap);
+        scene.extras.push_back(entry(key, left, L""));
+        const int hitL = leftIdx == 0 ? m.insetX : left - m.gap / 2;
+        const int hitR = (leftIdx + 1 == leftCount) ? appsMin - m.gap / 2 : left + m.plate + m.gap - m.gap / 2;
+        hits_.push_back({key, RECT{hitL, hitTop, hitR, hitBottom}});
+        ++leftIdx;
     }
     // Icons are rendered for their magnified size, so they stay sharp when they grow.
     const int iconPx = int(std::lround(float(m.icon) * m.mag));

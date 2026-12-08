@@ -1,6 +1,8 @@
 #include <winres.h>
 #include "resource.h"
 
+LANGUAGE LANG_NEUTRAL, SUBLANG_NEUTRAL
+
 IDI_ATRIUM ICON "../../assets/atrium.ico"
 
 VS_VERSION_INFO VERSIONINFO

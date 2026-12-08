@@ -4,6 +4,7 @@
 #include "localization.h"
 #include "log.h"
 #include "motion.h"
+#include "shell/task_rules.h"
 
 #include <commctrl.h>
 #include <shellscalingapi.h>
@@ -286,10 +287,18 @@ void TrayPanel::SetAttention(const std::vector<TaskItem>& tasks)
     for (const auto& task : tasks) {
         if (!task.attention)
             continue;
-        next.push_back(task.key);
+        const std::wstring baseKey = BaseTaskKey(task.key);
+        if (task.pid != 0 && std::ranges::find(nextPids, task.pid) == nextPids.end())
+            nextPids.push_back(task.pid);
+        bool hasWinPid = false;
         for (DWORD pid = 0; HWND w : task.windows)
-            if (GetWindowThreadProcessId(w, &pid) && pid && std::ranges::find(nextPids, pid) == nextPids.end())
-                nextPids.push_back(pid);
+            if (GetWindowThreadProcessId(w, &pid) && pid) {
+                hasWinPid = true;
+                if (std::ranges::find(nextPids, pid) == nextPids.end())
+                    nextPids.push_back(pid);
+            }
+        if (!IsMultiInstanceMessenger(baseKey) || (task.pid == 0 && !hasWinPid))
+            next.push_back(baseKey);
     }
     if (next != attention_ || nextPids != attentionPids_)
         attention_ = std::move(next), attentionPids_ = std::move(nextPids), surface_.Invalidate();
@@ -299,8 +308,14 @@ bool TrayPanel::HasAttention(const TrayIcon& icon) const
 {
     if (icon.flashing)
         return true;
-    return icon.pid ? std::ranges::find(attentionPids_, icon.pid) != attentionPids_.end() :
-                      (!icon.exe.empty() && std::ranges::find(attention_, icon.exe) != attention_.end());
+    const DWORD iconPid = icon.pid ? icon.pid : tray::RecordPid(icon.recordId);
+    if (iconPid != 0) {
+        if (std::ranges::find(attentionPids_, iconPid) != attentionPids_.end())
+            return true;
+        if (IsMultiInstanceMessenger(icon.exe))
+            return false;
+    }
+    return !icon.exe.empty() && std::ranges::find(attention_, icon.exe) != attention_.end();
 }
 
 float TrayPanel::Hover(Canvas& c, const std::wstring& id, bool on)
@@ -424,7 +439,8 @@ void TrayPanel::ActivateIcon(const TrayIcon& selected, RECT cell, bool right)
     POINT at{};
     GetCursorPos(&at);
     if (right) {
-        FollowMenuAt(at, selected.exe, selected.pid), lastClick_.reset();
+        const DWORD menuPid = selected.pid ? selected.pid : tray::RecordPid(selected.recordId);
+        FollowMenuAt(at, selected.exe, menuPid), lastClick_.reset();
         KillTimer(surface_.Hwnd(), kClickTimer), KillTimer(surface_.Hwnd(), kSettleTimer);
         hoverSettle_ = false;
         StartMenuSession(selected), model_.Click(selected, true, cell);

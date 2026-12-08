@@ -13,12 +13,14 @@
 
 #include "icon_image.h"
 #include "pinned_app.h"
+#include "shell/displays.h"
 #include "shell/weather.h"
 #include "status.h"
 #include "ui/surface.h"
 
 #include <windows.h>
 
+#include <algorithm>
 #include <functional>
 #include <map>
 #include <memory>
@@ -40,6 +42,26 @@ constexpr MenuBarStyle ParseMenuBarStyle(std::wstring_view name)
            name == L"transparent" ? MenuBarStyle::Transparent :
            name == L"system"      ? MenuBarStyle::System :
                                     MenuBarStyle::Light;
+}
+
+// #370-4: MenuBar IME item visibility is governed by menuBar && "ime" in menuBarItems,
+// independent of the Dock's imeStatus switch.
+inline bool MenuBarShowsIme(bool menuBarOn, const std::vector<std::wstring>& items) { return menuBarOn && std::ranges::find(items, L"ime") != items.end(); }
+
+inline bool ShouldEnableImeWatcher(bool barOn, bool imeStatus, bool menuBarOn, const std::vector<std::wstring>& menuBarItems)
+{
+    return (barOn && imeStatus) || MenuBarShowsIme(menuBarOn, menuBarItems);
+}
+
+enum class MenuBarPosChangedAction { Ignore, RemoveAppBar, RePlace };
+
+// #373-3: a disabled MenuBar never places or reserves workarea on ABN_POSCHANGED; if an
+// earlier ABM_REMOVE failed while Explorer was busy, it retries removal instead.
+inline MenuBarPosChangedAction DecideMenuBarPosChanged(bool on, bool appBarRegistered)
+{
+    if (on)
+        return MenuBarPosChangedAction::RePlace;
+    return appBarRegistered ? MenuBarPosChangedAction::RemoveAppBar : MenuBarPosChangedAction::Ignore;
 }
 
 class MenuBar {
@@ -65,14 +87,16 @@ public:
 
     // The control centre, or its Wi-Fi or Bluetooth page alone (the network and Bluetooth entries).
     std::function<void(RECT anchor, RECT bar)> onControl, onWifi, onBluetooth, onClock;
-    std::function<void()> onIme, onAtrium, onSettings, onFiles, onWeather;
+    std::function<void()> onIme, onAtrium, onSettings, onFiles, onWeather, onSpotlight;
     std::function<void(const PinnedApp& app)> onApp; // a kept app: to its window, or started
     // A kept app's program (lower case; empty for a packaged app) and package family (lower case).
     std::function<std::pair<std::wstring, std::wstring>(const PinnedApp& app)> appIdentity;
-    // Its tray icon now (TrayModel), null when it has none; whether that waits for attention; a click on it.
+    // Its tray icon(s) now (TrayModel), empty when it has none; whether that waits for attention; click & hover.
     std::function<std::shared_ptr<const TrayIcon>(const std::wstring& exe, const std::wstring& family)> trayIconFor;
+    std::function<std::vector<std::shared_ptr<const TrayIcon>>(const std::wstring& exe, const std::wstring& family)> trayIconsFor;
     std::function<bool(const TrayIcon& icon)> trayAttention;
     std::function<void(const TrayIcon& icon, RECT cell, bool right)> onTrayClick;
+    std::function<void(const TrayIcon* icon, RECT cell)> onTrayHover;
     // The tray's icons or the apps' attention changed: the kept apps are drawn again.
     void TrayChanged();
     // True while a popup opened from the menu bar is open: a revealed menu bar stays up.
@@ -82,6 +106,10 @@ private:
     struct Item {
         std::wstring key; // left: "#atrium", "#settings", "#files"; right: "#ime", "#weather", "#bluetooth", ...
         float left = 0, right = 0; // DIP
+    };
+    struct AppSlot {
+        size_t appIndex = 0;
+        std::shared_ptr<const TrayIcon> tray;
     };
 
     static void CALLBACK ForegroundEvent(HWINEVENTHOOK, DWORD, HWND, LONG idObject, LONG, DWORD, DWORD);
@@ -108,8 +136,14 @@ private:
     void StopRadios();
     void LoadAppIcons(); // the kept apps' icons, read on a worker
     int ItemAt(POINT px) const;
-    std::shared_ptr<const TrayIcon> TrayFor(size_t app) const;
-    void PaintApp(Canvas& c, size_t i, float cx, float mid);
+    bool SyncAppSlots();
+    std::shared_ptr<const TrayIcon> TrayForSlot(size_t slot) const;
+    void PaintApp(Canvas& c, size_t slot, float cx, float mid);
+    void ArmHoverTip();
+    void ShowHoverTip();
+    void HideHoverTip();
+    void UpdateHoverTip();
+    std::wstring HoverTipTextFor(size_t itemIndex) const;
     void Press(int index);
     std::wstring Clock() const;
     float TextWidth(const std::wstring& s, bool bold) const; // DIP
@@ -121,6 +155,7 @@ private:
     bool fullScreen_ = false; // ABN_FULLSCREENAPP
     bool steppedAside_ = false;
     bool revealed_ = false;
+    EdgeDwellState edgeDwell_;
     ULONGLONG leftAt_ = 0;
     std::map<HWND, std::pair<int, ULONGLONG>> raises_;
     MenuBarStyle style_ = MenuBarStyle::Light; // as chosen
@@ -153,8 +188,13 @@ private:
     std::vector<PinnedApp> apps_;
     std::vector<std::pair<std::wstring, std::wstring>> appIds_; // appIdentity of each
     std::vector<IconImage> appIcons_; // by apps_, once read (empty meanwhile)
+    std::vector<AppSlot> appSlots_;   // expanded slots (N instances -> N slots)
     unsigned iconGen_ = 0;            // a new list of apps: icons read anew (and cached under a new key)
     std::thread iconThread_;
+    std::unique_ptr<Surface> tooltip_;
+    std::wstring hoverTipText_;
+    D2D1_SIZE_F hoverTipSize_{};
+    int hoverTipItem_ = -1;
 };
 
 } // namespace atrium

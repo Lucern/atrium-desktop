@@ -19,6 +19,12 @@ namespace atrium {
 bool AudioIdentityMatches(const AppProcessIdentity& session, std::span<const AppProcessIdentity> targets)
 {
     return std::ranges::any_of(targets, [&](const AppProcessIdentity& target) {
+        if (target.pid != 0) {
+            if (session.pid != target.pid)
+                return false;
+            if (target.created != 0 && session.created != target.created)
+                return false;
+        }
         // Exact packaged app identity: never match a sibling app just because it shares an exe.
         if (target.aumid.find(L'!') != std::wstring::npos)
             return !session.aumid.empty() && _wcsicmp(session.aumid.c_str(), target.aumid.c_str()) == 0;
@@ -56,7 +62,12 @@ void ReadSessions(IMMDevice* device, std::span<const AppProcessIdentity> targets
             control->GetProcessId(&pid) != S_OK || !pid)
             continue; // Cross-process sessions do not have one unambiguous owner.
         winrt::handle process(OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid));
-        if (!process || !AudioIdentityMatches({ProcessImagePath(process.get()), ProcessAumid(process.get())}, targets))
+        if (!process)
+            continue;
+        FILETIME created{}, exited{}, kernel{}, user{};
+        const ULONGLONG createdTicks =
+            GetProcessTimes(process.get(), &created, &exited, &kernel, &user) ? ((ULONGLONG(created.dwHighDateTime) << 32) | created.dwLowDateTime) : 0;
+        if (!AudioIdentityMatches({ProcessImagePath(process.get()), ProcessAumid(process.get()), pid, createdTicks}, targets))
             continue;
         Session session{base.try_as<ISimpleAudioVolume>()};
         if (!session.control || FAILED(session.control->GetMasterVolume(&session.volume)) || FAILED(session.control->GetMute(&session.muted))) {
@@ -73,6 +84,9 @@ TaskbarAudioResult ChangeTaskbarAudio(std::span<const AppProcessIdentity> target
     TaskbarAudioResult result;
     if (targets.empty())
         return result;
+    const std::vector<AppProcessIdentity> expanded = ExpandAppProcessTree(targets);
+    if (expanded.empty())
+        return result;
     winrt::com_ptr<IMMDeviceEnumerator> enumerator;
     winrt::com_ptr<IMMDeviceCollection> devices;
     UINT count = 0;
@@ -86,7 +100,7 @@ TaskbarAudioResult ChangeTaskbarAudio(std::span<const AppProcessIdentity> target
     for (UINT i = 0; i < count; ++i) {
         winrt::com_ptr<IMMDevice> device;
         if (SUCCEEDED(devices->Item(i, device.put())))
-            ReadSessions(device.get(), targets, sessions, failed);
+            ReadSessions(device.get(), expanded, sessions, failed);
         else
             failed = true;
     }

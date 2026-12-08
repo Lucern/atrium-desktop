@@ -186,6 +186,29 @@ DesktopBackdrop::~DesktopBackdrop()
     retiredCleanups_.clear();
 }
 
+void DesktopBackdrop::SetPaused(bool paused)
+{
+    if (paused_ == paused)
+        return;
+    paused_ = paused;
+    if (paused_) {
+        StopCapture();
+        StopWallpaper();
+    } else {
+        retryMs_ = 0;
+        targetCheckMs_ = 0;
+    }
+}
+
+bool DesktopBackdrop::Pending() const
+{
+    if (paused_ || mode_.empty() || mode_ == L"off")
+        return false;
+    if (mode_ == L"wallpaper")
+        return !texture_;
+    return starting_ != nullptr || !session_ || !texture_;
+}
+
 void DesktopBackdrop::Update(const std::wstring& mode)
 {
     ReclaimRetired();
@@ -199,6 +222,11 @@ void DesktopBackdrop::Update(const std::wstring& mode)
         retryMs_ = 0;
         consecutiveProgmanFailures_ = 0;
         lastLoggedFail_ = {};
+    }
+    if (paused_) {
+        StopCapture();
+        StopWallpaper();
+        return;
     }
     if (mode_ == L"wallpaper" && !wallpaper_)
         StartWallpaper();

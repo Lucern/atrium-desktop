@@ -96,6 +96,8 @@ try {
 
     $exe = if ($Ninja) { Join-Path $buildDirectory 'Atrium.exe' } else { Join-Path "$buildDirectory/$Configuration" 'Atrium.exe' }
     Copy-Item $exe $dist
+    $indexerExe = if ($Ninja) { Join-Path $buildDirectory 'AtriumIndexer.exe' } else { Join-Path "$buildDirectory/$Configuration" 'AtriumIndexer.exe' }
+    Copy-Item $indexerExe $dist
     if ($Development) {
         Set-Content -LiteralPath (Join-Path $dist 'development.txt') -Value 'Development distribution: does not register or change Windows startup.'
     }

@@ -7,6 +7,7 @@
 
 #include <algorithm>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace atrium {
@@ -21,11 +22,16 @@ inline std::wstring LowerAppKey(std::wstring value)
 
 inline bool StageAppExcluded(const std::vector<std::wstring>& excluded, const std::wstring& key)
 {
-    // A window key appends '|' and the window handle; match against the app part only, so
-    // older saved stage entries and per-window keys are recognized too.
+    // A window key appends '|' and the window handle, and multi-instance messenger keys append
+    // '#pid:<pid>'; match against the base app key only.
     std::wstring appKey = key;
     if (const size_t bar = appKey.rfind(L'|'); bar != std::wstring::npos)
         appKey.resize(bar);
+    if (const size_t pidPos = appKey.rfind(L"#pid:"); pidPos != std::wstring::npos) {
+        const std::wstring_view tail(appKey.data() + pidPos + 5, appKey.size() - pidPos - 5);
+        if (!tail.empty() && std::ranges::all_of(tail, [](wchar_t ch) { return ch >= L'0' && ch <= L'9'; }))
+            appKey.resize(pidPos);
+    }
     const std::wstring app = LowerAppKey(appKey);
     const size_t slash = app.find_last_of(L"\\/");
     const std::wstring file = slash == std::wstring::npos ? app : app.substr(slash + 1);

@@ -2,6 +2,7 @@
 #pragma once
 
 #include "icon_image.h"
+#include "shell/messengers.h"
 
 #include <windows.h>
 
@@ -190,6 +191,145 @@ inline bool IsWebApp(const std::wstring& aumid, const std::wstring& command)
     return id.find(L"_crx_") != std::wstring::npos || cmd.find(L"--app-id=") != std::wstring::npos || cmd.find(L"--app=") != std::wstring::npos;
 }
 
+// An installed browser PWA (Chrome/Edge _crx_* or --app-id=), unlike a transient --app=<url> site window.
+inline bool IsInstalledWebApp(const std::wstring& aumid, const std::wstring& command = {})
+{
+    const std::wstring id = Lower(aumid), cmd = Lower(command);
+    return id.find(L"_crx_") != std::wstring::npos || cmd.find(L"--app-id=") != std::wstring::npos;
+}
+
+inline size_t TaskKeyPidSuffixPos(std::wstring_view key, uint32_t* pidOut = nullptr)
+{
+    const size_t pos = key.rfind(L"#pid:");
+    if (pos == std::wstring_view::npos)
+        return std::wstring_view::npos;
+    const std::wstring_view tail = key.substr(pos + 5);
+    if (tail.empty())
+        return std::wstring_view::npos;
+    uint64_t val = 0;
+    for (wchar_t ch : tail) {
+        if (ch < L'0' || ch > L'9')
+            return std::wstring_view::npos;
+        val = val * 10 + static_cast<uint64_t>(ch - L'0');
+        if (val > UINT32_MAX)
+            return std::wstring_view::npos;
+    }
+    if (pidOut)
+        *pidOut = static_cast<uint32_t>(val);
+    return pos;
+}
+
+inline std::wstring BaseTaskKey(std::wstring_view key)
+{
+    const size_t pos = TaskKeyPidSuffixPos(key);
+    return std::wstring(pos == std::wstring_view::npos ? key : key.substr(0, pos));
+}
+
+inline uint32_t TaskKeyPid(std::wstring_view key)
+{
+    uint32_t pid = 0;
+    return TaskKeyPidSuffixPos(key, &pid) != std::wstring_view::npos ? pid : 0;
+}
+
+inline std::wstring InstanceTaskKey(std::wstring_view baseKey, uint32_t pid)
+{
+    std::wstring base = BaseTaskKey(baseKey);
+    if (pid != 0 && IsMultiInstanceMessenger(base))
+        return base + L"#pid:" + std::to_wstring(pid);
+    return base;
+}
+
+struct PinBindCandidate {
+    int pinIndex = -1;
+    uint32_t pid = 0;
+    uint64_t created = 0;
+};
+
+namespace task_rules_detail {
+
+template<class AliveFn> inline void PreserveLiveBoundPinSlots(const std::vector<bool>& isMultiPin, const std::vector<PinBindCandidate>& candidates,
+                                                              std::vector<uint32_t>& boundPid, std::vector<uint64_t>& boundCreated, std::vector<bool>& claimed,
+                                                              AliveFn&& isAlive)
+{
+    for (size_t i = 0; i < isMultiPin.size(); ++i) {
+        if (!isMultiPin[i] || boundPid[i] == 0) {
+            boundPid[i] = 0;
+            boundCreated[i] = 0;
+            continue;
+        }
+        bool inScan = false;
+        bool createdMismatch = false;
+        for (const auto& c : candidates) {
+            if (c.pinIndex == static_cast<int>(i) && c.pid == boundPid[i]) {
+                if (boundCreated[i] != 0 && c.created != 0 && c.created != boundCreated[i]) {
+                    createdMismatch = true;
+                    break;
+                }
+                inScan = true;
+                if (boundCreated[i] == 0 && c.created != 0)
+                    boundCreated[i] = c.created;
+                break;
+            }
+        }
+        if (createdMismatch || (!inScan && !isAlive(i, boundPid[i], boundCreated[i]))) {
+            boundPid[i] = 0;
+            boundCreated[i] = 0;
+        } else {
+            claimed[i] = true;
+        }
+    }
+}
+
+inline bool TryAssignUnboundPinSlot(int pinIndex, const std::vector<PinBindCandidate>& candidates, const std::vector<uint32_t>& boundPid,
+                                    const std::vector<bool>& claimed, uint32_t& outPid, uint64_t& outCreated)
+{
+    auto pidTaken = [&](uint32_t pid) {
+        for (size_t j = 0; j < claimed.size(); ++j)
+            if (claimed[j] && boundPid[j] == pid)
+                return true;
+        return false;
+    };
+    bool found = false;
+    uint32_t bestPid = 0;
+    uint64_t bestCreated = 0;
+    for (const auto& c : candidates) {
+        if (c.pinIndex != pinIndex || c.pid == 0 || pidTaken(c.pid))
+            continue;
+        const uint64_t cOrder = c.created != 0 ? c.created : UINT64_MAX;
+        const uint64_t bOrder = bestCreated != 0 ? bestCreated : UINT64_MAX;
+        if (!found || cOrder < bOrder || (cOrder == bOrder && c.pid < bestPid)) {
+            found = true;
+            bestPid = c.pid;
+            bestCreated = c.created;
+        }
+    }
+    if (!found)
+        return false;
+    outPid = bestPid;
+    outCreated = bestCreated;
+    return true;
+}
+
+} // namespace task_rules_detail
+
+// Pre-pass for multi-instance messengers (WeChat / QQ): preserves live bound PIDs (even when
+// hidden in the tray), clears dead ones, and deterministically assigns unbound pinned slots
+// to remaining running instances by (created, pid).
+template<class AliveFn> inline void AssignMultiInstancePinSlots(const std::vector<bool>& isMultiPin, const std::vector<PinBindCandidate>& candidates,
+                                                                std::vector<uint32_t>& boundPid, std::vector<uint64_t>& boundCreated, AliveFn&& isAlive)
+{
+    const size_t n = isMultiPin.size();
+    boundPid.resize(n, 0);
+    boundCreated.resize(n, 0);
+    std::vector<bool> claimed(n, false);
+    task_rules_detail::PreserveLiveBoundPinSlots(isMultiPin, candidates, boundPid, boundCreated, claimed, std::forward<AliveFn>(isAlive));
+    for (size_t i = 0; i < n; ++i) {
+        if (isMultiPin[i] && boundPid[i] == 0 &&
+            task_rules_detail::TryAssignUnboundPinSlot(static_cast<int>(i), candidates, boundPid, claimed, boundPid[i], boundCreated[i]))
+            claimed[i] = true;
+    }
+}
+
 inline std::wstring TrimWs(std::wstring_view s)
 {
     size_t start = 0;
@@ -278,6 +418,14 @@ inline bool IsHostRelaunchIcon(const std::wstring& relaunchIcon)
     const size_t slash = path.find_last_of(L"\\/");
     const std::wstring file = Lower(slash == std::wstring::npos ? path : path.substr(slash + 1));
     return file.ends_with(L".exe") || file.ends_with(L"profile.ico");
+}
+
+// True only for transient --app=<url> browser site windows (not installed _crx_ / --app-id= PWAs)
+// whose relaunch icon still names the browser host or profile icon.
+inline bool ShouldUseSiteWindowLiveIcon(bool webApp, const std::wstring& aumid, const std::wstring& relaunchIcon, const std::wstring& relaunchCommand = {},
+                                        bool installedWebApp = false)
+{
+    return webApp && !installedWebApp && !IsInstalledWebApp(aumid, relaunchCommand) && IsHostRelaunchIcon(relaunchIcon);
 }
 
 inline std::wstring NormalizePathLower(std::wstring s)
@@ -404,6 +552,19 @@ inline bool IsTaskbarWindowCandidate(LONG_PTR style, LONG_PTR exStyle, bool hasO
 inline bool IsValidIconImage(const IconImage& img)
 {
     return img.width > 0 && img.height > 0 && img.ByteSize() >= static_cast<size_t>(img.width) * static_cast<size_t>(img.height) * 4;
+}
+
+inline bool HasVisibleIconPixels(const IconImage& img)
+{
+    if (!IsValidIconImage(img))
+        return false;
+    const uint8_t* data = img.Data();
+    const size_t totalBytes = static_cast<size_t>(img.width) * static_cast<size_t>(img.height) * 4;
+    for (size_t i = 3; i < totalBytes; i += 4) {
+        if (data[i] != 0)
+            return true;
+    }
+    return false;
 }
 
 inline std::array<double, 4> SampleIconCell(const IconImage& img, int gx, int gy, int grid)

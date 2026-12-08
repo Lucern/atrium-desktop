@@ -374,4 +374,45 @@ TEST(LaunchpadCategoriesTest, BuildCustomCatalogAppFormats)
     EXPECT_EQ(restoredShortcut.workDir, L"D:\\Apps\\MyTool");
 }
 
+TEST(LaunchpadCategoriesTest, DropIntoCategoryClampInvalidationAndEmptyFolderCleanup)
+{
+    LaunchpadLayout layout;
+    layout.categoriesInitialized = true;
+    layout.categories = {
+        {L"", L"", L"InvalidEmptyIdTriggersClampRebuild", {}, {}, {}, {}},
+        {L"preset:office", L"office", L"", {L"folder:1"}, {{L"folder:1", L"Docs", {L"C:\\Apps\\OnlyApp.exe"}}}, {L"C:\\Apps\\OnlyApp.exe"}, {}},
+        {L"cat:2", L"", L"Work", {L"C:\\Apps\\Other.exe"}, {}, {L"C:\\Apps\\Other.exe"}, {}},
+    };
+
+    // Simulate DropIntoCategory: capture target ID before mutations and Clamp(),
+    // then move OnlyApp out of folder:1 in preset:office into cat:2.
+    const size_t dstIdx = 2;
+    const std::wstring targetCatId = layout.categories[dstIdx].id;
+    const std::wstring movedId = L"C:\\Apps\\OnlyApp.exe";
+    {
+        LaunchpadCategory& dst = layout.categories[dstIdx];
+        dst.pinned.push_back(movedId);
+        dst.order.push_back(movedId);
+    }
+    LaunchpadCategory& src = layout.categories[1];
+    std::erase(src.pinned, movedId);
+    src.folders.front().apps.clear();
+    std::erase(src.order, std::wstring(L"folder:1"));
+    src.excluded.push_back(movedId);
+
+    // Clamp() drops the invalid empty-id category and rebuilds layout.categories,
+    // invalidating any earlier LaunchpadCategory& reference into layout.categories.
+    layout.Clamp();
+
+    EXPECT_EQ(targetCatId, L"cat:2") << "copied targetCatId stays valid after Clamp rebuilds categories";
+    ASSERT_EQ(layout.categories.size(), 2u) << "invalid empty category dropped during Clamp";
+    EXPECT_EQ(layout.categories[0].id, L"preset:office");
+    EXPECT_TRUE(layout.categories[0].folders.empty()) << "empty custom folder removed by Clamp";
+    EXPECT_TRUE(layout.categories[0].order.empty()) << "source category order cleaned up";
+    EXPECT_EQ(layout.categories[0].excluded, (std::vector<std::wstring>{movedId}));
+    EXPECT_EQ(layout.categories[1].id, targetCatId);
+    EXPECT_EQ(layout.categories[1].pinned, (std::vector<std::wstring>{L"C:\\Apps\\Other.exe", movedId}));
+    EXPECT_EQ(layout.categories[1].order, (std::vector<std::wstring>{L"C:\\Apps\\Other.exe", movedId}));
+}
+
 } // namespace

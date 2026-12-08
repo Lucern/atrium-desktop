@@ -55,13 +55,26 @@ internal sealed class BarFace
     private readonly StatusIcons _statusIcons = new();
     private readonly TextBlock _time = Clock(true), _date = Clock(false), _timeHalo = Clock(true), _dateHalo = Clock(false);
     private readonly SolidColorBrush _inkBrush = new(), _plateBrush = new(), _dotBrush = new(), _sepBrush = new(), _haloBrush = new();
-    private readonly Canvas _launchpad = new() { IsHitTestVisible = false, Width = 1, Height = 1 }, _music = new() { IsHitTestVisible = false };
+    private readonly Canvas _launchpad = new() { IsHitTestVisible = false, Width = 1, Height = 1 },
+                            _spotlight = new() { IsHitTestVisible = false, Width = 1, Height = 1 },
+                            _music = new() { IsHitTestVisible = false };
     private readonly Rectangle[] _bars = new Rectangle[5];
     private readonly Path _folder = Folder(FrontFolder), _folderBack = Folder(BackFolder);
     private readonly Path _apps = new() { IsHitTestVisible = false };
+    private readonly Ellipse _spotlightLens = new() { IsHitTestVisible = false, Width = 0.66, Height = 0.66 };
+    private readonly Line _spotlightHandle = new()
+    {
+        IsHitTestVisible = false,
+        X1 = 0.6433,
+        Y1 = 0.6433,
+        X2 = 0.90,
+        Y2 = 0.90,
+        StrokeStartLineCap = PenLineCap.Round,
+        StrokeEndLineCap = PenLineCap.Round,
+    };
     private double _appsStroke = -1; // the stroke _apps' outline was laid out for
     private readonly SolidColorBrush _extrasInkBrush = new(), _folderBrush = new(), _folderBackBrush = new();
-    private readonly ScaleTransform _launchpadScale = new(), _folderScale = new(), _folderBackScale = new();
+    private readonly ScaleTransform _launchpadScale = new(), _spotlightScale = new(), _folderScale = new(), _folderBackScale = new();
     private (MainWindow.BarGeometry Geometry, bool Dark, int Apps, int Running, double Magnify, double Zoom, double X, double Y,
              StatusLook Status)? _layout;
     private (double X, double Y, double Size, double Pitch, bool Icons, Color Ink)? _statusAt;
@@ -403,10 +416,16 @@ internal sealed class BarFace
     private void AddExtras(Canvas canvas)
     {
         _launchpad.RenderTransform = _launchpadScale;
+        _spotlight.RenderTransform = _spotlightScale;
         _folder.RenderTransform = _folderScale;
         _folderBack.RenderTransform = _folderBackScale;
         _apps.Stroke = _extrasInkBrush;
         _launchpad.Children.Add(_apps);
+        _spotlightLens.Stroke = _spotlightHandle.Stroke = _extrasInkBrush;
+        Canvas.SetLeft(_spotlightLens, 0.08);
+        Canvas.SetTop(_spotlightLens, 0.08);
+        _spotlight.Children.Add(_spotlightLens);
+        _spotlight.Children.Add(_spotlightHandle);
         for (int i = 0; i < _bars.Length; i++)
         {
             _bars[i] = new Rectangle { IsHitTestVisible = false, Fill = _extrasInkBrush };
@@ -414,7 +433,7 @@ internal sealed class BarFace
         }
         _folder.Stroke = _folderBrush;
         _folderBack.Stroke = _folderBackBrush;
-        foreach (var e in new UIElement[] { _launchpad, _music, _folderBack, _folder })
+        foreach (var e in new UIElement[] { _launchpad, _spotlight, _music, _folderBack, _folder })
             canvas.Children.Add(e);
     }
 
@@ -441,6 +460,22 @@ internal sealed class BarFace
                 _launchpadScale.ScaleX = _launchpadScale.ScaleY = s;
                 Canvas.SetLeft(_launchpad, x + (size - s) / 2);
                 Canvas.SetTop(_launchpad, y + (size - s) / 2);
+            }
+        }
+
+        _spotlight.Visibility = Visibility.Collapsed;
+        if (l.SpotlightX >= 0)
+        {
+            var (x, y, size) = item(l.SpotlightX);
+            double s = size * 0.76;
+            if (s > 0)
+            {
+                _spotlight.Visibility = Visibility.Visible;
+                double thickness = Math.Max(1.25, s * 0.085) / s;
+                _spotlightLens.StrokeThickness = _spotlightHandle.StrokeThickness = thickness;
+                _spotlightScale.ScaleX = _spotlightScale.ScaleY = s;
+                Canvas.SetLeft(_spotlight, x + (size - s) / 2);
+                Canvas.SetTop(_spotlight, y + (size - s) / 2);
             }
         }
 

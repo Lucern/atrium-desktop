@@ -16,7 +16,7 @@ public sealed partial class MainWindow
     private sealed record WidgetChoice(string Kind, string Size, string Name, string Note, string Category);
 
     // The gallery's groups, in order; a segmented control above shows all of them or one.
-    private static readonly string[] WidgetCategoryNames = ["Clock", "Weather", "Calendar", "Productivity", "Photos", "System"];
+    private static readonly string[] WidgetCategoryNames = ["Clock", "Weather", "Calendar", "Productivity", "Photos", "Music", "Desktop", "System"];
 
     private static WidgetChoice[] WidgetChoices =>
     [
@@ -34,6 +34,12 @@ public sealed partial class MainWindow
         new("reminders", "medium", Loc.T("Reminders"), Loc.T("Check off completed items"), "Productivity"),
         new("photos", "small", Loc.T("Photos"), Loc.T("One from your Pictures folder"), "Photos"),
         new("photos", "medium", Loc.T("Photos"), Loc.T("Changes every 10 minutes"), "Photos"),
+        new("music", "small", Loc.T("Music"), Loc.T("The track and its controls"), "Music"),
+        new("music", "medium", Loc.T("Music"), Loc.T("Progress and controls added"), "Music"),
+        new("deskfiles", "large", Loc.T("Desktop Files"), Loc.T("The desktop's files in one box, sorted by kind"), "Desktop"),
+        new("deskapps", "small", Loc.T("Desktop Apps"), Loc.T("Nine shortcuts"), "Desktop"),
+        new("deskapps", "medium", Loc.T("Desktop Apps"), Loc.T("The desktop's shortcuts in one box"), "Desktop"),
+        new("deskapps", "large", Loc.T("Desktop Apps"), Loc.T("Up to sixteen at a glance"), "Desktop"),
         new("battery", "small", Loc.T("Battery"), Loc.T("Battery ring"), "System"),
         new("system", "small", Loc.T("System monitor"), Loc.T("CPU, memory and disk"), "System"),
         new("system", "medium", Loc.T("System monitor"), Loc.T("Three rings"), "System"),

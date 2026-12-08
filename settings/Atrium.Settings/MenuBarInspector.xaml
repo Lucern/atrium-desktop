@@ -38,6 +38,8 @@
             <local:ToggleTile Tag="bluetooth" Title="Bluetooth" SwitchName="Bluetooth" Flat="True" />
             <local:ToggleTile Tag="battery" Title="Battery" SwitchName="Battery" Flat="True" />
             <local:ToggleTile Tag="network" Title="Network" SwitchName="Network" Flat="True" />
+            <local:ToggleTile Tag="spotlight" Title="Spotlight" SwitchName="Spotlight" Flat="True"
+                              Note="A magnifier that opens Spotlight." />
             <local:ToggleTile Tag="control" Title="Control centre" SwitchName="Control centre" Flat="True" />
             <local:ToggleTile Tag="clock" Title="Date and time" SwitchName="Date and time" Flat="True"
                               Note="Battery and Bluetooth only show where the computer has them. The weather is fetched every half hour while it shows." />

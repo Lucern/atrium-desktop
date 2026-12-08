@@ -1,6 +1,7 @@
 // Shell item and executable icon loading.
 
 #include "shell/shell_icon.h"
+#include "shell/task_rules.h"
 
 #include <windows.h>
 #include <appmodel.h>
@@ -76,6 +77,10 @@ bool BitmapToImage(HBITMAP bmp, IconImage& out)
         return false;
     MakePremultiplied(bgra);
     out = IconImage::FromBgra(w, h, std::move(bgra));
+    if (!HasVisibleIconPixels(out)) {
+        out = {};
+        return false;
+    }
     return true;
 }
 
@@ -165,6 +170,10 @@ bool HIconToImage(HICON icon, IconImage& out)
         DeleteObject(ii.hbmColor);
     if (ii.hbmMask)
         DeleteObject(ii.hbmMask);
+    if (ok && !HasVisibleIconPixels(out)) {
+        out = {};
+        ok = false;
+    }
     return ok;
 }
 
@@ -335,7 +344,11 @@ bool DecodeWicSquareImage(IWICImagingFactory* wic, std::vector<uint8_t>& bytes, 
     if (FAILED(source->CopyPixels(nullptr, stride, static_cast<UINT>(px.size()), px.data())))
         return false;
     out = IconImage::FromBgra(targetSize, targetSize, std::move(px));
-    return !out.Empty();
+    if (!HasVisibleIconPixels(out)) {
+        out = {};
+        return false;
+    }
+    return true;
 }
 
 namespace {
@@ -371,6 +384,10 @@ bool ExtractIconResource(const std::wstring& source, int index, int sizePx, Icon
     if (!ok)
         return false;
     out = ApplySquircleMaskIfFullBleed(FitToSquare(raw, sizePx));
+    if (!HasVisibleIconPixels(out)) {
+        out = {};
+        return false;
+    }
     return true;
 }
 
@@ -455,6 +472,201 @@ bool HasEmbeddedExeIcon(const std::wstring& path)
         return false;
     const std::wstring expanded = ExpandEnvPath(path);
     return ExtractIconExW(expanded.c_str(), -1, nullptr, nullptr, 0) > 0;
+}
+
+namespace {
+
+bool IsLocalFixedOrRemovableDrive(wchar_t letter)
+{
+    if (!iswalpha(letter))
+        return false;
+    const wchar_t root[4] = {letter, L':', L'\\', L'\0'};
+    const UINT type = GetDriveTypeW(root);
+    return type == DRIVE_FIXED || type == DRIVE_REMOVABLE;
+}
+
+bool IsBlockedReparseExe(HANDLE file, DWORD attributes, bool& needsResolveReopen)
+{
+    needsResolveReopen = false;
+    if ((attributes & FILE_ATTRIBUTE_REPARSE_POINT) == 0)
+        return false;
+    FILE_ATTRIBUTE_TAG_INFO tagInfo{};
+    if (!GetFileInformationByHandleEx(file, FileAttributeTagInfo, &tagInfo, sizeof(tagInfo)))
+        return true;
+    if (tagInfo.ReparseTag == IO_REPARSE_TAG_SYMLINK || tagInfo.ReparseTag == IO_REPARSE_TAG_MOUNT_POINT)
+        return true;
+    needsResolveReopen = (tagInfo.ReparseTag == IO_REPARSE_TAG_APPEXECLINK);
+    return false;
+}
+
+bool OpenSafeLocalExeHandle(const std::wstring& exePath, std::wstring& finalPathOut, winrt::file_handle& handleOut)
+{
+    finalPathOut.clear();
+    handleOut = {};
+    if (exePath.size() < 7 || !HasExtension(exePath, L".exe"))
+        return false;
+    if (exePath[0] == L'\\' || exePath[1] != L':' || (exePath[2] != L'\\' && exePath[2] != L'/'))
+        return false;
+    if (!IsLocalFixedOrRemovableDrive(exePath[0]))
+        return false;
+
+    winrt::file_handle file(CreateFileW(exePath.c_str(), FILE_READ_ATTRIBUTES, FILE_SHARE_READ, nullptr, OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT, nullptr));
+    if (!file)
+        return false;
+
+    BY_HANDLE_FILE_INFORMATION info{};
+    if (!GetFileInformationByHandle(file.get(), &info) || (info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0)
+        return false;
+
+    bool needsReopen = false;
+    if (IsBlockedReparseExe(file.get(), info.dwFileAttributes, needsReopen))
+        return false;
+    if (needsReopen) {
+        file = winrt::file_handle(CreateFileW(exePath.c_str(), FILE_READ_ATTRIBUTES, FILE_SHARE_READ, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr));
+        if (!file || !GetFileInformationByHandle(file.get(), &info) || (info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0)
+            return false;
+    }
+
+    const DWORD needed = GetFinalPathNameByHandleW(file.get(), nullptr, 0, FILE_NAME_NORMALIZED | VOLUME_NAME_DOS);
+    std::wstring finalPath;
+    if (needed > 0) {
+        finalPath.resize(needed);
+        const DWORD written = GetFinalPathNameByHandleW(file.get(), finalPath.data(), needed, FILE_NAME_NORMALIZED | VOLUME_NAME_DOS);
+        if (written == 0 || written >= needed)
+            finalPath.clear();
+        else
+            finalPath.resize(written);
+    }
+
+    if (finalPath.size() < 11 || !finalPath.starts_with(L"\\\\?\\") || finalPath[5] != L':' || finalPath[6] != L'\\')
+        return false;
+    if (!IsLocalFixedOrRemovableDrive(finalPath[4]) || !HasExtension(finalPath, L".exe"))
+        return false;
+    finalPathOut = std::move(finalPath);
+    handleOut = std::move(file);
+    return true;
+}
+
+struct GroupIconEnumCtx {
+    bool found = false;
+    bool isInt = false;
+    WORD intId = 0;
+    std::wstring strName;
+};
+
+BOOL CALLBACK OnGroupIconName(HMODULE, LPCWSTR, LPWSTR lpName, LONG_PTR lParam)
+{
+    auto* ctx = reinterpret_cast<GroupIconEnumCtx*>(lParam);
+    if (!ctx)
+        return FALSE;
+    ctx->found = true;
+    if (IS_INTRESOURCE(lpName)) {
+        ctx->isInt = true;
+        ctx->intId = static_cast<WORD>(reinterpret_cast<ULONG_PTR>(lpName));
+    } else {
+        ctx->isInt = false;
+        ctx->strName = lpName;
+    }
+    return FALSE; // stop on first RT_GROUP_ICON
+}
+
+bool FindFirstGroupIconName(HMODULE mod, GroupIconEnumCtx& ctx)
+{
+    ctx = {};
+    EnumResourceNamesW(mod, RT_GROUP_ICON, OnGroupIconName, reinterpret_cast<LONG_PTR>(&ctx));
+    return ctx.found;
+}
+
+bool ReadResourceBytes(HMODULE mod, LPCWSTR name, LPCWSTR type, size_t maxBytes, std::vector<uint8_t>& out)
+{
+    out.clear();
+    const HRSRC res = FindResourceW(mod, name, type);
+    if (!res)
+        return false;
+    const DWORD size = SizeofResource(mod, res);
+    if (size == 0 || size > maxBytes)
+        return false;
+    const HGLOBAL loaded = LoadResource(mod, res);
+    if (!loaded)
+        return false;
+    const void* ptr = LockResource(loaded);
+    if (!ptr)
+        return false;
+    const auto* bytes = static_cast<const uint8_t*>(ptr);
+    out.assign(bytes, bytes + size);
+    return true;
+}
+
+struct ScopedDataModule {
+    HMODULE mod = nullptr;
+    explicit ScopedDataModule(HMODULE m) : mod(m) {}
+    ~ScopedDataModule()
+    {
+        if (mod)
+            FreeLibrary(mod);
+    }
+    ScopedDataModule(const ScopedDataModule&) = delete;
+    ScopedDataModule& operator=(const ScopedDataModule&) = delete;
+};
+
+} // namespace
+
+bool LoadEmbeddedExeIconSafe(const std::wstring& exePath, int sizePx, IconImage& out)
+{
+    out = {};
+    if (sizePx <= 0)
+        return false;
+    std::wstring finalPath;
+    winrt::file_handle pinnedFile;
+    if (!OpenSafeLocalExeHandle(exePath, finalPath, pinnedFile))
+        return false;
+
+    // Keep pinnedFile open (opened with FILE_SHARE_READ only) until LoadLibraryExW maps the binary,
+    // closing the replace/symlink TOCTOU window.
+    const ScopedDataModule scopedMod(LoadLibraryExW(finalPath.c_str(), nullptr, LOAD_LIBRARY_AS_DATAFILE | LOAD_LIBRARY_AS_IMAGE_RESOURCE));
+    pinnedFile = {};
+    if (!scopedMod.mod)
+        return false;
+
+    GroupIconEnumCtx ctx;
+    if (!FindFirstGroupIconName(scopedMod.mod, ctx))
+        return false;
+
+    constexpr size_t kMaxGroupDirBytes = 256u * 1024u;
+    std::vector<uint8_t> grpBytes;
+    LPCWSTR groupName = ctx.isInt ? MAKEINTRESOURCEW(ctx.intId) : ctx.strName.c_str();
+    if (!ReadResourceBytes(scopedMod.mod, groupName, RT_GROUP_ICON, kMaxGroupDirBytes, grpBytes) || grpBytes.size() < 6)
+        return false;
+
+    const auto resType = static_cast<uint16_t>(grpBytes[2] | (static_cast<uint16_t>(grpBytes[3]) << 8));
+    const auto count = static_cast<uint16_t>(grpBytes[4] | (static_cast<uint16_t>(grpBytes[5]) << 8));
+    if (resType != 1 || count == 0 || static_cast<size_t>(count) > (grpBytes.size() - 6) / 14)
+        return false;
+
+    const int iconId = LookupIconIdFromDirectoryEx(grpBytes.data(), TRUE, sizePx, sizePx, LR_DEFAULTCOLOR);
+    if (iconId <= 0 || iconId > 0xFFFF)
+        return false;
+
+    constexpr size_t kMaxIconResourceBytes = 4u * 1024u * 1024u;
+    std::vector<uint8_t> iconBytes;
+    if (!ReadResourceBytes(scopedMod.mod, MAKEINTRESOURCEW(static_cast<WORD>(iconId)), RT_ICON, kMaxIconResourceBytes, iconBytes) || iconBytes.size() < 4)
+        return false;
+
+    HICON icon = CreateIconFromResourceEx(iconBytes.data(), static_cast<DWORD>(iconBytes.size()), TRUE, 0x00030000, sizePx, sizePx, LR_DEFAULTCOLOR);
+    if (!icon)
+        return false;
+    IconImage raw;
+    const bool converted = HIconToImage(icon, raw);
+    DestroyIcon(icon);
+    if (!converted)
+        return false;
+
+    out = ApplySquircleMaskIfFullBleed(FitToSquare(raw, sizePx));
+    if (!HasVisibleIconPixels(out)) {
+        out = {};
+        return false;
+    }
+    return true;
 }
 
 bool HasUsablePinLinkIcon(const ShellLinkInfo& linkInfo)

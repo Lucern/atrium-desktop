@@ -843,6 +843,8 @@ bool WidgetSupports(WidgetKind kind, WidgetSize size)
 {
     switch (kind) {
     case WidgetKind::Battery: return size == WidgetSize::Small;
+    case WidgetKind::Music: return size != WidgetSize::Large;
+    case WidgetKind::DeskFiles: return size == WidgetSize::Large; // a box of files wants the room: kinds to pick and rows
     case WidgetKind::Bluetooth:
     case WidgetKind::Network:
     case WidgetKind::Clock:
@@ -870,6 +872,9 @@ void PaintWidget(Canvas& c, WidgetKind kind, WidgetSize size, WidgetMaterial mat
     case WidgetKind::Weather: PaintWeatherFace(c, size, world, p, fw, fh); break;
     case WidgetKind::Bluetooth: PaintBluetooth(c, size, world, p, fw, fh); break;
     case WidgetKind::Network: PaintNetworkFace(c, size, world, p, fw, fh); break;
+    case WidgetKind::Music: PaintMusicFace(c, size, world, p, fw, fh, hits); break;
+    case WidgetKind::DeskFiles:
+    case WidgetKind::DeskApps: PaintShelfFace(c, kind, size, content, world, p, fw, fh, hits); break;
     }
 }
 

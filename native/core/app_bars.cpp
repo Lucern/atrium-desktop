@@ -56,7 +56,9 @@ namespace {
 
 void ApplyImeSettings(const Settings& s)
 {
-    g_app.imeOn = s.imeStatus;
+    const bool barIme = s.bar && s.imeStatus;
+    const bool menuBarIme = MenuBarShowsIme(s.menuBar, s.menuBarItems);
+    g_app.imeOn = ShouldEnableImeWatcher(s.bar, s.imeStatus, s.menuBar, s.menuBarItems);
     g_app.imeBubble = s.imeBubble;
     if (!s.imeBubble && g_app.ime)
         g_app.ime->Cancel();
@@ -71,6 +73,18 @@ void ApplyImeSettings(const Settings& s)
             g_app.menuBar->SetIme(L"");
         if (g_app.ime)
             g_app.ime->Cancel(); // a bubble already on screen goes with the setting, not when its life ends
+    }
+    if (!barIme) {
+        ForBars([](Bar& bar) { bar.SetIme(L""); });
+    } else if (!g_app.imeWatch.State().Empty()) {
+        const std::wstring glyph = ImeGlyph(g_app.imeWatch.State());
+        ForBars([&](Bar& bar) { bar.SetIme(glyph); });
+    }
+    if (g_app.menuBar) {
+        if (!menuBarIme)
+            g_app.menuBar->SetIme(L"");
+        else if (!g_app.imeWatch.State().Empty())
+            g_app.menuBar->SetIme(ImeGlyph(g_app.imeWatch.State()));
     }
 }
 
@@ -206,13 +220,81 @@ std::wstring StageEntryFor(const CatalogApp& app)
     return aumid;
 }
 
+std::wstring_view StripTaskKeyPid(std::wstring_view key)
+{
+    const size_t pos = key.rfind(L"#pid:");
+    if (pos == std::wstring_view::npos || pos + 5 >= key.size())
+        return key;
+    for (size_t i = pos + 5; i < key.size(); ++i)
+        if (key[i] < L'0' || key[i] > L'9')
+            return key;
+    return key.substr(0, pos);
+}
+
+DWORD ParseTaskKeyPid(std::wstring_view key)
+{
+    const size_t pos = key.rfind(L"#pid:");
+    if (pos == std::wstring_view::npos || pos + 5 >= key.size())
+        return 0;
+    DWORD pid = 0;
+    for (size_t i = pos + 5; i < key.size(); ++i) {
+        if (key[i] < L'0' || key[i] > L'9')
+            return 0;
+        pid = pid * 10 + DWORD(key[i] - L'0');
+    }
+    return pid;
+}
+
+std::wstring FileNameFolded(std::wstring_view path)
+{
+    const size_t slash = path.find_last_of(L"\\/");
+    return FoldCase(std::wstring(slash == std::wstring_view::npos ? path : path.substr(slash + 1)));
+}
+
+bool SameInstallFolderMatch(std::wstring_view x, std::wstring_view y)
+{
+    if (x.empty() || y.empty() || FoldCase(std::wstring(x)) != FoldCase(std::wstring(y)))
+        return false;
+    const std::wstring leaf = FileNameFolded(x);
+    if (leaf.empty() || leaf == L"program files" || leaf == L"program files (x86)" || leaf == L"windows" || leaf == L"users" || leaf == L"local" ||
+        leaf == L"roaming")
+        return false;
+    return x.find_first_of(L"\\/") != std::wstring_view::npos;
+}
+
+bool SameInstallTreeExe(std::wstring_view a, std::wstring_view b)
+{
+    if (a.find_first_of(L"\\/") == std::wstring_view::npos || b.find_first_of(L"\\/") == std::wstring_view::npos)
+        return false;
+    const std::wstring nameA = FileNameFolded(a), nameB = FileNameFolded(b);
+    if (nameA.empty() || nameA != nameB)
+        return false;
+    auto parentDir = [](std::wstring_view p) {
+        const size_t s = p.find_last_of(L"\\/");
+        return s == std::wstring_view::npos ? std::wstring_view{} : p.substr(0, s);
+    };
+    const std::wstring_view dirA = parentDir(a), dirB = parentDir(b);
+    const std::wstring_view gpA = parentDir(dirA), gpB = parentDir(dirB);
+    return SameInstallFolderMatch(dirA, gpB) || SameInstallFolderMatch(gpA, dirB) || SameInstallFolderMatch(gpA, gpB);
+}
+
+bool KeptAppExeMatches(const TrayIcon& icon, const std::wstring& exe)
+{
+    if (exe.empty())
+        return false;
+    if (tray_detail::IconMatchesTrustedExe(icon, exe))
+        return true;
+    return icon.trustedIdentity && !icon.exe.empty() && SameInstallTreeExe(icon.exe, exe);
+}
+
 // A kept app of the menu bar: to its windows as the bar's icon would (TaskModel's key for it), else started.
 void OpenKeptApp(const PinnedApp& app)
 {
     const std::wstring key = detail::ResolveTaskPin(app).key;
+    const std::wstring_view baseKey = StripTaskKeyPid(key);
     for (const TaskItem& t : g_app.tasks->Snapshot())
-        if (t.key == key && !t.windows.empty()) {
-            g_app.tasks->Activate(key);
+        if ((t.key == key || StripTaskKeyPid(t.key) == baseKey) && !t.windows.empty()) {
+            g_app.tasks->Activate(t.key);
             return;
         }
     LaunchRequest req;
@@ -237,19 +319,28 @@ std::pair<std::wstring, std::wstring> KeptAppIdentity(const PinnedApp& app)
     return {FoldCase(detail::ResolveTaskPin(app).exe), std::move(family)};
 }
 
+std::vector<std::shared_ptr<const TrayIcon>> KeptAppTrayIcons(const std::wstring& exe, const std::wstring& family)
+{
+    std::vector<std::shared_ptr<const TrayIcon>> out;
+    if (!g_app.tray || (exe.empty() && family.empty()))
+        return out;
+    for (const TrayIcon& icon : g_app.tray->Icons()) {
+        const bool mine = KeptAppExeMatches(icon, exe) || (!family.empty() && icon.packageFamily == family);
+        if (mine)
+            out.push_back(std::make_shared<const TrayIcon>(icon));
+    }
+    return out;
+}
+
 // Its tray icon, as the tray would open it (TrayModel::OpenExisting): one waiting for attention first.
 std::shared_ptr<const TrayIcon> KeptAppTrayIcon(const std::wstring& exe, const std::wstring& family)
 {
-    if (!g_app.tray || (exe.empty() && family.empty()))
-        return nullptr;
-    const std::vector<TrayIcon> icons = g_app.tray->Icons();
-    const TrayIcon* chosen = nullptr;
-    for (const TrayIcon& icon : icons) {
-        const bool mine = (!exe.empty() && tray_detail::IconMatchesTrustedExe(icon, exe)) || (!family.empty() && icon.packageFamily == family);
-        if (mine && (!chosen || (!chosen->flashing && icon.flashing)))
-            chosen = &icon;
-    }
-    return chosen ? std::make_shared<const TrayIcon>(*chosen) : nullptr;
+    const auto icons = KeptAppTrayIcons(exe, family);
+    std::shared_ptr<const TrayIcon> chosen;
+    for (const auto& icon : icons)
+        if (!chosen || (!chosen->flashing && icon->flashing))
+            chosen = icon;
+    return chosen;
 }
 
 std::string Utf8(const std::wstring& w)
@@ -444,10 +535,24 @@ void ClearGamePauseWatch()
     g_app.gameWatchPoll = {};
 }
 
+bool AnyDisplayGameInFront()
+{
+    return std::ranges::any_of(ConnectedDisplays(), [](const DisplayInfo& d) { return d.monitor && GameInFront(d.monitor); });
+}
+
+void SyncDesktopBackdropPause()
+{
+    if (!g_app.bar || !g_app.displaysReady)
+        return;
+    const bool paused = g_app.gamePause.paused || AnyDisplayGameInFront();
+    ForBars([paused](Bar& bar) { bar.SetDesktopBackdropPaused(paused); });
+}
+
 void SyncGamePause(bool manualResume, bool fromTimer)
 {
     if (!g_app.displaysReady || g_app.gamePauseUpdating)
         return;
+    SyncDesktopBackdropPause();
     if (!manualResume && !g_app.userSettings.pauseDuringGames && !g_app.gamePause.paused && !g_app.gamePause.manualResumePending &&
         g_app.gamePause.gamePid == 0)
         return;
@@ -468,6 +573,7 @@ void SyncGamePause(bool manualResume, bool fromTimer)
         ApplyEffectiveSettings(EffectiveSettingsForRuntime(g_app.userSettings, g_app.gamePause), refresh);
         FinishGamePauseResume();
     }
+    SyncDesktopBackdropPause();
 }
 
 void ResumeFromGamePause() { SyncGamePause(true); }
@@ -610,21 +716,36 @@ void ConfigureBar(Bar& bar)
     bar.onDropLayoutChanged = [] { SyncDesktopDropBars(); };
 }
 
-int WeChatBadgeForWindows(const std::vector<HWND>& windows, const std::vector<DWORD>& otherWeChatPids, bool wechatLive, int wechatUnread)
+std::vector<DWORD> TaskItemPids(const TaskItem& t)
 {
     std::vector<DWORD> pids;
-    for (HWND hw : windows) {
-        DWORD pid = 0;
-        if (GetWindowThreadProcessId(hw, &pid) && pid != 0 && std::ranges::find(pids, pid) == pids.end())
+    auto addPid = [&](DWORD pid) {
+        if (pid != 0 && std::ranges::find(pids, pid) == pids.end())
             pids.push_back(pid);
+    };
+    addPid(ParseTaskKeyPid(t.key));
+    addPid(t.pid);
+    for (HWND hw : t.windows) {
+        DWORD pid = 0;
+        if (GetWindowThreadProcessId(hw, &pid))
+            addPid(pid);
     }
+    return pids;
+}
+
+bool ContainsPid(const std::vector<DWORD>& pids, DWORD pid) { return std::ranges::find(pids, pid) != pids.end(); }
+
+int WeChatBadgeForItem(const std::vector<DWORD>& pids, const std::vector<DWORD>& otherWeChatPids, bool claimUnclaimed, bool wechatLive, int wechatUnread)
+{
     int total = 0;
     std::set<DWORD> summed;
     for (DWORD pid : pids) {
         summed.insert(pid);
         total += (g_app.wechat && g_app.wechat->ReadingPid(pid)) ? g_app.wechat->UnreadForPid(pid) : g_app.messengerBadges.ExactCount(Messenger::WeChat, pid);
     }
-    auto unclaimed = [&](DWORD pid) { return pid != 0 && !summed.contains(pid) && std::ranges::find(otherWeChatPids, pid) == otherWeChatPids.end(); };
+    if (!claimUnclaimed)
+        return total;
+    auto unclaimed = [&](DWORD pid) { return pid != 0 && !summed.contains(pid) && !ContainsPid(otherWeChatPids, pid); };
     if (g_app.wechat) {
         for (const auto& [pid, cnt] : g_app.wechat->UnreadSnapshot())
             if (unclaimed(pid) && summed.insert(pid).second)
@@ -638,28 +759,57 @@ int WeChatBadgeForWindows(const std::vector<HWND>& windows, const std::vector<DW
     return total + g_app.messengerBadges.ExactCount(Messenger::WeChat, 0);
 }
 
-void ApplyBarItemStatus(TaskItem& t, Messenger messenger, const std::wstring& exe, const std::vector<std::wstring>& flashing, bool badgesOn, bool wechatLive,
-                        int wechatUnread, const std::vector<DWORD>& allWeChatItemPids)
+int MessengerBadgeForItem(Messenger messenger, const std::vector<DWORD>& pids, const std::vector<DWORD>& allMessengerPids, bool claimUnclaimed)
+{
+    if (pids.empty())
+        return claimUnclaimed ? g_app.messengerBadges.Count(messenger) : 0;
+    int total = 0;
+    for (DWORD pid : pids)
+        total += g_app.messengerBadges.ExactCount(messenger, pid);
+    if (claimUnclaimed) {
+        for (DWORD pid : g_app.messengerBadges.Pids(messenger))
+            if (pid != 0 && !ContainsPid(allMessengerPids, pid))
+                total += g_app.messengerBadges.ExactCount(messenger, pid);
+        total += g_app.messengerBadges.ExactCount(messenger, 0);
+    }
+    return total;
+}
+
+bool FlashMatchesMessengerItem(const FlashingTrayIcon& f, Messenger messenger, const std::wstring& exe, const std::vector<DWORD>& itemPids,
+                               const std::vector<DWORD>& allMessengerPids)
+{
+    const bool sameProgram = (!exe.empty() && f.exe == exe) || (messenger != Messenger::None && MessengerOfProgram(f.exe) == messenger);
+    if (!sameProgram)
+        return false;
+    if (f.pid != 0) {
+        if (!itemPids.empty())
+            return ContainsPid(itemPids, f.pid);
+        return !ContainsPid(allMessengerPids, f.pid);
+    }
+    return allMessengerPids.size() <= itemPids.size();
+}
+
+void ApplyBarItemStatus(TaskItem& t, Messenger messenger, const std::wstring& exe, const std::vector<DWORD>& itemPids,
+                        const std::vector<FlashingTrayIcon>& flashing, bool badgesOn, bool wechatLive, int wechatUnread,
+                        const std::vector<DWORD>& allMessengerPids, bool claimUnclaimed)
 {
     if (!t.attention && !flashing.empty()) {
-        if (!exe.empty())
-            t.attention = std::ranges::find(flashing, exe) != flashing.end();
-        else if (messenger != Messenger::None)
-            t.attention = std::ranges::any_of(flashing, [messenger](const std::wstring& f) { return MessengerOfProgram(f) == messenger; });
+        for (const FlashingTrayIcon& f : flashing)
+            if (FlashMatchesMessengerItem(f, messenger, exe, itemPids, allMessengerPids)) {
+                t.attention = true;
+                break;
+            }
     }
     if (!badgesOn || messenger == Messenger::None)
         return;
     int msgBadge = 0;
     if (messenger != Messenger::WeChat) {
-        msgBadge = g_app.messengerBadges.Count(messenger);
+        msgBadge = MessengerBadgeForItem(messenger, itemPids, allMessengerPids, claimUnclaimed);
     } else {
-        std::vector<DWORD> otherPids = allWeChatItemPids;
-        for (HWND hw : t.windows) {
-            DWORD pid = 0;
-            if (GetWindowThreadProcessId(hw, &pid) && pid != 0)
-                std::erase(otherPids, pid);
-        }
-        msgBadge = WeChatBadgeForWindows(t.windows, otherPids, wechatLive, wechatUnread);
+        std::vector<DWORD> otherPids = allMessengerPids;
+        for (DWORD pid : itemPids)
+            std::erase(otherPids, pid);
+        msgBadge = WeChatBadgeForItem(itemPids, otherPids, claimUnclaimed, wechatLive, wechatUnread);
     }
     if (msgBadge > 0)
         t.badge = std::max(t.badge, msgBadge);
@@ -675,7 +825,7 @@ std::vector<TaskItem> BarItems()
         for (TaskItem& t : items)
             t.badge = 0;
     }
-    const std::vector<std::wstring> flashing = g_app.tray ? g_app.tray->Flashing() : std::vector<std::wstring>{};
+    const std::vector<FlashingTrayIcon> flashing = g_app.tray ? g_app.tray->FlashingIcons() : std::vector<FlashingTrayIcon>{};
     const bool wechatLive = badgesOn && g_app.wechat && g_app.wechat->Reading();
     const int wechatUnread = wechatLive ? g_app.wechat->Unread() : 0;
     const bool anyMessengerBadges =
@@ -684,23 +834,38 @@ std::vector<TaskItem> BarItems()
                                                  [](Messenger m) { return g_app.messengerBadges.Count(m) > 0; }));
     if (flashing.empty() && !anyMessengerBadges)
         return items;
-    std::vector<DWORD> allWeChatItemPids;
-    std::vector<std::pair<Messenger, std::wstring>> itemMeta;
-    itemMeta.reserve(items.size());
-    for (const TaskItem& t : items) {
+    std::map<Messenger, std::vector<DWORD>> messengerPids;
+    std::map<Messenger, size_t> unclaimedOwner;
+    struct Meta {
+        Messenger messenger = Messenger::None;
         std::wstring exe;
-        const Messenger messenger = ItemMessenger(t, g_app.tasks->PinFor(t.key), exe);
-        if (messenger == Messenger::WeChat) {
-            for (HWND hw : t.windows) {
-                DWORD pid = 0;
-                if (GetWindowThreadProcessId(hw, &pid) && pid != 0 && std::ranges::find(allWeChatItemPids, pid) == allWeChatItemPids.end())
-                    allWeChatItemPids.push_back(pid);
-            }
+        std::vector<DWORD> pids;
+    };
+    std::vector<Meta> itemMeta;
+    itemMeta.reserve(items.size());
+    for (size_t i = 0; i < items.size(); ++i) {
+        std::wstring exe;
+        const Messenger messenger = ItemMessenger(items[i], g_app.tasks->PinFor(items[i].key), exe);
+        std::vector<DWORD> pids = TaskItemPids(items[i]);
+        if (messenger != Messenger::None) {
+            auto& bucket = messengerPids[messenger];
+            for (DWORD pid : pids)
+                if (!ContainsPid(bucket, pid))
+                    bucket.push_back(pid);
+            if (!unclaimedOwner.contains(messenger) || (!pids.empty() && itemMeta[unclaimedOwner[messenger]].pids.empty()))
+                unclaimedOwner[messenger] = i;
         }
-        itemMeta.emplace_back(messenger, std::move(exe));
+        itemMeta.push_back({messenger, std::move(exe), std::move(pids)});
     }
-    for (size_t i = 0; i < items.size(); ++i)
-        ApplyBarItemStatus(items[i], itemMeta[i].first, itemMeta[i].second, flashing, badgesOn, wechatLive, wechatUnread, allWeChatItemPids);
+    static const std::vector<DWORD> kNoPids;
+    for (size_t i = 0; i < items.size(); ++i) {
+        const Messenger m = itemMeta[i].messenger;
+        const auto pidsIt = messengerPids.find(m);
+        const auto ownerIt = unclaimedOwner.find(m);
+        const bool claimUnclaimed = (ownerIt != unclaimedOwner.end() && ownerIt->second == i);
+        ApplyBarItemStatus(items[i], m, itemMeta[i].exe, itemMeta[i].pids, flashing, badgesOn, wechatLive, wechatUnread,
+                           pidsIt != messengerPids.end() ? pidsIt->second : kNoPids, claimUnclaimed);
+    }
     return items;
 }
 
@@ -747,6 +912,7 @@ void SyncDisplayBars(const Settings& settings, bool refresh, bool workAreaOnly)
         bar.SetItems(items);
         bar.SetVisible(settings.bar);
     });
+    SyncDesktopBackdropPause();
     const BarEdge edge = ParseBarEdge(settings.barEdge);
     g_app.widgets->SetBarEdge(edge);
     g_app.stage->SetBarEdge(edge);
@@ -820,10 +986,15 @@ void InitializeMenuBar(HINSTANCE instance)
     bar.onApp = OpenKeptApp;
     bar.appIdentity = KeptAppIdentity;
     bar.trayIconFor = KeptAppTrayIcon;
+    bar.trayIconsFor = KeptAppTrayIcons;
     bar.trayAttention = [](const TrayIcon& icon) { return g_app.trayPanel && g_app.trayPanel->HasAttention(icon); };
     bar.onTrayClick = [](const TrayIcon& icon, RECT cell, bool right) {
         if (g_app.trayPanel)
             g_app.trayPanel->ActivateIcon(icon, cell, right);
+    };
+    bar.onTrayHover = [](const TrayIcon* icon, RECT cell) {
+        if (g_app.tray)
+            g_app.tray->Hover(icon, cell);
     };
     bar.onSettings = [] { // Windows' Settings
         LaunchRequest req;
@@ -836,6 +1007,10 @@ void InitializeMenuBar(HINSTANCE instance)
         req.target = L"bingweather:";
         req.kind = LaunchTargetKind::Uri;
         ShellLaunchAsync(std::move(req));
+    };
+    bar.onSpotlight = [] {
+        if (g_app.extras)
+            g_app.extras->ToggleSpotlight();
     };
     bar.onFiles = [] { // File Explorer, a new window
         LaunchRequest req;

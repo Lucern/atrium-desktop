@@ -1,6 +1,8 @@
 #include "bar.h"
 #include "bar_edge.h"
 #include "bar_stacking.h"
+#include "shell/displays.h"
+#include "ui/menu_bar.h"
 
 #include <gtest/gtest.h>
 
@@ -348,5 +350,104 @@ TEST(BarEdgeTest, ChooseAutoBarRoomWidthHysteresis)
     EXPECT_EQ(ChooseAutoBarRoomWidth(0, 700, 500, 320), 700);
     EXPECT_EQ(ChooseAutoBarRoomWidth(1500, 800, 1000, 320), 1000);
     EXPECT_EQ(ChooseAutoBarRoomWidth(0, 400, 1000, 0), 401);
+}
+
+TEST(BarEdgeTest, MouseEdgeSummonLayers012)
+{
+    // Layer 0: hidden cursor, confined cursor, or held mouse button/capture blocks edge summon.
+    EdgeSummonInput desktop{};
+    EXPECT_EQ(EvaluateMouseEdgeSummon(desktop), EdgeSummonVerdict::Immediate);
+
+    EdgeSummonInput hiddenCursor = desktop;
+    hiddenCursor.cursorShowing = false;
+    EXPECT_EQ(EvaluateMouseEdgeSummon(hiddenCursor), EdgeSummonVerdict::Blocked);
+
+    EdgeSummonInput confinedCursor = desktop;
+    confinedCursor.cursorConfined = true;
+    EXPECT_EQ(EvaluateMouseEdgeSummon(confinedCursor), EdgeSummonVerdict::Blocked);
+
+    EdgeSummonInput buttonDown = desktop;
+    buttonDown.buttonDownOrCaptured = true;
+    EXPECT_EQ(EvaluateMouseEdgeSummon(buttonDown), EdgeSummonVerdict::Blocked);
+
+    const RECT vscreen{0, 0, 3840, 1080};
+    const RECT monitor{0, 0, 1920, 1080};
+    EXPECT_FALSE(IsCursorRectConfined(vscreen, vscreen, monitor));
+    EXPECT_TRUE(IsCursorRectConfined(RECT{10, 10, 1910, 1070}, vscreen, monitor));
+    EXPECT_TRUE(IsCursorRectConfined(RECT{0, 0, 0, 0}, vscreen, monitor));
+
+    // Layer 1: allowlisted browsers + ChatGPT get Dwell over fullscreen; games/unrecognized fullscreen blocked.
+    EXPECT_TRUE(IsEdgeSummonAllowlistedExe(L"C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe"));
+    EXPECT_TRUE(IsEdgeSummonAllowlistedExe(L"msedge.exe"));
+    EXPECT_TRUE(IsEdgeSummonAllowlistedExe(L"C:\\Users\\demo\\AppData\\Local\\Programs\\ChatGPT\\ChatGPT.exe"));
+    EXPECT_FALSE(IsEdgeSummonAllowlistedExe(L"C:\\Games\\Cyberpunk2077.exe"));
+    EXPECT_FALSE(IsEdgeSummonAllowlistedExe(L"retroarch.exe"));
+
+    EdgeSummonInput browserFs{};
+    browserFs.hasFullscreenWindow = true;
+    browserFs.fullscreenAllowlisted = true;
+    EXPECT_EQ(EvaluateMouseEdgeSummon(browserFs), EdgeSummonVerdict::Dwell);
+
+    EdgeSummonInput gameFs = browserFs;
+    gameFs.fullscreenIsGame = true;
+    EXPECT_EQ(EvaluateMouseEdgeSummon(gameFs), EdgeSummonVerdict::Blocked);
+
+    EdgeSummonInput otherFs{};
+    otherFs.hasFullscreenWindow = true;
+    otherFs.fullscreenAllowlisted = false;
+    EXPECT_EQ(EvaluateMouseEdgeSummon(otherFs), EdgeSummonVerdict::Blocked);
+
+    EdgeSummonInput unfocusedMultiMonCover = desktop;
+    unfocusedMultiMonCover.topmostNonAllowlistedCover = true;
+    EXPECT_EQ(EvaluateMouseEdgeSummon(unfocusedMultiMonCover), EdgeSummonVerdict::Blocked);
+
+    EdgeSummonInput exclusive = browserFs;
+    exclusive.exclusiveD3d = true;
+    EXPECT_EQ(EvaluateMouseEdgeSummon(exclusive), EdgeSummonVerdict::Blocked);
+
+    // Layer 2: 200 ms fullscreen dwell; normal desktop is immediate; interruption resets dwell.
+    EdgeDwellState dwell;
+    EXPECT_TRUE(EdgeDwellSatisfied(EdgeSummonVerdict::Immediate, dwell, 1000));
+    EXPECT_FALSE(dwell.active);
+
+    EXPECT_FALSE(EdgeDwellSatisfied(EdgeSummonVerdict::Dwell, dwell, 2000));
+    EXPECT_TRUE(dwell.active);
+    EXPECT_FALSE(EdgeDwellSatisfied(EdgeSummonVerdict::Dwell, dwell, 2199));
+    EXPECT_TRUE(EdgeDwellSatisfied(EdgeSummonVerdict::Dwell, dwell, 2200));
+
+    EXPECT_FALSE(EdgeDwellSatisfied(EdgeSummonVerdict::Blocked, dwell, 2250));
+    EXPECT_FALSE(dwell.active);
+    EXPECT_FALSE(EdgeDwellSatisfied(EdgeSummonVerdict::Dwell, dwell, 2300));
+    EXPECT_FALSE(EdgeDwellSatisfied(EdgeSummonVerdict::Dwell, dwell, 2450));
+    EXPECT_TRUE(EdgeDwellSatisfied(EdgeSummonVerdict::Dwell, dwell, 2500));
+
+    // #342: 6 px remote-control edge strip preserved.
+    EXPECT_EQ(EdgeSummonThicknessPx(false, 1.0f), 2);
+    EXPECT_EQ(EdgeSummonThicknessPx(true, 1.0f), 6);
+    EXPECT_EQ(EdgeSummonThicknessPx(true, 2.0f), 12);
+}
+
+TEST(BarEdgeTest, PlanTaskbarReorderNeverPinsUnpinned)
+{
+    const TaskReorderPlan unpinned = PlanTaskbarReorder(false, 2, 0, 1);
+    EXPECT_FALSE(unpinned.pinModify) << "#375: dragging unpinned running app never triggers implicit pin";
+    EXPECT_EQ(unpinned.toIndex, 1);
+
+    const TaskReorderPlan pinned = PlanTaskbarReorder(true, 3, 5, 0);
+    EXPECT_TRUE(pinned.pinModify);
+    EXPECT_EQ(pinned.toIndex, 3);
+
+    const TaskReorderPlan pinnedNeg = PlanTaskbarReorder(true, 3, -2, 0);
+    EXPECT_TRUE(pinnedNeg.pinModify);
+    EXPECT_EQ(pinnedNeg.toIndex, 0);
+}
+
+TEST(BarEdgeTest, DecideMenuBarPosChangedDisabledGuard)
+{
+    EXPECT_EQ(DecideMenuBarPosChanged(true, true), MenuBarPosChangedAction::RePlace);
+    EXPECT_EQ(DecideMenuBarPosChanged(true, false), MenuBarPosChangedAction::RePlace);
+    EXPECT_EQ(DecideMenuBarPosChanged(false, true), MenuBarPosChangedAction::RemoveAppBar)
+        << "#373-3: disabled MenuBar still registered removes AppBar instead of re-placing";
+    EXPECT_EQ(DecideMenuBarPosChanged(false, false), MenuBarPosChangedAction::Ignore) << "#373-3: disabled unregistered MenuBar ignores ABN_POSCHANGED";
 }
 } // namespace

@@ -195,6 +195,8 @@ void ReadExtrasSettingsJson(const json::JsonObject& o, Settings& s)
     str(L"launchpadMaterial", s.launchpadMaterial);
     str(L"launchpadLayout", s.launchpadLayout);
     flag(L"launchpadHideLabels", s.launchpadHideLabels);
+    flag(L"spotlight", s.spotlight);
+    str(L"spotlightShortcut", s.spotlightShortcut);
     flag(L"showNowPlaying", s.showNowPlaying);
     flag(L"nowPlayingShowPaused", s.nowPlayingShowPaused);
     str(L"nowPlayingMotion", s.nowPlayingMotion);
@@ -366,6 +368,8 @@ void WriteExtrasJson(const json::JsonObject& o, const Settings& s)
     str(L"launchpadMaterial", s.launchpadMaterial);
     str(L"launchpadLayout", s.launchpadLayout);
     flag(L"launchpadHideLabels", s.launchpadHideLabels);
+    flag(L"spotlight", s.spotlight);
+    str(L"spotlightShortcut", s.spotlightShortcut);
     flag(L"showNowPlaying", s.showNowPlaying);
     flag(L"nowPlayingShowPaused", s.nowPlayingShowPaused);
     str(L"nowPlayingMotion", s.nowPlayingMotion);
@@ -562,6 +566,8 @@ void Settings::Clamp()
         launchpadMaterial = L"bar";
     if (launchpadLayout != L"fullscreen")
         launchpadLayout = L"window";
+    if (spotlightShortcut != L"ctrl+space" && spotlightShortcut != L"off")
+        spotlightShortcut = L"alt+space";
     if (nowPlayingRhythm != L"loop")
         nowPlayingRhythm = L"live";
     if (nowPlayingAppMode != L"allow" && nowPlayingAppMode != L"block")

@@ -258,6 +258,166 @@ internal static partial class WidgetFaces
                     }
                     break;
                 }
+            case "music":
+                {
+                    // PaintMusicFace (widget_extra_faces.cpp), with an example track: the gallery plays nothing.
+                    void Art(double l, double t, double s)
+                    {
+                        c.Children.Add(new Rectangle
+                        {
+                            Width = s,
+                            Height = s,
+                            RadiusX = s * 12 / 52,
+                            RadiusY = s * 12 / 52,
+                            Fill = new LinearGradientBrush
+                            {
+                                StartPoint = new Point(0, 0),
+                                EndPoint = new Point(1, 1),
+                                GradientStops = { new GradientStop { Color = Color.FromArgb(255, 0xFF, 0x7A, 0x59), Offset = 0 },
+                                                  new GradientStop { Color = Color.FromArgb(255, 0x8B, 0x3F, 0xE0), Offset = 1 } },
+                            },
+                        });
+                        Canvas.SetLeft(c.Children[^1], l);
+                        Canvas.SetTop(c.Children[^1], t);
+                        Glyph(c, "\uE8D6", l, t, l + s, t + s, s * 0.4, Color.FromArgb(230, 255, 255, 255));
+                    }
+                    void Pause(double cx, double cy)
+                    {
+                        Fill(c, cx - 7.5, cy - 8.5, cx - 2.5, cy + 8.5, 1.8, p.Text);
+                        Fill(c, cx + 2.5, cy - 8.5, cx + 7.5, cy + 8.5, 1.8, p.Text);
+                    }
+                    // NowPlayingLayoutFor (now_playing_card.cpp): the card's rows in the cell.
+                    const double Edge = 16, PlayR = 20;
+                    double art = Math.Round((h - 2 * Edge) * 52 / 122);
+                    void Skips(double cy, double step)
+                    {
+                        foreach (int dir in new[] { -1, 1 })
+                        {
+                            double ox = w / 2 + dir * step;
+                            foreach (double b in new[] { -9.5, 0.0 })
+                            {
+                                var tri = new Polygon { Fill = new SolidColorBrush(p.Text) };
+                                tri.Points.Add(new Point(ox + dir * b, cy - 6));
+                                tri.Points.Add(new Point(ox + dir * (b + 8.5), cy));
+                                tri.Points.Add(new Point(ox + dir * b, cy + 6));
+                                c.Children.Add(tri);
+                            }
+                        }
+                    }
+                    void Bars(double right, double mid)
+                    {
+                        double bw = 20.0 / 9, gap = (20 - 5 * bw) / 4;
+                        double[] shape = [0.58, 0.86, 1.0, 0.80, 0.52]; // MusicBars::kShape
+                        for (int i = 0; i < 5; i++)
+                        {
+                            double x = right - 20 + i * (bw + gap), bh = Math.Max(bw, 20 * shape[i]);
+                            Fill(c, x, mid - bh / 2, x + bw, mid + bh / 2, bw / 2, Color.FromArgb(255, 0xFF, 0x7A, 0x59));
+                        }
+                    }
+                    if (size == "small")
+                    {
+                        // PaintSmallMusic: the art and the bars, the track, the three controls a size down.
+                        Art(Edge, Edge, 48);
+                        Bars(w - Edge, Edge + 24);
+                        Text(c, Loc.T("Sunset Drive"), Edge, Edge + 56, w - Edge, Edge + 75, 13.5, p.Text, 2, 0, p);
+                        Text(c, "Atrium Radio", Edge, Edge + 75, w - Edge, Edge + 94, 13.5, p.Sub, 0, 0, p);
+                        Skips(h - Edge - 14, 44);
+                        Pause(w / 2, h - Edge - 14);
+                        break;
+                    }
+                    Art(Edge, Edge, art);
+                    double textX = Edge + art + 12, mid = Edge + art / 2, barsRight = w - Edge - 6, right = barsRight - 30;
+                    Text(c, Loc.T("Sunset Drive"), textX, mid - 19, right, mid, 13.5, p.Text, 2, 0, p);
+                    Text(c, "Atrium Radio", textX, mid + 1, right, mid + 20, 13.5, p.Sub, 0, 0, p);
+                    Bars(barsRight, mid);
+                    double cy = h - Edge - PlayR, ty = Edge + art + (cy - PlayR - Edge - art) * 16 / 30, l = Edge + 46, r = w - Edge - 46;
+                    Text(c, "1:24", Edge, ty - 8, l - 6, ty + 8, 11, p.Sub, 0, 0, p);
+                    Text(c, "-2:05", r + 6, ty - 8, w - Edge, ty + 8, 11, p.Sub, 0, 2, p);
+                    Fill(c, l, ty - 2, r, ty + 2, 2, A(p.Text, 0.16));
+                    Fill(c, l, ty - 2, l + (r - l) * 0.4, ty + 2, 2, p.Text);
+                    Skips(cy, 58);
+                    // The heart and the lyrics either side, as the card has them for NetEase.
+                    Glyph(c, "\uEB52", w / 2 - 116 - 16, cy - 16, w / 2 - 116 + 16, cy + 16, 16, Color.FromArgb(255, 0xFF, 0x37, 0x5F));
+                    Text(c, Loc.T("Lyrics"), w / 2 + 116 - 16, cy - 10, w / 2 + 116 + 16, cy + 10, 16.5, p.Text, 2, 1, p);
+                    Pause(w / 2, cy);
+                    break;
+                }
+            case "deskfiles":
+            case "deskapps":
+                {
+                    // PaintShelfFace, with examples: the gallery does not read the desktop.
+                    (string Glyph, string Name, uint Top, uint Bottom)[] items = kind == "deskapps"
+                        ? [("\uE774", "Browser", 0x5AC8FA, 0x0A84FF), ("\uE715", "Mail", 0x6AAEFF, 0x2D6BEA), ("\uE8D6", "Music", 0xFF6F91, 0xE0245E),
+                           ("\uE8B7", "File Explorer", 0xFFD66B, 0xF2A922), ("\uE756", "Terminal", 0x5C6370, 0x2B2F36), ("\uE70B", "Notes", 0xFFE27A, 0xF5C400),
+                           ("\uE8EF", "Calculator", 0x8E9AAF, 0x4A5568), ("\uE713", "Settings", 0xA7AFBC, 0x67707D)]
+                        : [("\uE8A5", "Report.docx", 0x6AAEFF, 0x2D6BEA), ("\uEB9F", "Photo.jpg", 0xFFB86B, 0xF0623A),
+                           ("\uE8B7", "Projects", 0xFFD66B, 0xF2A922), ("\uE8A5", "Budget.xlsx", 0x7CDB8A, 0x30B158),
+                           ("\uE8A5", "Notes.txt", 0xB8C2CC, 0x7A8592), ("\uE8B7", "Downloads", 0xFFD66B, 0xF2A922),
+                           ("\uEB9F", "Screenshot.png", 0x8CD3FF, 0x3A8DDE), ("\uE8A5", "Slides.pptx", 0xFF7A70, 0xE5383B)];
+                    // GridOf (widget_extra_faces.cpp): whole cells inside the widgets' 16 of padding.
+                    const double Edge = 16;
+                    double top = Edge, icon;
+                    int cols, rows;
+                    bool names = true;
+                    if (kind == "deskfiles")
+                    {
+                        Text(c, Loc.T("Desktop Files"), Edge + 1, Edge - 2, w - Edge - 40, Edge + 16, 13.5, p.Sub, 2, 0, p);
+                        Text(c, "8", w - Edge - 40, Edge - 1, w - Edge - 1, Edge + 16, 11, p.Sub, 0, 2, p);
+                        top += 26;
+                        if (size == "large")
+                        {
+                            double x = Edge;
+                            foreach (var (label, on) in new[] { ("All", true), ("Documents", false), ("Pictures", false), ("Folders", false) })
+                            {
+                                string t = Loc.T(label);
+                                double pw = TextWidth(t, 11.5, "TextFont") + 18;
+                                Fill(c, x, top, x + pw, top + 22, 11, on ? p.Blue : A(p.Text, 0.08));
+                                Text(c, t, x, top, x + pw, top + 22, 11.5, on ? p.OnAccent : p.Text, 0, 1, p);
+                                x += pw + 6;
+                            }
+                            top += 30;
+                        }
+                        cols = 5;
+                        icon = size == "large" ? 40 : 32;
+                    }
+                    else
+                    {
+                        cols = size == "small" ? 3 : 4;
+                        icon = size == "small" ? 36 : size == "large" ? 48 : 40;
+                        names = size != "small";
+                    }
+                    double room = h - Edge - top;
+                    rows = size == "small" && kind == "deskapps" ? 3 : Math.Max(1, (int)(room / (icon + (names ? 22 : 12))));
+                    double cellW = (w - 2 * Edge) / cols, cellH = room / rows;
+                    int count = Math.Min(items.Length, cols * rows - 1); // the last cell adds (PaintAddCell)
+                    for (int i = 0; i < count; i++)
+                    {
+                        double x = Edge + i % cols * cellW, y = top + i / cols * cellH, cx = x + cellW / 2;
+                        double iy = y + (cellH - icon - (names ? 18 : 0)) / 2;
+                        var g = MiniIcon(items[i].Glyph, items[i].Top, items[i].Bottom, icon);
+                        Canvas.SetLeft(g, cx - icon / 2);
+                        Canvas.SetTop(g, iy);
+                        c.Children.Add(g);
+                        if (names) Text(c, Loc.T(items[i].Name), x + 2, iy + icon + 3, x + cellW - 2, iy + icon + 18, 11, p.Text, 0, 1, p);
+                    }
+                    {
+                        double x = Edge + count % cols * cellW, y = top + count / cols * cellH, cx = x + cellW / 2;
+                        double iy = y + (cellH - icon - (names ? 18 : 0)) / 2;
+                        c.Children.Add(new Rectangle
+                        {
+                            Width = icon,
+                            Height = icon,
+                            RadiusX = icon * 0.22,
+                            RadiusY = icon * 0.22,
+                            Stroke = new SolidColorBrush(A(p.Text, 0.28)),
+                            StrokeThickness = 1.5,
+                        });
+                        Canvas.SetLeft(c.Children[^1], cx - icon / 2);
+                        Canvas.SetTop(c.Children[^1], iy);
+                        Glyph(c, "\uE710", cx - icon / 2, iy, cx + icon / 2, iy + icon, icon * 0.42, p.Sub);
+                    }
+                    break;
+                }
             case "network":
                 {
                     // PaintNetwork, with example data: the gallery reads no counters itself.
@@ -574,6 +734,25 @@ internal static partial class WidgetFaces
     }
 
     // ---- Drawing helpers (Canvas in surface.cpp) ----
+
+    // An app's icon drawn here: a rounded square in its colours with its symbol (the gallery reads no icons).
+    private static Grid MiniIcon(string glyph, uint top, uint bottom, double size)
+    {
+        static Color Rgb(uint c) => Color.FromArgb(255, (byte)(c >> 16), (byte)(c >> 8), (byte)c);
+        var g = new Grid { Width = size, Height = size, IsHitTestVisible = false };
+        g.Children.Add(new Border
+        {
+            CornerRadius = new CornerRadius(size * 0.23),
+            Background = new LinearGradientBrush
+            {
+                StartPoint = new Point(0, 0),
+                EndPoint = new Point(0, 1),
+                GradientStops = { new GradientStop { Color = Rgb(top), Offset = 0 }, new GradientStop { Color = Rgb(bottom), Offset = 1 } },
+            },
+        });
+        g.Children.Add(new FontIcon { Glyph = glyph, FontSize = size * 0.45, Foreground = new SolidColorBrush(Colors.White) });
+        return g;
+    }
 
     private static Color A(Color c, double a) => Color.FromArgb((byte)Math.Round(c.A * a), c.R, c.G, c.B);
 

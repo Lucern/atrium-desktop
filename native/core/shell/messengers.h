@@ -12,6 +12,7 @@
 
 #include <windows.h>
 
+#include <algorithm>
 #include <array>
 #include <cwctype>
 #include <map>
@@ -59,6 +60,37 @@ inline Messenger MessengerOfProgram(const std::wstring& program)
             if (exe && file == exe)
                 return Messenger(i);
     return Messenger::None;
+}
+
+// True when `key` (exe path, exe name, AUMID, or instance key) identifies WeChat or QQ/TIM,
+// which run multiple independent accounts side by side.
+inline bool IsMultiInstanceMessenger(std::wstring_view key)
+{
+    if (const size_t pidPos = key.rfind(L"#pid:"); pidPos != std::wstring_view::npos) {
+        const std::wstring_view tail = key.substr(pidPos + 5);
+        if (!tail.empty() && std::ranges::all_of(tail, [](wchar_t c) { return c >= L'0' && c <= L'9'; }))
+            key = key.substr(0, pidPos);
+    }
+    if (key.empty())
+        return false;
+    const Messenger byExe = MessengerOfProgram(std::wstring(key));
+    if (byExe == Messenger::WeChat || byExe == Messenger::QQ)
+        return true;
+    std::wstring lower = MessengerLower(std::wstring(key));
+    if (lower.find(L'\\') != std::wstring::npos || lower.find(L'/') != std::wstring::npos)
+        return false;
+    const size_t bang = lower.find(L'!');
+    const std::wstring pkg = bang == std::wstring::npos ? lower : lower.substr(0, bang);
+    if (pkg == L"wechat" || pkg == L"weixin" || pkg == L"qq" || pkg == L"tim")
+        return true;
+    const size_t under = pkg.find(L'_');
+    const std::wstring stem = under == std::wstring::npos ? pkg : pkg.substr(0, under);
+    if (stem == L"wechat" || stem == L"weixin" || stem == L"qq" || stem == L"tim")
+        return true;
+    for (const wchar_t* token : {L"tencentqq", L"qqdesktop", L"qqnt", L"tencent.qq", L"tencent.wechat", L"tencent.weixin", L"xinwechat"})
+        if (pkg.find(token) != std::wstring::npos)
+            return true;
+    return pkg.ends_with(L".qq") || pkg.ends_with(L".wechat") || pkg.ends_with(L".weixin");
 }
 
 // A notice: by its source ("wechat", "feishu", a plain card's), else a Windows notification by its

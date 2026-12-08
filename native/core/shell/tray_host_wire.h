@@ -6,6 +6,7 @@
 #include <windows.h>
 #include <objbase.h>
 
+#include <cstddef>
 #include <cstdint>
 #include <cstdio>
 #include <string>
@@ -43,13 +44,51 @@ struct TrayNotifyData {
 // Shell_NotifyIconGetRect (WM_COPYDATA dwData 3).
 struct NotifyIconIdentifier32 {
     DWORD signature;
-    DWORD message; // 1: the top left corner, 2: the bottom right
+    DWORD message; // 1: top-left (left, top), 2: size (width, height)
     DWORD cbSize;
     DWORD padding;
     DWORD hWnd;
     UINT uID;
     GUID guidItem;
 };
+
+inline constexpr WPARAM kBypassHostQueryWParam = 0x41545249u; // 'ATRI': direct Explorer probe marker
+
+inline bool QueryShellIconRect(HWND shellTray, HWND iconHwnd, UINT uid, const GUID* guid, RECT& rectOut, DWORD timeoutMs = 500, bool* timedOutOut = nullptr)
+{
+    rectOut = {};
+    if (timedOutOut)
+        *timedOutOut = false;
+    if (!shellTray || !IsWindow(shellTray))
+        return false;
+    NotifyIconIdentifier32 id{};
+    id.signature = kSignature;
+    id.cbSize = sizeof(NotifyIconIdentifier32) - offsetof(NotifyIconIdentifier32, cbSize);
+    id.hWnd = static_cast<DWORD>(reinterpret_cast<ULONG_PTR>(iconHwnd));
+    id.uID = uid;
+    if (guid)
+        id.guidItem = *guid;
+    auto ask = [&](DWORD msg, DWORD_PTR& res) {
+        id.message = msg;
+        COPYDATASTRUCT cds{3, sizeof(id), &id};
+        if (SendMessageTimeoutW(shellTray, WM_COPYDATA, kBypassHostQueryWParam, reinterpret_cast<LPARAM>(&cds), SMTO_ABORTIFHUNG, timeoutMs, &res))
+            return true;
+        if (timedOutOut && GetLastError() == ERROR_TIMEOUT)
+            *timedOutOut = true;
+        return false;
+    };
+    DWORD_PTR wh = 0, tl = 0;
+    if (!ask(2, wh))
+        return false;
+    const LONG w = static_cast<SHORT>(LOWORD(wh));
+    const LONG h = static_cast<SHORT>(HIWORD(wh));
+    if (w <= 0 || h <= 0 || !ask(1, tl))
+        return false;
+    const LONG left = static_cast<SHORT>(LOWORD(tl));
+    const LONG top = static_cast<SHORT>(HIWORD(tl));
+    rectOut = RECT{left, top, left + w, top + h};
+    return true;
+}
 
 inline HWND Handle(DWORD value) { return reinterpret_cast<HWND>(static_cast<ULONG_PTR>(value)); }
 

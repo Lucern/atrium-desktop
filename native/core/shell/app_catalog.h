@@ -44,7 +44,7 @@ struct CatalogFolder {
     bool folder = true; // in StartPinGroups(): false for unnamed group (top-level tiles)
 };
 
-enum class VisibleIconsOwner { Start, Launchpad };
+enum class VisibleIconsOwner { Start, Launchpad, Spotlight };
 
 class AppCatalog {
 public:

@@ -1,4 +1,5 @@
 #include "shell/ime_status.h"
+#include "ui/menu_bar.h"
 
 #include <gtest/gtest.h>
 
@@ -91,6 +92,23 @@ TEST(ImeStatusTest, WakeKeys)
     EXPECT_TRUE(ImeShouldWakeOnKey(VK_SPACE, true, false, true)) << "replayed Win+Space down wakes";
     EXPECT_FALSE(ImeShouldWakeOnKey(VK_SPACE, true, false, false)) << "plain Space does not wake";
     EXPECT_TRUE(!ImeShouldWakeOnKey('A', true, false, false) && !ImeShouldWakeOnKey('A', false, false, false)) << "typing keys never wake";
+}
+
+TEST(ImeStatusTest, MenuBarImeDecoupledFromDockImeStatus)
+{
+    const std::vector<std::wstring> withIme{L"ime", L"clock"};
+    const std::vector<std::wstring> noIme{L"clock"};
+
+    EXPECT_TRUE(MenuBarShowsIme(true, withIme));
+    EXPECT_FALSE(MenuBarShowsIme(false, withIme));
+    EXPECT_FALSE(MenuBarShowsIme(true, noIme));
+
+    EXPECT_TRUE(ShouldEnableImeWatcher(false, false, true, withIme))
+        << "#370-4: MenuBar IME item keeps ImeWatcher active even when Dock and s.imeStatus are off";
+    EXPECT_TRUE(ShouldEnableImeWatcher(true, false, true, withIme)) << "#370-4: MenuBar IME item keeps ImeWatcher active even when Dock imeStatus is off";
+    EXPECT_FALSE(ShouldEnableImeWatcher(true, false, true, noIme));
+    EXPECT_FALSE(ShouldEnableImeWatcher(true, false, false, withIme));
+    EXPECT_TRUE(ShouldEnableImeWatcher(true, true, false, noIme));
 }
 
 } // namespace

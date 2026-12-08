@@ -194,9 +194,9 @@ private:
     void DropIntoActiveFolder(const std::vector<int>& order, const std::wstring& folderId, const std::wstring& movedId, D2D1_POINT_2F dropAt);
     void DropIntoRootOrder(const std::vector<int>& order, bool fromFolder, const std::wstring& folderId, const std::wstring& movedId, D2D1_POINT_2F dropAt);
     void HideApp(const CatalogApp& app);
-    void RestoreApp(const std::wstring& id);
+    void RestoreApp(std::wstring id);
     void RestoreAllHidden();
-    void RemoveAppFromFolder(const std::wstring& folderId, const std::wstring& appId);
+    void RemoveAppFromFolder(const std::wstring& folderId, std::wstring appId);
     void UngroupFolder(const std::wstring& folderId);
     void StartFolderNaming();
     void FinishFolderNaming(bool commit);

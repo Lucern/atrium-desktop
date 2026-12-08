@@ -42,6 +42,7 @@ LaunchRoute ResolveLaunchRoute(PrivilegeMode mode, LaunchPrivilege privilege, La
 bool IsDefiniteNonExecutionHr(HRESULT hr);
 bool CallerAllowsExplorerShellPreference(PrivilegeMode mode, const ProcessSecurityContext& callerSec);
 ExplorerShellMode ResolveExplorerShellPreference(PrivilegeMode mode, const LaunchRequest& request, const ProcessSecurityContext* callerSec = nullptr);
+bool ShouldGrantLaunchForeground(int show);
 
 void StartShellLaunch();
 void StopShellLaunch();

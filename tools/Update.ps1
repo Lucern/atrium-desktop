@@ -315,6 +315,26 @@ function Stop-InstallProcesses([int]$WaitMilliseconds, [System.Diagnostics.Proce
     }
 }
 
+# 增强搜索: the service runs its own copy in Program Files, so a newer one in the package is put there
+# (AtriumIndexer --install upgrades in place, one administrator prompt). Declined or failed, the update
+# stands: the old service keeps answering, and the settings offer the update again.
+function Update-SearchService([string]$Root) {
+    try {
+        if (-not (Get-Service -Name 'AtriumIndexer' -ErrorAction SilentlyContinue)) { return }
+        $bundled = Join-Path $Root 'AtriumIndexer.exe'
+        if (!(Test-Path -LiteralPath $bundled)) { return }
+        $installed = Join-Path ([Environment]::GetFolderPath('ProgramFiles')) 'Atrium\Indexer\AtriumIndexer.exe'
+        $new = [Diagnostics.FileVersionInfo]::GetVersionInfo($bundled).FilePrivatePart
+        $old = if (Test-Path -LiteralPath $installed) { [Diagnostics.FileVersionInfo]::GetVersionInfo($installed).FilePrivatePart } else { 0 }
+        if ($new -le $old) { return }
+        $upgrade = Start-Process -FilePath $bundled -ArgumentList '--install' -Verb RunAs -WindowStyle Hidden `
+            -WorkingDirectory $workingDirectory -PassThru -Wait
+        if ($upgrade.ExitCode -ne 0) { Write-Warning "搜索服务没有更新（代码 $($upgrade.ExitCode)）。" }
+    } catch {
+        Write-Warning "搜索服务没有更新：$($_.Exception.Message)"
+    }
+}
+
 function Write-Result([string]$ErrorText) {
     $temporary = "$result.$PID.$([Guid]::NewGuid().ToString('N')).tmp"
     @{ error = $ErrorText } | ConvertTo-Json | Set-Content -LiteralPath $temporary -Encoding UTF8
@@ -467,6 +487,7 @@ try {
     }
     # With the core intentionally off, only settings is launched and verified.
     $confirmed = $true
+    Update-SearchService $install
     foreach ($rel in $retired) {
         $dirRel = Split-Path -Parent $rel
         while ($dirRel) {

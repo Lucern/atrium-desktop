@@ -56,6 +56,10 @@ IconImage CropToSquare(const IconImage& src, int size);
 bool DecodeWicSquareImage(IWICImagingFactory* wic, std::vector<uint8_t>& bytes, int targetSize, IconImage& out);
 // True when `path` is a PE/icon file with at least one embedded icon resource.
 bool HasEmbeddedExeIcon(const std::wstring& path);
+// Extracts the first RT_GROUP_ICON from a verified local .exe purely as read-only PE resource data
+// (LOAD_LIBRARY_AS_DATAFILE | LOAD_LIBRARY_AS_IMAGE_RESOURCE), with zero code execution, COM shell
+// handlers, or network/UNC access.
+bool LoadEmbeddedExeIconSafe(const std::wstring& exePath, int sizePx, IconImage& out);
 // True when `img` is a square icon whose 4 corners and outer perimeter are opaque (alpha >= 240).
 bool IsFullBleedSquareIcon(const IconImage& img);
 // Applies a G3 continuous-corner alpha mask when `img` is a full-bleed square icon; leaves other icons untouched.

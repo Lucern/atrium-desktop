@@ -1,11 +1,13 @@
 #include "displays.h"
 #include "shell/games.h"
 #include "shell/task_model.h"
+#include "win32_path.h"
 
 #include <dwmapi.h>
 #include <shellapi.h>
 
 #include <algorithm>
+#include <array>
 
 namespace atrium {
 
@@ -16,6 +18,159 @@ bool IsShellChromeWindow(HWND w)
     wchar_t cls[64] = {};
     GetClassNameW(w, cls, 64);
     return !wcscmp(cls, L"Progman") || !wcscmp(cls, L"WorkerW") || !wcscmp(cls, L"Shell_TrayWnd") || !wcscmp(cls, L"Shell_SecondaryTrayWnd");
+}
+
+bool IsDesktopShellWindow(HWND w)
+{
+    wchar_t cls[64] = {};
+    GetClassNameW(w, cls, 64);
+    return !wcscmp(cls, L"Progman") || !wcscmp(cls, L"WorkerW");
+}
+
+std::wstring WindowExePath(HWND w)
+{
+    DWORD pid = 0;
+    if (!w || !GetWindowThreadProcessId(w, &pid) || pid == 0)
+        return {};
+    return BestEffortProcessImagePath(pid);
+}
+
+bool FillsMonitor(HWND window, HMONITOR monitor)
+{
+    MONITORINFO mi{sizeof(mi)};
+    RECT r{};
+    if (!window || !monitor || !GetMonitorInfoW(monitor, &mi) || !GetWindowRect(window, &r))
+        return false;
+    RECT ext = r;
+    DwmGetWindowAttribute(window, DWMWA_EXTENDED_FRAME_BOUNDS, &ext, sizeof(ext));
+    const DWORD style = static_cast<DWORD>(GetWindowLongPtrW(window, GWL_STYLE));
+    return IsFullscreenWindowBounds(r, ext, mi.rcMonitor, mi.rcWork, style, IsZoomed(window) != FALSE);
+}
+
+bool IsExclusiveD3dOnMonitor(HMONITOR monitor)
+{
+    QUERY_USER_NOTIFICATION_STATE state{};
+    if (SHQueryUserNotificationState(&state) != S_OK || state != QUNS_RUNNING_D3D_FULL_SCREEN)
+        return false;
+    HWND fg = GetForegroundWindow();
+    if (!fg)
+        return true;
+    HWND root = GetAncestor(fg, GA_ROOT);
+    return root && MonitorFromWindow(root, MONITOR_DEFAULTTONULL) == monitor;
+}
+
+bool IsDesktopHostForMonitor(HWND w, HWND desktopFgRoot, HMONITOR monitor, const RECT* monitorRect)
+{
+    if (!IsDesktopShellWindow(w))
+        return false;
+    wchar_t cls[32] = {};
+    GetClassNameW(w, cls, 32);
+    const bool host = w == desktopFgRoot || wcscmp(cls, L"Progman") == 0 || FindWindowExW(w, nullptr, L"SHELLDLL_DefView", nullptr) != nullptr;
+    if (!host)
+        return false;
+    RECT wr{}, overlap{};
+    return monitorRect ? (GetWindowRect(w, &wr) && IntersectRect(&overlap, &wr, monitorRect) != FALSE) : MonitorFromWindow(w, MONITOR_DEFAULTTONULL) == monitor;
+}
+
+bool IsVisibleForegroundCandidate(HWND root, HMONITOR monitor)
+{
+    const LONG_PTR ex = GetWindowLongPtrW(root, GWL_EXSTYLE);
+    const bool hiddenStyle = !(ex & WS_EX_APPWINDOW) && (ex & (WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE));
+    return IsWindowVisible(root) && !IsIconic(root) && !hiddenStyle && !IsClickThroughLayered(ex) && !IsCloakedWindow(root) &&
+           MonitorFromWindow(root, MONITOR_DEFAULTTONULL) == monitor;
+}
+
+HWND FrontAppWindowOnMonitor(HMONITOR monitor, bool& shellChromeForeground)
+{
+    shellChromeForeground = false;
+    HWND fg = GetForegroundWindow();
+    HWND root = fg ? GetAncestor(fg, GA_ROOT) : nullptr;
+    HWND desktopFgRoot = nullptr;
+    if (root) {
+        // #370-3a: Check shell chrome BEFORE clearing WS_EX_TOOLWINDOW so WorkerW during Show Desktop
+        // does not slip through to the top-window fallback scan.
+        if (IsShellChromeWindow(root)) {
+            if (!IsDesktopShellWindow(root)) {
+                if (MonitorFromWindow(root, MONITOR_DEFAULTTONULL) == monitor) {
+                    shellChromeForeground = true;
+                    return nullptr;
+                }
+            } else {
+                // Focusing the bare desktop on one monitor leaves higher Z-order windows on another
+                // monitor above Progman/WorkerW, so scan this monitor down to its desktop host.
+                desktopFgRoot = root;
+            }
+            root = nullptr;
+        } else if (!IsVisibleForegroundCandidate(root, monitor)) {
+            root = nullptr;
+        }
+    }
+    if (root)
+        return root;
+    MONITORINFO mi{sizeof(mi)};
+    const RECT* monRect = GetMonitorInfoW(monitor, &mi) ? &mi.rcMonitor : nullptr;
+    const DWORD selfPid = GetCurrentProcessId();
+    for (HWND w = GetTopWindow(nullptr); w; w = GetWindow(w, GW_HWNDNEXT)) {
+        if (!IsWindowVisible(w) || IsIconic(w))
+            continue;
+        const LONG_PTR ex = GetWindowLongPtrW(w, GWL_EXSTYLE);
+        if (IsClickThroughLayered(ex) || IsCloakedWindow(w))
+            continue;
+        if (IsShellChromeWindow(w)) {
+            if (IsDesktopHostForMonitor(w, desktopFgRoot, monitor, monRect)) {
+                if (desktopFgRoot != nullptr)
+                    shellChromeForeground = true;
+                break;
+            }
+            continue;
+        }
+        DWORD owner = 0;
+        GetWindowThreadProcessId(w, &owner);
+        const bool nonAppOwned = GetWindow(w, GW_OWNER) != nullptr && !(ex & WS_EX_APPWINDOW);
+        const bool nonAppTool = !(ex & WS_EX_APPWINDOW) && (ex & (WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE));
+        if (owner != selfPid && !nonAppOwned && !nonAppTool && MonitorFromWindow(w, MONITOR_DEFAULTTONULL) == monitor)
+            return w;
+    }
+    return nullptr;
+}
+
+bool HasTopmostCover(HMONITOR monitor, bool allowlistedExempt)
+{
+    MONITORINFO mi{sizeof(mi)};
+    if (!GetMonitorInfoW(monitor, &mi))
+        return false;
+    const DWORD selfPid = GetCurrentProcessId();
+    for (HWND w = GetTopWindow(nullptr); w; w = GetWindow(w, GW_HWNDNEXT)) {
+        const LONG_PTR ex = GetWindowLongPtrW(w, GWL_EXSTYLE);
+        if (!(ex & WS_EX_TOPMOST))
+            break;
+        if (!IsWindowVisible(w) || IsIconic(w))
+            continue;
+        DWORD pid = 0;
+        GetWindowThreadProcessId(w, &pid);
+        if (pid == selfPid || IsClickThroughLayered(ex) || IsCloakedWindow(w) || IsShellChromeWindow(w))
+            continue;
+        RECT r{};
+        if (GetWindowRect(w, &r) && r.left <= mi.rcMonitor.left && r.top <= mi.rcMonitor.top && r.right >= mi.rcMonitor.right &&
+            r.bottom >= mi.rcMonitor.bottom) {
+            if (allowlistedExempt && IsEdgeSummonAllowlistedWindow(w))
+                continue;
+            return true;
+        }
+    }
+    return false;
+}
+
+bool IsFullscreenGameWindow(HWND w, HMONITOR monitor)
+{
+    if (!w || !IsGameWindow(w))
+        return false;
+    MONITORINFO mi{sizeof(mi)};
+    RECT r{};
+    if (!GetMonitorInfoW(monitor, &mi) || !GetWindowRect(w, &r))
+        return false;
+    const DWORD style = static_cast<DWORD>(GetWindowLongPtrW(w, GWL_STYLE));
+    return IsFullscreenGameBounds(r, mi.rcMonitor, style, IsZoomed(w) != FALSE) || FillsMonitor(w, monitor);
 }
 
 } // namespace
@@ -141,80 +296,105 @@ bool AtDisplayEdge(BarEdge edge, POINT pointer, const RECT& bounds) { return AtD
 
 bool FullScreenInFront(HMONITOR monitor)
 {
+    if (!monitor)
+        return false;
     if (GameInFront(monitor)) // a game maximized or borderless counts as full screen
         return true;
-    HWND fg = GetForegroundWindow();
-    HWND root = fg ? GetAncestor(fg, GA_ROOT) : nullptr;
-    if (root) {
-        const LONG_PTR ex = GetWindowLongPtrW(root, GWL_EXSTYLE);
-        if (!IsWindowVisible(root) || IsIconic(root) || (ex & (WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE)) || IsClickThroughLayered(ex) || IsCloakedWindow(root))
-            root = nullptr;
-    }
-    const bool hadForeground = root != nullptr;
-    // No foreground for a moment (it is changing hands): the top app window on this screen.
-    for (HWND w = root ? nullptr : GetTopWindow(nullptr); w; w = GetWindow(w, GW_HWNDNEXT)) {
-        const LONG_PTR ex = GetWindowLongPtrW(w, GWL_EXSTYLE);
-        DWORD owner = 0;
-        GetWindowThreadProcessId(w, &owner);
-        if (IsWindowVisible(w) && !IsIconic(w) && owner != GetCurrentProcessId() && !(ex & (WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE)) &&
-            !IsClickThroughLayered(ex) && !IsCloakedWindow(w) && !GetWindow(w, GW_OWNER) && MonitorFromWindow(w, MONITOR_DEFAULTTONULL) == monitor) {
-            root = w;
-            break;
-        }
-    }
+    if (!GetForegroundWindow() && IsExclusiveD3dOnMonitor(monitor))
+        return true;
+    bool shellChromeFg = false;
+    HWND root = FrontAppWindowOnMonitor(monitor, shellChromeFg);
+    if (shellChromeFg || !root)
+        return false;
     DWORD pid = 0;
-    if (!root || IsIconic(root) || !GetWindowThreadProcessId(root, &pid) || pid == GetCurrentProcessId() ||
-        MonitorFromWindow(root, MONITOR_DEFAULTTONULL) != monitor)
+    if (IsIconic(root) || !GetWindowThreadProcessId(root, &pid) || pid == GetCurrentProcessId() || MonitorFromWindow(root, MONITOR_DEFAULTTONULL) != monitor)
         return false;
-    if (IsShellChromeWindow(root))
-        return false;
-    // GameInFront already queried SHQueryUserNotificationState when fg was non-iconic on this monitor.
-    if (!hadForeground) {
-        QUERY_USER_NOTIFICATION_STATE state{};
-        if (SUCCEEDED(SHQueryUserNotificationState(&state)) && state == QUNS_RUNNING_D3D_FULL_SCREEN)
-            return true;
-    }
-    MONITORINFO mi{sizeof(mi)};
-    RECT r{};
-    if (!GetMonitorInfoW(monitor, &mi) || !GetWindowRect(root, &r))
-        return false;
-    RECT ext = r;
-    DwmGetWindowAttribute(root, DWMWA_EXTENDED_FRAME_BOUNDS, &ext, sizeof(ext));
-    const DWORD style = static_cast<DWORD>(GetWindowLongPtrW(root, GWL_STYLE));
-    return IsFullscreenWindowBounds(r, ext, mi.rcMonitor, mi.rcWork, style, IsZoomed(root) != FALSE);
+    return IsFullscreenGameWindow(root, monitor) || FillsMonitor(root, monitor);
 }
 
 bool BlocksEdgeReveal(HMONITOR monitor)
 {
     if (!monitor)
         return false;
-    if (GameInFront(monitor))
+    if (GameInFront(monitor) || IsExclusiveD3dOnMonitor(monitor))
         return true;
-    if (!GetForegroundWindow()) {
-        QUERY_USER_NOTIFICATION_STATE state{};
-        if (SHQueryUserNotificationState(&state) == S_OK && state == QUNS_RUNNING_D3D_FULL_SCREEN)
-            return true;
-    }
-    MONITORINFO mi{sizeof(mi)};
-    if (!GetMonitorInfoW(monitor, &mi))
+    if (HasTopmostCover(monitor, true))
+        return true;
+    bool shellChromeFg = false;
+    HWND front = FrontAppWindowOnMonitor(monitor, shellChromeFg);
+    return !shellChromeFg && IsFullscreenGameWindow(front, monitor);
+}
+
+bool IsEdgeSummonAllowlistedWindow(HWND window) { return window && !IsGameWindow(window) && IsEdgeSummonAllowlistedExe(WindowExePath(window)); }
+
+bool IsEdgeSummonAllowlistedExe(std::wstring_view exePathOrStem)
+{
+    if (exePathOrStem.empty())
         return false;
-    const DWORD selfPid = GetCurrentProcessId();
-    for (HWND w = GetTopWindow(nullptr); w; w = GetWindow(w, GW_HWNDNEXT)) {
-        const LONG_PTR ex = GetWindowLongPtrW(w, GWL_EXSTYLE);
-        if (!(ex & WS_EX_TOPMOST))
-            break;
-        if (!IsWindowVisible(w) || IsIconic(w))
-            continue;
-        DWORD pid = 0;
-        GetWindowThreadProcessId(w, &pid);
-        if (pid == selfPid || IsClickThroughLayered(ex) || IsCloakedWindow(w) || IsShellChromeWindow(w))
-            continue;
-        RECT r{};
-        if (GetWindowRect(w, &r) && r.left <= mi.rcMonitor.left && r.top <= mi.rcMonitor.top && r.right >= mi.rcMonitor.right &&
-            r.bottom >= mi.rcMonitor.bottom)
-            return true;
+    const size_t slash = exePathOrStem.find_last_of(L"\\/");
+    std::wstring stem(slash == std::wstring_view::npos ? exePathOrStem : exePathOrStem.substr(slash + 1));
+    if (stem.empty())
+        return false;
+    CharLowerBuffW(stem.data(), static_cast<DWORD>(stem.size()));
+    if (stem.ends_with(L".exe"))
+        stem.resize(stem.size() - 4);
+    static constexpr std::array<std::wstring_view, 21> kAllowlisted = {
+        L"chrome",    L"msedge", L"brave",     L"vivaldi",     L"opera",   L"chromium", L"chrome_proxy", L"msedge_proxy", L"firefox", L"arc",    L"zen",
+        L"360chrome", L"360se",  L"qqbrowser", L"centbrowser", L"thorium", L"waterfox", L"librewolf",    L"floorp",       L"safari",  L"chatgpt"};
+    return std::ranges::find(kAllowlisted, std::wstring_view(stem)) != kAllowlisted.end();
+}
+
+bool AllowsMouseEdgeSummon(HMONITOR monitor, bool* requireDwell)
+{
+    if (requireDwell)
+        *requireDwell = false;
+    if (!monitor)
+        return false;
+    // Layer 0: hard pointer/cursor blocks.
+    EdgeSummonInput in;
+    CURSORINFO ci{sizeof(ci)};
+    if (GetCursorInfo(&ci))
+        in.cursorShowing = (ci.flags & CURSOR_SHOWING) != 0;
+    MONITORINFO mi{sizeof(mi)};
+    GetMonitorInfoW(monitor, &mi);
+    RECT clip{};
+    if (GetClipCursor(&clip)) {
+        const RECT virt{GetSystemMetrics(SM_XVIRTUALSCREEN), GetSystemMetrics(SM_YVIRTUALSCREEN),
+                        GetSystemMetrics(SM_XVIRTUALSCREEN) + GetSystemMetrics(SM_CXVIRTUALSCREEN),
+                        GetSystemMetrics(SM_YVIRTUALSCREEN) + GetSystemMetrics(SM_CYVIRTUALSCREEN)};
+        in.cursorConfined = IsCursorRectConfined(clip, virt, mi.rcMonitor);
     }
-    return false;
+    in.buttonDownOrCaptured = (GetAsyncKeyState(VK_LBUTTON) & 0x8000) != 0 || (GetAsyncKeyState(VK_RBUTTON) & 0x8000) != 0 ||
+                              (GetAsyncKeyState(VK_MBUTTON) & 0x8000) != 0 || GetCapture() != nullptr;
+    if (!in.buttonDownOrCaptured) {
+        if (HWND fg = GetForegroundWindow()) {
+            GUITHREADINFO gti{sizeof(gti)};
+            if (GetGUIThreadInfo(GetWindowThreadProcessId(fg, nullptr), &gti) && gti.hwndCapture != nullptr)
+                in.buttonDownOrCaptured = true;
+        }
+    }
+    if (EvaluateMouseEdgeSummon(in) == EdgeSummonVerdict::Blocked)
+        return false;
+
+    // Layer 1: foreground + multi-monitor fullscreen policy.
+    in.exclusiveD3d = IsExclusiveD3dOnMonitor(monitor);
+    in.topmostNonAllowlistedCover = HasTopmostCover(monitor, true);
+    bool shellChromeFg = false;
+    if (HWND front = FrontAppWindowOnMonitor(monitor, shellChromeFg); !shellChromeFg && front) {
+        const bool isGame = IsFullscreenGameWindow(front, monitor);
+        const bool fills = isGame || FillsMonitor(front, monitor);
+        if (fills) {
+            in.hasFullscreenWindow = true;
+            in.fullscreenIsGame = isGame;
+            in.fullscreenAllowlisted = !isGame && IsEdgeSummonAllowlistedExe(WindowExePath(front));
+        }
+    }
+    const EdgeSummonVerdict verdict = EvaluateMouseEdgeSummon(in);
+    if (verdict == EdgeSummonVerdict::Blocked)
+        return false;
+    if (requireDwell)
+        *requireDwell = verdict == EdgeSummonVerdict::Dwell;
+    return true;
 }
 
 bool ShouldIgnoreTopmostOverlayWindow(std::wstring_view cls, LONG_PTR style, LONG_PTR exStyle, bool isForeground, bool ownerIsForeground, bool coversMonitor)

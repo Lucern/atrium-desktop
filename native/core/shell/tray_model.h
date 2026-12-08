@@ -109,6 +109,16 @@ inline tray::Artwork ResolveRecordArtworkForPrivilege(bool allowAppIconResolve, 
     return tray::LoadArtwork(std::forward<DecodeFn>(decodePng), [&] { return allowAppIconResolve && resolveAppIcon(); });
 }
 
+template<class DecodeFn, class AppIconFn, class SafeExeIconFn> inline tray::Artwork
+ResolveRecordArtworkForPrivilege(bool allowAppIconResolve, DecodeFn&& decodePng, AppIconFn&& resolveAppIcon, SafeExeIconFn&& resolveSafeExeIcon)
+{
+    return tray::LoadArtwork(std::forward<DecodeFn>(decodePng), [&] {
+        if (allowAppIconResolve)
+            return resolveAppIcon() || resolveSafeExeIcon();
+        return resolveSafeExeIcon();
+    });
+}
+
 inline bool IconMatchesTrustedExe(const TrayIcon& icon, const std::wstring& lowerExe)
 {
     return icon.trustedIdentity && !icon.exe.empty() && FoldCase(icon.exe) == lowerExe;
@@ -247,20 +257,38 @@ template<class InkCache> inline TrayIcon BuildHostedIcon(const HostIcon& h, cons
 {
     static const tray::ShellSession kHostShell{1, 1, 1};
     const bool hasExe = !h.exe.empty();
+    const bool canSendHosted = h.callback != 0;
+    const TrayIcon* identityFb = !canSendHosted ? (targetFb ? targetFb : displayFb) : nullptr;
     TrayIcon t{entry.tip, hasExe ? h.exe : (displayFb ? displayFb->exe : std::wstring{})};
-    t.hostKey = h.key, t.pid = h.pid, t.appTooltip = h.version >= 4 && !h.showTip, t.flashing = h.flashUntil > now;
-    t.trustedIdentity = hasExe || targetFb != nullptr;
-    t.packageFamily =
-        hasExe ? (!h.packageFamily.empty() ? h.packageFamily : ExtractPackageFamilyName(h.exe)) : (targetFb ? targetFb->packageFamily : h.packageFamily);
+    t.hostKey = canSendHosted ? h.key : std::wstring{};
+    t.pid = h.pid;
+    t.appTooltip = h.version >= 4 && !h.showTip;
+    t.flashing = h.flashUntil > now;
+    t.trustedIdentity = hasExe || targetFb != nullptr || identityFb != nullptr;
+    t.packageFamily = hasExe     ? (!h.packageFamily.empty() ? h.packageFamily : ExtractPackageFamilyName(h.exe)) :
+                      targetFb   ? targetFb->packageFamily :
+                      identityFb ? identityFb->packageFamily :
+                                   h.packageFamily;
     t.order = displayFb && displayFb->order != SIZE_MAX ? displayFb->order : order.contains(L"exe:" + t.exe) ? order.at(L"exe:" + t.exe) : SIZE_MAX;
     for (const auto& k : {L"uid:" + t.exe + L"|" + std::to_wstring(h.uid), h.key})
         if (auto o = order.find(k); o != order.end())
             t.order = o->second;
     if (t.tip.empty())
         t.tip = displayFb && !displayFb->tip.empty() ? displayFb->tip : entry.fallbackTip;
-    t.recordId = L"host:" + h.key, t.shell = kHostShell, t.matchMethod = L"host";
-    if (targetFb)
-        t.explorerTarget = targetFb->Target();
+    if (identityFb) {
+        t.recordId = identityFb->recordId;
+        t.shell = identityFb->shell;
+        t.runtimeId = identityFb->runtimeId;
+        t.promoted = identityFb->promoted;
+        t.matchMethod = identityFb->matchMethod;
+        t.explorerTarget = identityFb->Target();
+    } else {
+        t.recordId = L"host:" + h.key;
+        t.shell = kHostShell;
+        t.matchMethod = L"host";
+        if (targetFb)
+            t.explorerTarget = targetFb->Target();
+    }
     const auto artSrc = ChooseHostedArtwork(h.image != nullptr, h.imageIsFallback, displayFb && displayFb->image);
     if (artSrc == HostedArtworkSource::Explorer) {
         t.image = displayFb->image, t.imageVersion = displayFb->imageVersion, t.inked = displayFb->inked, t.inkedOnLight = displayFb->inkedOnLight;

@@ -7,6 +7,8 @@
 #include "log.h"
 #include "motion.h"
 #include "../posted.h"
+#include "shell/media_session.h"
+#include "ui/now_playing_card.h"
 
 #include <algorithm>
 #include <cmath>
@@ -48,7 +50,8 @@ DesktopWidgets::DesktopWidgets(HINSTANCE instance)
       topmostFloor_(CreateLayerHelper(instance, WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TOPMOST, L"Atrium Topmost Floor")),
       weather_(std::make_unique<WeatherSource>(host_, WM_WIDGET_WEATHER)),
       bluetooth_(std::make_unique<BluetoothBatteries>(host_, WM_WIDGET_BLUETOOTH)),
-      network_(std::make_unique<NetworkMonitor>())
+      network_(std::make_unique<NetworkMonitor>()),
+      shelf_(std::make_unique<DesktopShelf>(host_, WM_WIDGET_SHELF))
 {
     g_widgets = this;
     SetWindowLongPtrW(host_, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(this));
@@ -134,6 +137,8 @@ void DesktopWidgets::ReloadLanguage()
 DesktopWidgets::~DesktopWidgets()
 {
     SetEnabled(false);
+    EndAnyEdit();
+    DestroyEditHost();
     {
         std::lock_guard g(photoMu_);
         photoStop_ = true;
@@ -187,6 +192,8 @@ void DesktopWidgets::SetEnabled(bool on)
         weather_->SetActive(false);
         bluetooth_->SetActive(false);
         network_->SetActive(false);
+        EndAnyEdit();
+        DestroyEditHost();
         KillTimer(host_, kCaretTimer);
         if (KillTimer(host_, kSaveTimer))
             Save(); // typing not saved yet
@@ -275,8 +282,8 @@ void DesktopWidgets::Build()
         Widget& w = *wp;
         if (w.surface)
             continue;
-        // Notes and reminders take the keyboard: their windows can be activated.
-        w.surface = std::make_unique<Surface>(instance_, L"Atrium Widget", Editable(w.kind), 14.f, true);
+        // All widget surfaces stay WS_EX_NOACTIVATE; inline editing routes keyboard/IME via editHost_.
+        w.surface = std::make_unique<Surface>(instance_, L"Atrium Widget", false, 14.f, true);
         w.surface->SetRadius(kWidgetRadius);
         w.surface->SetGlassless(material_ == WidgetMaterial::Color); // its own face, no glass under it
         w.surface->paint = [this, &w](Canvas& c) { Paint(w, c); };
@@ -289,6 +296,8 @@ void DesktopWidgets::Build()
 
 void DesktopWidgets::Clear()
 {
+    EndAnyEdit();
+    DestroyEditHost();
     for (auto& w : widgets_)
         if (w->surface)
             w->surface->Hide(false);
@@ -405,6 +414,9 @@ void DesktopWidgets::RemoveNow(Widget& w)
     auto it = std::ranges::find_if(widgets_, [&](const auto& p) { return p.get() == &w; });
     if (it == widgets_.end())
         return;
+    EndEdit(w);
+    if (editingWidget_ == &w)
+        editingWidget_ = nullptr;
     std::unique_ptr<Widget> gone = std::move(*it);
     widgets_.erase(it);
     if (gone->surface)
@@ -636,6 +648,14 @@ LRESULT CALLBACK DesktopWidgets::HostProc(HWND h, UINT m, WPARAM w, LPARAM l)
         self->InvalidateKind(WidgetKind::Clock);
         self->InvalidateKind(WidgetKind::Digital);
         return 0;
+    case WM_WIDGET_MEDIA: self->OnMedia(l); return 0;
+    case WM_WIDGET_BEAT: self->InvalidateKind(WidgetKind::Music); return 0;
+    case WM_WIDGET_SHELF:
+        self->shelfItems_ = self->shelf_->Latest();
+        self->world_.shelf = self->shelf_->Read() ? &self->shelfItems_ : nullptr;
+        self->InvalidateKind(WidgetKind::DeskFiles);
+        self->InvalidateKind(WidgetKind::DeskApps);
+        return 0;
     case WM_WIDGET_BLUETOOTH:
         self->world_.bluetooth = self->bluetooth_->Latest();
         self->world_.bluetoothRead = self->bluetooth_->Read();
@@ -671,6 +691,8 @@ void DesktopWidgets::Tick()
     // The Bluetooth batteries are read while a Bluetooth widget is.
     bluetooth_->SetActive(std::ranges::any_of(widgets_, [](const auto& w) { return !w->overflowHidden && w->kind == WidgetKind::Bluetooth; }));
     // The link's rates and the minute of them behind them, once a second while a network widget is up.
+    UpdateSources();
+    const bool playing = mediaSnap_.active && mediaSnap_.state == MediaPlaybackState::Playing;
     const bool watching = std::ranges::any_of(widgets_, [](const auto& w) { return !w->overflowHidden && w->kind == WidgetKind::Network; });
     network_->SetActive(watching);
     if (watching)
@@ -679,11 +701,60 @@ void DesktopWidgets::Tick()
         if (!w->surface || w->overflowHidden)
             continue;
         if (w->kind == WidgetKind::Clock || (minute && WidgetNeedsMinuteRefresh(w->kind)) || (sample && w->kind == WidgetKind::System) ||
-            (watching && w->kind == WidgetKind::Network))
+            (watching && w->kind == WidgetKind::Network) || (playing && w->kind == WidgetKind::Music))
             w->surface->Invalidate();
         if (w->kind == WidgetKind::Photos && w->photoAt && now - w->photoAt > kPhotoMs)
             LoadPhoto(*w, true);
     }
+}
+
+void DesktopWidgets::UpdateSources()
+{
+    auto shows = [&](WidgetKind kind) {
+        return enabled_ && std::ranges::any_of(widgets_, [&](const auto& w) { return !w->overflowHidden && w->kind == kind; });
+    };
+    if (shows(WidgetKind::Music) && !media_) {
+        // The player's level, sampled as for the bar's entry: the bars move with it, and wake after a quiet.
+        beat_ = std::make_shared<MusicFeed>();
+        media_ = std::make_unique<MediaSessionWatcher>(host_, WM_WIDGET_MEDIA, [feed = beat_, host = host_](float peak, bool sampling) {
+            feed->peak.store(peak, std::memory_order_relaxed);
+            feed->playing.store(sampling, std::memory_order_relaxed);
+            if (sampling && MusicBars::Loudness(peak) > 0.f && feed->needWake.exchange(false, std::memory_order_acq_rel))
+                PostMessageW(host, WM_WIDGET_BEAT, 0, 0);
+        });
+        media_->SetSamplingActive(true);
+        media_->SetFilter(true, L"all", {});
+    } else if (!shows(WidgetKind::Music) && media_) {
+        media_.reset();
+        beat_.reset();
+        mediaSnap_ = {};
+        world_.media = nullptr;
+    }
+    // The organizers' icons at the size the larger boxes draw them, on this display, and what was added to them.
+    shelf_->SetActive(shows(WidgetKind::DeskFiles) || shows(WidgetKind::DeskApps), int(std::lround(52 * Scale())));
+    std::vector<ShelfPin> pins;
+    for (const auto& w : widgets_)
+        if (w->kind == WidgetKind::DeskFiles || w->kind == WidgetKind::DeskApps)
+            pins.insert(pins.end(), w->content.pins.begin(), w->content.pins.end());
+    shelf_->SetPins(std::move(pins));
+}
+
+void DesktopWidgets::OnMedia(LPARAM lp)
+{
+    const auto snapshot = TakePosted<MediaSnapshot>(lp);
+    if (!media_ || !snapshot)
+        return;
+    if (snapshot->appId != mediaSnap_.appId || !snapshot->canLyrics)
+        world_.mediaLyricsOn = false; // another player's lyrics are not known to be on
+    mediaSnap_ = *snapshot;
+    world_.media = &mediaSnap_;
+    if (mediaSnap_.artworkVersion != mediaArtVersion_) {
+        mediaArtVersion_ = mediaSnap_.artworkVersion;
+        world_.mediaArt = mediaSnap_.artwork && !mediaSnap_.artwork->Empty() ? RoundArtwork(*mediaSnap_.artwork, 12.f / 52.f) : IconImage{};
+        world_.mediaArtVersion = mediaArtVersion_;
+        world_.mediaTint = mediaSnap_.artwork && !mediaSnap_.artwork->Empty() ? ArtworkTint(*mediaSnap_.artwork) : std::nullopt;
+    }
+    InvalidateKind(WidgetKind::Music);
 }
 
 void DesktopWidgets::SampleSystem()
@@ -743,6 +814,39 @@ void DesktopWidgets::PaintShadow(Canvas& c, D2D1_RECT_F face)
     d2d->PopLayer();
 }
 
+// The bars as the card moves them (MusicBars), frame by frame while they move; settled while the
+// music plays, they wait for the sampler's wake (WM_WIDGET_BEAT).
+void DesktopWidgets::StepBars(Widget& w, Canvas& c)
+{
+    const bool playing = mediaSnap_.active && mediaSnap_.state == MediaPlaybackState::Playing;
+    const double dt = w.barsMs > 0 ? c.now - w.barsMs : 16;
+    w.barsMs = c.now;
+    const float peak = beat_ ? beat_->EffectivePeak() : 0.f;
+    if (w.bars.Step(peak, playing, 1.f, dt))
+        c.Continue();
+    else if (beat_ && playing)
+        beat_->needWake.store(true, std::memory_order_release);
+    for (size_t i = 0; i < MusicBars::kCount; ++i)
+        world_.mediaBars[i] = w.bars.Height(i);
+}
+
+// An organizer's view on its way to where the wheel sent it: an exponential follow (about 70 ms to
+// cover two thirds of the way), frame by frame, so a notch glides instead of jumping a row.
+float DesktopWidgets::GlideScroll(Widget& w, Canvas& c)
+{
+    const float target = w.content.scroll;
+    const double dt = w.scrollMs > 0 ? std::min(c.now - w.scrollMs, 50.0) : 16.0;
+    w.shownScroll += (target - w.shownScroll) * (1.f - std::exp(-float(dt) / 70.f));
+    if (std::abs(target - w.shownScroll) < 0.5f) {
+        w.shownScroll = target;
+        w.scrollMs = 0;
+    } else {
+        w.scrollMs = c.now;
+        c.Continue();
+    }
+    return w.shownScroll;
+}
+
 void DesktopWidgets::Paint(Widget& w, Canvas& c)
 {
     RECT rect = w.surface->Rect();
@@ -760,7 +864,13 @@ void DesktopWidgets::Paint(Widget& w, Canvas& c)
     world_.city = ResolveWidgetCity();
     if (w.kind == WidgetKind::Reminders)
         w.content.scroll = std::clamp(w.content.scroll, 0.f, ReminderScrollMax(w.content, w.size));
+    if (w.kind == WidgetKind::Music)
+        StepBars(w, c);
+    const float scrollTo = w.content.scroll;
+    if (w.kind == WidgetKind::DeskFiles || w.kind == WidgetKind::DeskApps)
+        w.content.scroll = GlideScroll(w, c);
     PaintWidget(c, w.kind, w.size, material_, w.content, world_, w.hits);
+    w.content.scroll = scrollTo;
     if ((w.hover || w.resizing) && !w.dragging && Resizable(w.kind)) {
         // Both corners use the same quiet arc; either can be dragged to resize.
         const float r = kWidgetRadius, h = height;

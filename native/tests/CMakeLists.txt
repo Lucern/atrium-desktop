@@ -29,6 +29,7 @@ add_executable(atrium_unit_tests
     folder_stacks.cpp
     game_pause.cpp
     genie_mesh.cpp
+    genie_minimize.cpp
     genie_quad.cpp
     glass_present_retry.cpp
     hibernate_status.cpp
@@ -51,6 +52,7 @@ add_executable(atrium_unit_tests
     search_query_tests.cpp
     shell_launch.cpp
     shell_taskbar.cpp
+    file_search_tests.cpp
     stage_displays.cpp
     stage_excluded.cpp
     stage_scroll.cpp
@@ -64,6 +66,8 @@ add_executable(atrium_unit_tests
     tray_host_exit.cpp
     tray_interaction.cpp
     tray_match.cpp
+    widget_layout.cpp
+    quick_answer.cpp
     tray_protocol.cpp
     weather.cpp
     widget_refresh.cpp
@@ -239,3 +243,17 @@ target_link_libraries(tray_live_probe PRIVATE atrium_core_lib)
 # Puts a tray host in front of Explorer's for a few seconds: run by hand, with Atrium's host off.
 add_executable(tray_host_probe tray_host_probe.cpp)
 target_link_libraries(tray_host_probe PRIVATE atrium_core_lib)
+
+add_executable(atrium_index_tests
+    index_store_query_tests.cpp
+    index_ntfs_tests.cpp
+    index_cache_walker_tests.cpp
+    index_protocol_pipe_tests.cpp)
+target_link_libraries(atrium_index_tests PRIVATE atrium_index GTest::gtest_main)
+gtest_discover_tests(atrium_index_tests
+    DISCOVERY_MODE PRE_TEST
+    PROPERTIES LABELS "unit" TIMEOUT 30)
+
+# Read-only NTFS MFT indexing and query latency benchmark (not run by ctest).
+add_executable(atrium_index_bench index_bench.cpp)
+target_link_libraries(atrium_index_bench PRIVATE atrium_index psapi)

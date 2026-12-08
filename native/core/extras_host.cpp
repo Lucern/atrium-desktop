@@ -4,6 +4,7 @@
 #include "log.h"
 #include "posted.h"
 #include "settings.h"
+#include "shell/keyboard_hook.h"
 
 namespace atrium {
 
@@ -13,6 +14,7 @@ namespace {
 constexpr UINT WM_MEDIA_STATE = WM_APP + 1; // lParam: MediaSnapshot*
 constexpr UINT WM_STACKS_READY = WM_APP + 2;
 constexpr UINT WM_MEDIA_WAKE = WM_APP + 3;
+constexpr UINT WM_SPOTLIGHT = WM_APP + 4; // its shortcut, from the hook thread
 constexpr wchar_t kWindowClass[] = L"AtriumExtras";
 
 // nowPlayingMotion as the bars' reach.
@@ -57,6 +59,10 @@ LRESULT CALLBACK ExtrasHost::Proc(HWND h, UINT m, WPARAM w, LPARAM l)
         self->stacks_.Refresh();
         return 0;
     }
+    if (self && m == WM_SPOTLIGHT) {
+        self->ToggleSpotlight();
+        return 0;
+    }
     if (self && m == WM_MEDIA_WAKE) {
         self->wakeQueued_->store(false, std::memory_order_release);
         self->WakeMusic();
@@ -72,7 +78,8 @@ ExtrasHost::ExtrasHost(HINSTANCE instance, AppCatalog& catalog, ForEachBar forBa
       launchpad_(instance, catalog),
       card_(instance),
       stackModel_(host_, WM_STACKS_READY),
-      stacks_(instance, stackModel_)
+      stacks_(instance, stackModel_),
+      spotlight_(instance, catalog)
 {
     card_.SetFeed(feed_);
     card_.onCommand = [this](MediaCommand command, int64_t positionUs) {
@@ -84,10 +91,16 @@ ExtrasHost::ExtrasHost(HINSTANCE instance, AppCatalog& catalog, ForEachBar forBa
         if (onOpenSettings)
             onOpenSettings(L"stacks");
     };
+    spotlight_.onEnhance = [this] {
+        if (onOpenSettings)
+            onOpenSettings(L"spotlight");
+    };
 }
 
 ExtrasHost::~ExtrasHost()
 {
+    if (spotlightHook_ > 0)
+        KeyboardHook::Instance().Remove(std::exchange(spotlightHook_, 0));
     Shutdown();
     if (host_) {
         SetWindowLongPtrW(host_, GWLP_USERDATA, 0);
@@ -152,6 +165,7 @@ void ExtrasHost::Apply(const Settings& s, float radius)
     if (!launchpadOn_)
         launchpad_.Close(false);
     PrewarmLaunchpad();
+    ApplySpotlight(s, radius);
     card_.SetRadius(radius);
     launchpad_.SetRadius(radius);
     stacks_.SetRadius(radius);
@@ -170,6 +184,7 @@ void ExtrasHost::OnBarRetiring(const Bar* bar)
         return;
     lastBar_ = nullptr;
     launchpad_.Close(false);
+    spotlight_.Close();
     card_.Close();
     stacks_.Close();
     UpdateSampling();
@@ -209,6 +224,19 @@ void ExtrasHost::Click(Bar& bar, const std::wstring& key, RECT entry)
         RECT barRect = bar.BarRect();
         GetMonitorInfoW(MonitorFromRect(&barRect, MONITOR_DEFAULTTONEAREST), &mi);
         launchpad_.Open(mi.rcWork, bar.PreviousForeground());
+    } else if (key == L"#spotlight") {
+        if (spotlight_.Visible() || JustClosed(spotlight_, true)) {
+            spotlight_.Close();
+            return;
+        }
+        lastBar_ = &bar;
+        launchpad_.Close(false);
+        card_.Close();
+        stacks_.Close();
+        MONITORINFO mi{sizeof(mi)};
+        RECT barRect = bar.BarRect();
+        GetMonitorInfoW(MonitorFromRect(&barRect, MONITOR_DEFAULTTONEAREST), &mi);
+        spotlight_.Open(mi.rcWork, bar.PreviousForeground());
     } else if (key == L"#music") {
         if (sameBar && (card_.Visible() || JustClosed(card_, sameBar))) {
             card_.Close();
@@ -261,6 +289,7 @@ std::wstring ExtrasHost::MusicTip() const
 void ExtrasHost::OnCatalogChanged(bool listChanged)
 {
     launchpad_.Refresh(listChanged);
+    spotlight_.Refresh();
     if (listChanged)
         PrewarmLaunchpad();
 }
@@ -284,16 +313,81 @@ void ExtrasHost::PickApps(std::wstring title, const std::vector<std::wstring>& c
     launchpad_.Pick(mi.rcWork, std::move(title), chosen, std::move(done));
 }
 
+void ExtrasHost::ApplySpotlight(const Settings& s, float radius)
+{
+    spotlightKeys_ = !s.spotlight ? 0 : s.spotlightShortcut == L"ctrl+space" ? 2 : s.spotlightShortcut == L"off" ? 0 : 1;
+    if (spotlightKeys_ != 0 && spotlightHook_ <= 0)
+        spotlightHook_ = KeyboardHook::Instance().Add(&ExtrasHost::SpotlightKey, this);
+    else if (spotlightKeys_ == 0 && spotlightHook_ > 0)
+        KeyboardHook::Instance().Remove(std::exchange(spotlightHook_, 0));
+    spotlightOn_ = s.spotlight;
+    spotlight_.SetRadius(radius);
+    if (!spotlightOn_)
+        spotlight_.Close();
+}
+
+bool ExtrasHost::SpotlightKey(void* context, DWORD vk, DWORD, bool, bool down, bool, ULONG_PTR extraInfo)
+{
+    auto* self = static_cast<ExtrasHost*>(context);
+    if (vk != VK_SPACE || extraInfo == kAtriumSyntheticKey)
+        return false;
+    const int keys = self->spotlightKeys_.load(std::memory_order_relaxed);
+    auto held = [](int vk) { return (GetAsyncKeyState(vk) & 0x8000) != 0; };
+    const bool alt = held(VK_MENU), ctrl = held(VK_CONTROL), shift = held(VK_SHIFT), win = held(VK_LWIN) || held(VK_RWIN);
+    const bool match = !shift && !win && ((keys == 1 && alt && !ctrl) || (keys == 2 && ctrl && !alt));
+    if (!match) {
+        if (!down)
+            self->spotlightHeld_ = false;
+        return false;
+    }
+    if (!down) {
+        self->spotlightHeld_ = false;
+        return true;
+    }
+    if (self->spotlightHeld_.exchange(true))
+        return true; // the key repeating
+    if (keys == 1) {
+        // A key nobody uses between Alt's press and release: the app in front does not take the lone
+        // Alt for its menu bar.
+        INPUT in[2]{};
+        for (INPUT& i : in)
+            i.type = INPUT_KEYBOARD, i.ki.wVk = 0xE8, i.ki.dwExtraInfo = kAtriumSyntheticKey;
+        in[1].ki.dwFlags = KEYEVENTF_KEYUP;
+        SendInput(2, in, sizeof(INPUT));
+    }
+    PostMessageW(self->host_, WM_SPOTLIGHT, 0, 0);
+    return true;
+}
+
+void ExtrasHost::ToggleSpotlight()
+{
+    if (!spotlightOn_)
+        return;
+    POINT pt{};
+    GetCursorPos(&pt);
+    MONITORINFO mi{sizeof(mi)};
+    GetMonitorInfoW(MonitorFromPoint(pt, MONITOR_DEFAULTTOPRIMARY), &mi);
+    if (!spotlight_.Visible()) {
+        launchpad_.Close(false);
+        card_.Close();
+        stacks_.Close();
+    }
+    spotlight_.Toggle(mi.rcWork, GetForegroundWindow());
+    if (onPanelsChanged)
+        onPanelsChanged();
+}
+
 void ExtrasHost::ClosePopups()
 {
     lastBar_ = nullptr;
+    spotlight_.Close();
     launchpad_.Close(false);
     card_.Close();
     stacks_.Close();
     UpdateSampling();
 }
 
-bool ExtrasHost::AnyPopupVisible() const { return launchpad_.Visible() || card_.Visible() || stacks_.Visible(); }
+bool ExtrasHost::AnyPopupVisible() const { return launchpad_.Visible() || card_.Visible() || stacks_.Visible() || spotlight_.Visible(); }
 
 void ExtrasHost::Shutdown()
 {

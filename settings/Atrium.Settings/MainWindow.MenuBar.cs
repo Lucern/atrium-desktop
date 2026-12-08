@@ -191,6 +191,7 @@ public sealed partial class MainWindow
     private static string MenuBarGlyph(string id) => id switch
     {
         "bluetooth" => "\uE702",
+        "spotlight" => "\uE721",
         _ => "",
     };
 

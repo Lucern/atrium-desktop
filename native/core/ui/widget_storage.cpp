@@ -34,7 +34,8 @@ struct KindName {
 const KindName kKinds[] = {{WidgetKind::Clock, L"clock"},         {WidgetKind::Calendar, L"calendar"}, {WidgetKind::Battery, L"battery"},
                            {WidgetKind::Digital, L"digital"},     {WidgetKind::System, L"system"},     {WidgetKind::Notes, L"notes"},
                            {WidgetKind::Reminders, L"reminders"}, {WidgetKind::Photos, L"photos"},     {WidgetKind::Weather, L"weather"},
-                           {WidgetKind::Bluetooth, L"bluetooth"}, {WidgetKind::Network, L"network"}};
+                           {WidgetKind::Bluetooth, L"bluetooth"}, {WidgetKind::Network, L"network"},   {WidgetKind::Music, L"music"},
+                           {WidgetKind::DeskFiles, L"deskfiles"}, {WidgetKind::DeskApps, L"deskapps"}};
 
 } // namespace
 
@@ -120,6 +121,16 @@ WidgetContent ParseWidgetContent(const json::JsonObject& e)
     content.folder = e.GetNamedString(L"folder", L"");
     content.cities = ParseCityList(e);
     content.items = ParseReminderItems(e);
+    content.hideNames = e.GetNamedBoolean(L"hideNames", false);
+    if (e.HasKey(L"pins") && e.GetNamedValue(L"pins").ValueType() == json::JsonValueType::Array)
+        for (const auto& pv : e.GetNamedArray(L"pins")) {
+            if (pv.ValueType() != json::JsonValueType::Object || content.pins.size() >= kMaxShelfPins)
+                continue;
+            const json::JsonObject po = pv.GetObject();
+            ShelfPin pin{std::wstring(po.GetNamedString(L"path", L"")), std::wstring(po.GetNamedString(L"name", L""))};
+            if (!pin.path.empty() && pin.path.size() < 32768)
+                content.pins.push_back(std::move(pin));
+        }
     return content;
 }
 
@@ -130,7 +141,7 @@ json::JsonObject SerializeWidget(WidgetKind kind, WidgetSize size, int col, int 
     e.SetNamedValue(L"size", json::JsonValue::CreateStringValue(SizeName(size)));
     e.SetNamedValue(L"col", json::JsonValue::CreateNumberValue(col));
     e.SetNamedValue(L"row", json::JsonValue::CreateNumberValue(row));
-    if (kind == WidgetKind::Notes)
+    if (kind == WidgetKind::Notes || (kind == WidgetKind::DeskFiles && !c.text.empty())) // a files box: its filter
         e.SetNamedValue(L"text", json::JsonValue::CreateStringValue(c.text));
     if (kind == WidgetKind::Reminders) {
         json::JsonArray items;
@@ -143,6 +154,19 @@ json::JsonObject SerializeWidget(WidgetKind kind, WidgetSize size, int col, int 
             items.Append(io);
         }
         e.SetNamedValue(L"items", items);
+    }
+    if (kind == WidgetKind::DeskFiles || kind == WidgetKind::DeskApps) {
+        if (c.hideNames)
+            e.SetNamedValue(L"hideNames", json::JsonValue::CreateBooleanValue(true));
+        json::JsonArray pins;
+        for (const ShelfPin& pin : c.pins) {
+            json::JsonObject po;
+            po.SetNamedValue(L"path", json::JsonValue::CreateStringValue(pin.path));
+            po.SetNamedValue(L"name", json::JsonValue::CreateStringValue(pin.name));
+            pins.Append(po);
+        }
+        if (pins.Size() > 0)
+            e.SetNamedValue(L"pins", pins);
     }
     if (kind == WidgetKind::Photos && !c.folder.empty())
         e.SetNamedValue(L"folder", json::JsonValue::CreateStringValue(c.folder));
@@ -289,13 +313,9 @@ int DesktopWidgets::Rows() const
     return std::max(1, int((float(wa.bottom - wa.top) / Scale() - 2 * kMargin + kWidgetGap) / (kWidgetCell + kWidgetGap)));
 }
 
-// Each half of the grid hugs its own edge (D44): a widget whose middle is left of the grid's
-// middle stands kMargin from the left edge, any other kMargin from the right, so whatever the
-// grid does not fill is left in the middle and both sides have the same margin.
-int DesktopWidgets::VisualCol(int col, WidgetSize size) const { return onRight_ ? Cols() - col - WidgetCols(size) : col; }
-
-bool DesktopWidgets::FromRight(int col, WidgetSize size) const { return 2 * VisualCol(col, size) + WidgetCols(size) >= Cols(); }
-
+// One grid, hugging the edge the widgets live by (kMargin from it): whatever the grid does not fill
+// is left at the far edge, so any two neighbours stand kWidgetGap apart wherever they are. (Each
+// half hugging its own edge left that rest between two neighbours in the middle.)
 RECT DesktopWidgets::CellRect(int col, int row, WidgetSize size) const
 {
     const int maxCol = std::max(0, Cols() - WidgetCols(size));
@@ -305,9 +325,8 @@ RECT DesktopWidgets::CellRect(int col, int row, WidgetSize size) const
     RECT wa = WorkArea();
     float s = Scale();
     const float step = kWidgetCell + kWidgetGap;
-    const int visualCol = VisualCol(col, size);
-    float left = FromRight(col, size) ? float(wa.right - wa.left) / s - kMargin - float(Cols() - visualCol - WidgetCols(size)) * step - WidgetWidth(size) :
-                                        kMargin + float(visualCol) * step;
+    // `col` counts from the edge the grid hugs.
+    const float left = onRight_ ? float(wa.right - wa.left) / s - kMargin - float(col) * step - WidgetWidth(size) : kMargin + float(col) * step;
     int x = wa.left + int(std::lround(left * s));
     int y = wa.top + int(std::lround((kMargin + float(row) * (kWidgetCell + kWidgetGap)) * s));
     return RECT{x, y, x + int(std::lround(WidgetWidth(size) * s)), y + int(std::lround(WidgetHeight(size) * s))};
@@ -344,8 +363,10 @@ bool DesktopWidgets::FreeCellNear(float col, float row, WidgetSize size, const W
 
 bool DesktopWidgets::AddLoadedWidget(WidgetKind kind, WidgetSize size, int col, int row, const WidgetContent& content)
 {
-    if (!WidgetSupports(kind, size))
-        size = WidgetSize::Small;
+    // A size the kind no longer has (a files box was once medium too): the nearest it has.
+    for (WidgetSize s : {WidgetSize::Medium, WidgetSize::Large, WidgetSize::Small})
+        if (!WidgetSupports(kind, size))
+            size = s;
     Widget& w = Create(kind, size, col, row);
     w.savedCol = col;
     w.savedRow = row;

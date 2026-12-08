@@ -41,6 +41,12 @@ TEST(TaskbarAudioTest, IdentityMatching)
     EXPECT_TRUE(AudioIdentityMatches({L"C:\\Apps\\helper.exe", L"package_123!music"}, packaged)) << "exact AUMID can match another executable";
     EXPECT_FALSE(AudioIdentityMatches({L"C:\\Apps\\host.exe", L"Package_123!Video"}, packaged)) << "sibling packaged app must not match";
     EXPECT_FALSE(AudioIdentityMatches({L"C:\\Apps\\host.exe", {}}, packaged)) << "missing packaged identity must not fall back to a shared executable";
+
+    const std::vector<AppProcessIdentity> pidScoped{{L"C:\\Apps\\qq.exe", {}, 101, 5000}};
+    EXPECT_TRUE(AudioIdentityMatches({L"c:\\apps\\QQ.exe", {}, 101, 5000}, pidScoped)) << "matching PID and creation time matches";
+    EXPECT_FALSE(AudioIdentityMatches({L"c:\\apps\\QQ.exe", {}, 202, 6000}, pidScoped)) << "sibling messenger PID is excluded";
+    EXPECT_FALSE(AudioIdentityMatches({L"c:\\apps\\QQ.exe", {}, 101, 9999}, pidScoped)) << "reused PID with different creation time is excluded";
+    EXPECT_FALSE(AudioIdentityMatches({L"c:\\apps\\QQ.exe", {}, 0, 0}, pidScoped)) << "pid-scoped target does not match unknown session pid";
 }
 
 TEST(TaskbarAudioTest, WheelAccumulation)

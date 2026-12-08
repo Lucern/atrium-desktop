@@ -26,6 +26,10 @@ struct DesktopWidgets::Widget {
     RECT downRect{}, glideFrom{}, glideTo{};
     double glideMs = 0;
     WidgetContent content;
+    MusicBars bars;              // a music widget's five bars, following the player's level
+    double barsMs = 0;           // their last step
+    float shownScroll = 0;       // an organizer's view, gliding to content.scroll
+    double scrollMs = 0;         // its last frame while it glides
     std::vector<WidgetHit> hits; // of the last paint
     ULONGLONG photoAt = 0;       // when the photo was last changed
     unsigned photoGen = 0;       // the photo being read
@@ -40,13 +44,16 @@ inline constexpr UINT_PTR kTickTimer = 1, kGlideTimer = 3, kSafetyTimer = 4, kCa
 inline constexpr UINT kCaretMs = 530, kSaveMs = 800;
 inline constexpr UINT kSafetyNormalMs = 3000, kSafetyShowDesktopMs = 250, kFollowupFirstMs = 40, kFollowupSecondMs = 140;
 inline constexpr ULONGLONG kPhotoMs = 10 * 60 * 1000; // a new photo every ten minutes
-inline constexpr size_t kMaxNoteText = 8192, kMaxReminderText = 512;
+inline constexpr size_t kMaxNoteText = 8192, kMaxReminderText = 512, kMaxShelfPins = 200;
 inline constexpr const wchar_t* kHostClass = L"AtriumWidgetsHost";
 inline constexpr UINT WM_WIDGET_REMOVE = WM_APP + 1;    // lParam Widget*: removed once its own message is done
 inline constexpr UINT WM_WIDGET_RESTACK = WM_APP + 2;   // a burst of window events, one restack
 inline constexpr UINT WM_WIDGET_PHOTO = WM_APP + 3;     // lParam PhotoRead*: a photo was read
 inline constexpr UINT WM_WIDGET_WEATHER = WM_APP + 4;   // a new forecast (WeatherSource::Latest)
 inline constexpr UINT WM_WIDGET_BLUETOOTH = WM_APP + 5; // the Bluetooth batteries changed (BluetoothBatteries::Latest)
+inline constexpr UINT WM_WIDGET_MEDIA = WM_APP + 6;     // lParam: a MediaSnapshot (TakePosted), the music widget's session
+inline constexpr UINT WM_WIDGET_SHELF = WM_APP + 7;     // the desktop's items changed (DesktopShelf::Latest)
+inline constexpr UINT WM_WIDGET_BEAT = WM_APP + 8;      // the music came back after a quiet: the bars move again
 
 struct PhotoRead {
     void* widget;

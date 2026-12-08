@@ -397,6 +397,10 @@
                                                  Checked="OnWidgetCategoryChecked" />
                                     <RadioButton GroupName="widgetcategory" Content="Photos" Tag="Photos" Style="{StaticResource SegmentStyle}"
                                                  Checked="OnWidgetCategoryChecked" />
+                                    <RadioButton GroupName="widgetcategory" Content="Music" Tag="Music" Style="{StaticResource SegmentStyle}"
+                                                 Checked="OnWidgetCategoryChecked" />
+                                    <RadioButton GroupName="widgetcategory" Content="Desktop" Tag="Desktop" Style="{StaticResource SegmentStyle}"
+                                                 Checked="OnWidgetCategoryChecked" />
                                     <RadioButton GroupName="widgetcategory" Content="System" Tag="System" Style="{StaticResource SegmentStyle}"
                                                  Checked="OnWidgetCategoryChecked" />
                                 </local:SegmentTrack>

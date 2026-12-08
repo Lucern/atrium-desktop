@@ -1,6 +1,7 @@
 #include "notice_actions.h"
 #include "shell/messengers.h"
 #include "shell/notification_listener.h"
+#include "shell/task_rules.h"
 #include "shell/tray_model.h"
 #include "shell/wechat_db.h"
 #include "shell/wechat_source.h"
@@ -883,6 +884,55 @@ TEST(MessengersTest, WeChatGenericKeyDedupConcurrentUnreadAndSelfSent)
     EXPECT_TRUE(IsOwnWeChatAccountSender(L"C:\\xwechat_files\\wxid_abc123_1a2b", L"wxid_abc123"));
     EXPECT_TRUE(IsOwnWeChatAccountSender(L"C:\\xwechat_files\\wxid_abc123", L"WXID_ABC123"));
     EXPECT_FALSE(IsOwnWeChatAccountSender(L"C:\\xwechat_files\\wxid_abc123_1a2b", L"wxid_friend99"));
+}
+
+TEST(MessengersTest, PerPidBadgeIsolationForMultiInstance)
+{
+    MessengerBadgeTracker tracker;
+    tracker.OnMessage(Messenger::QQ, 101);
+    tracker.OnMessage(Messenger::QQ, 101);
+    tracker.OnMessage(Messenger::QQ, 202);
+
+    EXPECT_EQ(tracker.ExactCount(Messenger::QQ, 101), 2);
+    EXPECT_EQ(tracker.ExactCount(Messenger::QQ, 202), 1);
+    EXPECT_EQ(tracker.ExactCount(Messenger::QQ, 0), 0);
+    EXPECT_EQ(tracker.Count(Messenger::QQ), 3);
+
+    // Foregrounding PID 101 clears only PID 101's badge; PID 202 keeps its badge.
+    tracker.ClearOnForeground(Messenger::QQ, 101);
+    EXPECT_EQ(tracker.ExactCount(Messenger::QQ, 101), 0);
+    EXPECT_EQ(tracker.ExactCount(Messenger::QQ, 202), 1);
+    EXPECT_EQ(tracker.Count(Messenger::QQ), 1);
+}
+
+TEST(MessengersTest, MultiInstanceKeysAndDetection)
+{
+    EXPECT_TRUE(IsMultiInstanceMessenger(L"D:\\Apps\\Weixin\\Weixin.exe"));
+    EXPECT_TRUE(IsMultiInstanceMessenger(L"C:\\Program Files\\Tencent\\WeChat\\WeChat.exe"));
+    EXPECT_TRUE(IsMultiInstanceMessenger(L"C:\\Program Files\\Tencent\\QQNT\\QQ.exe"));
+    EXPECT_TRUE(IsMultiInstanceMessenger(L"C:\\Program Files (x86)\\Tencent\\TIM\\Bin\\TIM.exe"));
+    EXPECT_TRUE(IsMultiInstanceMessenger(L"d:\\apps\\weixin\\weixin.exe#pid:4242"));
+    EXPECT_TRUE(IsMultiInstanceMessenger(L"tencent.qq_8wekyb3d8bbwe!app"));
+    EXPECT_TRUE(IsMultiInstanceMessenger(L"wechat"));
+    EXPECT_FALSE(IsMultiInstanceMessenger(L"C:\\Apps\\Feishu\\Feishu.exe"));
+    EXPECT_FALSE(IsMultiInstanceMessenger(L"C:\\Apps\\WXWork\\WXWork.exe"));
+    EXPECT_FALSE(IsMultiInstanceMessenger(L"C:\\Apps\\QQMusic\\QQMusic.exe"));
+    EXPECT_FALSE(IsMultiInstanceMessenger(L"QQMusic"));
+    EXPECT_FALSE(IsMultiInstanceMessenger(L""));
+
+    EXPECT_EQ(InstanceTaskKey(L"d:\\apps\\weixin\\weixin.exe", 1001), L"d:\\apps\\weixin\\weixin.exe#pid:1001");
+    EXPECT_EQ(InstanceTaskKey(L"d:\\apps\\weixin\\weixin.exe#pid:999", 1001), L"d:\\apps\\weixin\\weixin.exe#pid:1001");
+    EXPECT_EQ(InstanceTaskKey(L"d:\\apps\\weixin\\weixin.exe", 0), L"d:\\apps\\weixin\\weixin.exe");
+    EXPECT_EQ(InstanceTaskKey(L"c:\\windows\\notepad.exe", 1001), L"c:\\windows\\notepad.exe");
+
+    EXPECT_EQ(BaseTaskKey(L"d:\\apps\\weixin\\weixin.exe#pid:1001"), L"d:\\apps\\weixin\\weixin.exe");
+    EXPECT_EQ(BaseTaskKey(L"d:\\apps\\weixin\\weixin.exe#1"), L"d:\\apps\\weixin\\weixin.exe#1");
+    EXPECT_EQ(BaseTaskKey(L"d:\\apps\\weixin\\weixin.exe#pid:abc"), L"d:\\apps\\weixin\\weixin.exe#pid:abc");
+
+    EXPECT_EQ(TaskKeyPid(L"d:\\apps\\weixin\\weixin.exe#pid:1001"), 1001u);
+    EXPECT_EQ(TaskKeyPid(L"d:\\apps\\weixin\\weixin.exe"), 0u);
+    EXPECT_EQ(TaskKeyPid(L"d:\\apps\\weixin\\weixin.exe#pid:0"), 0u);
+    EXPECT_EQ(TaskKeyPid(L"d:\\apps\\weixin\\weixin.exe#pid:4294967296"), 0u);
 }
 
 } // namespace

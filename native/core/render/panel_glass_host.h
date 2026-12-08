@@ -40,6 +40,15 @@ inline bool ShouldDeferPanelInk(bool inkOwed, int postedInk, double nowMs, doubl
     return inkOwed && postedInk >= 0 && (nowMs - lastChangeMs) < settleMs;
 }
 
+inline bool ShouldWaitDesktopFrameHandle(bool anyScreenPaused, bool hasActiveDesktopPanel) { return !anyScreenPaused || hasActiveDesktopPanel; }
+
+inline DWORD ComputeIdleWaitTimeoutMs(bool anyScreenPaused, bool desktopBackdropPending)
+{
+    if (!anyScreenPaused)
+        return 1000;
+    return desktopBackdropPending ? 1000 : INFINITE;
+}
+
 GlassParams ParamsFor(const Settings& s, float scale, float insetDip = 14.f);
 float GlassLuma(const Settings& s, float backdrop);
 void PanelParams(const Settings& s, float scale, const GlassPanel& p, std::vector<GlassParams>& out);
@@ -80,6 +89,9 @@ public:
     bool AnyOwed() const;
     bool AnyCaptureRequiresPolling() const;
     bool AnyReadbackPending() const;
+    void SetDesktopPaused(bool paused);
+    bool HasActiveDesktopPanel() const { return hasActiveDesktopPanel_; }
+    bool DesktopBackdropPending() const;
     void NoteOwnWindowsVisible(bool visible) { mayShowInCapture_ = visible; }
 
     RenderResult Render(const std::vector<GlassPanel>& panels, const Settings& settings, RECT monitorRect, float barScale, ID3D11Texture2D* source,
@@ -158,6 +170,8 @@ private:
     double keptMs_ = -1e9;
     double slowLogged_ = -1e9;
     bool inkDue_ = false;
+    bool desktopPaused_ = false;
+    bool hasActiveDesktopPanel_ = false;
     unsigned backupCopyCount_ = 0;
     std::vector<GlassParams> gp_;
 };

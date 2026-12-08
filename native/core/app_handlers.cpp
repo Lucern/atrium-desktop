@@ -189,6 +189,191 @@ NoticeSourceSettings CurrentNoticeSourceSettings()
     return {g_app.barOn.value_or(true), s.notifyListener, s.notifyWeChat, s.notifyQQ, s.notifyFeishu, s.notifyWeCom, s.notifyDingTalk};
 }
 
+struct QqCandidate {
+    DWORD pid = 0;
+    std::wstring tip;
+    std::wstring hostKey;
+    std::wstring windowTitle;
+    bool flashing = false;
+    ULONGLONG flashAt = 0;
+};
+
+std::map<DWORD, ULONGLONG>& RecentQqFlashes()
+{
+    static std::map<DWORD, ULONGLONG> flashes;
+    return flashes;
+}
+
+DWORD ParseQqKeyPid(std::wstring_view key)
+{
+    const size_t pos = key.rfind(L"#pid:");
+    if (pos == std::wstring_view::npos || pos + 5 >= key.size())
+        return 0;
+    DWORD pid = 0;
+    for (size_t i = pos + 5; i < key.size(); ++i) {
+        if (key[i] < L'0' || key[i] > L'9')
+            return 0;
+        pid = pid * 10 + DWORD(key[i] - L'0');
+    }
+    return pid;
+}
+
+std::wstring QqAccountLabelFromTip(std::wstring_view tip)
+{
+    std::wstring folded = FoldCase(std::wstring(tip));
+    if (folded.empty())
+        return {};
+    // Tray tips typically look like "QQ: Alice (12345)" or "QQ\nAlice".
+    for (const std::wstring_view prefix : {std::wstring_view(L"qq:"), std::wstring_view(L"qq："), std::wstring_view(L"qq ")}) {
+        if (folded.starts_with(prefix)) {
+            folded.erase(0, prefix.size());
+            break;
+        }
+    }
+    const size_t nl = folded.find_first_of(L"\r\n");
+    if (nl != std::wstring_view::npos) {
+        const std::wstring_view head(folded.data(), nl);
+        const std::wstring_view tail(folded.data() + nl + 1, folded.size() - nl - 1);
+        if (head == L"qq" && !tail.empty())
+            folded.assign(tail);
+        else
+            folded.resize(nl);
+    }
+    const size_t first = folded.find_first_not_of(L" \t");
+    if (first == std::wstring_view::npos)
+        return {};
+    folded.erase(0, first);
+    const size_t last = folded.find_last_not_of(L" \t");
+    folded.resize(last + 1);
+    return (folded == L"qq" || folded == L"tencent qq") ? std::wstring{} : folded;
+}
+
+QqCandidate& UpsertQqCandidate(std::vector<QqCandidate>& out, const std::map<DWORD, ULONGLONG>& recent, DWORD pid)
+{
+    for (QqCandidate& c : out)
+        if (c.pid == pid)
+            return c;
+    const auto it = recent.find(pid);
+    out.push_back({.pid = pid, .flashAt = it != recent.end() ? it->second : 0});
+    return out.back();
+}
+
+void CollectQqTrayCandidates(std::vector<QqCandidate>& out, const std::map<DWORD, ULONGLONG>& recent)
+{
+    if (!g_app.tray)
+        return;
+    for (const TrayIcon& icon : g_app.tray->Icons()) {
+        if (icon.pid == 0 || MessengerOfProgram(icon.exe) != Messenger::QQ)
+            continue;
+        QqCandidate& c = UpsertQqCandidate(out, recent, icon.pid);
+        if (c.tip.empty())
+            c.tip = icon.tip;
+        if (c.hostKey.empty())
+            c.hostKey = icon.hostKey;
+        c.flashing = c.flashing || icon.flashing;
+    }
+}
+
+void CollectQqTaskCandidates(std::vector<QqCandidate>& out, const std::map<DWORD, ULONGLONG>& recent)
+{
+    if (!g_app.tasks)
+        return;
+    for (const TaskItem& t : g_app.tasks->Snapshot()) {
+        const PinnedApp pin = g_app.tasks->PinFor(t.key);
+        const size_t pidTag = t.key.rfind(L"#pid:");
+        const std::wstring baseKey = pidTag == std::wstring::npos ? t.key : t.key.substr(0, pidTag);
+        const bool isQq = MessengerOfProgram(baseKey) == Messenger::QQ || MessengerOfProgram(pin.path) == Messenger::QQ ||
+                          (!t.windows.empty() && MessengerOfProgram(ProgramOf(t.windows.front())) == Messenger::QQ);
+        if (!isQq)
+            continue;
+        if (const DWORD keyPid = ParseQqKeyPid(t.key); keyPid != 0) {
+            QqCandidate& c = UpsertQqCandidate(out, recent, keyPid);
+            if (c.windowTitle.empty())
+                c.windowTitle = t.name;
+        }
+        for (HWND hw : t.windows) {
+            DWORD pid = 0;
+            if (GetWindowThreadProcessId(hw, &pid) && pid != 0) {
+                QqCandidate& c = UpsertQqCandidate(out, recent, pid);
+                if (c.windowTitle.empty())
+                    c.windowTitle = t.name;
+            }
+        }
+    }
+}
+
+std::vector<QqCandidate> CollectQqCandidates(ULONGLONG now)
+{
+    auto& recent = RecentQqFlashes();
+    for (auto it = recent.begin(); it != recent.end();)
+        it = (now - it->second > 30000) ? recent.erase(it) : std::next(it);
+
+    std::vector<QqCandidate> out;
+    CollectQqTrayCandidates(out, recent);
+    CollectQqTaskCandidates(out, recent);
+    return out;
+}
+
+template<class Pred> const QqCandidate* FindUniqueQqCandidate(const std::vector<QqCandidate>& candidates, Pred&& pred)
+{
+    const QqCandidate* match = nullptr;
+    for (const QqCandidate& c : candidates) {
+        if (!pred(c))
+            continue;
+        if (match)
+            return nullptr;
+        match = &c;
+    }
+    return match;
+}
+
+const QqCandidate* FindBestQqCandidate(const std::vector<QqCandidate>& candidates, const Notice& n, ULONGLONG now)
+{
+    if (candidates.size() == 1)
+        return &candidates.front();
+    const std::wstring text = FoldCase(n.title + L"\n" + n.body);
+    if (const auto* match = FindUniqueQqCandidate(candidates, [&](const QqCandidate& c) {
+            const std::wstring label = QqAccountLabelFromTip(c.tip);
+            const std::wstring win = FoldCase(c.windowTitle);
+            return (!label.empty() && text.find(label) != std::wstring::npos) || (!win.empty() && win != L"qq" && text.find(win) != std::wstring::npos);
+        }))
+        return match;
+    if (const auto* flashing = FindUniqueQqCandidate(candidates, [](const QqCandidate& c) { return c.flashing; }))
+        return flashing;
+    if (const auto* recentFlash =
+            FindUniqueQqCandidate(candidates, [&](const QqCandidate& c) { return c.flashAt != 0 && now >= c.flashAt && now - c.flashAt <= 8000; }))
+        return recentFlash;
+    const HWND fg = GetForegroundWindow();
+    const HWND root = fg ? GetAncestor(fg, GA_ROOT) : nullptr;
+    if (!root || MessengerOfProgram(ProgramOf(root)) != Messenger::QQ)
+        return nullptr;
+    DWORD fgPid = 0;
+    GetWindowThreadProcessId(root, &fgPid);
+    return FindUniqueQqCandidate(candidates, [&](const QqCandidate& c) { return c.pid != fgPid; });
+}
+
+void CorrelateQqNotice(Notice& n)
+{
+    if (n.pid != 0) {
+        if (n.trayHostKey.empty())
+            if (const auto it = g_app.messengerSources.find({Messenger::QQ, n.pid}); it != g_app.messengerSources.end())
+                n.trayHostKey = it->second.hostKey;
+        return;
+    }
+    const ULONGLONG now = GetTickCount64();
+    const std::vector<QqCandidate> candidates = CollectQqCandidates(now);
+    const QqCandidate* match = candidates.empty() ? nullptr : FindBestQqCandidate(candidates, n, now);
+    if (!match)
+        return;
+    n.pid = match->pid;
+    if (!n.trayHostKey.empty())
+        return;
+    if (!match->hostKey.empty())
+        n.trayHostKey = match->hostKey;
+    else if (const auto it = g_app.messengerSources.find({Messenger::QQ, match->pid}); it != g_app.messengerSources.end())
+        n.trayHostKey = it->second.hostKey;
+}
+
 void HandleNoticeMessage(LPARAM l)
 {
     if (auto n = TakePosted<Notice>(l)) {
@@ -203,6 +388,8 @@ void HandleNoticeMessage(LPARAM l)
                                   n->source == L"windows" ? bool(g_app.listener) :
                                                             true;
         if (g_app.notes && sourceActive && NoticeSourceEnabled(n->source, messenger, CurrentNoticeSourceSettings())) {
+            if (messenger == Messenger::QQ)
+                CorrelateQqNotice(*n);
             if (n->source == L"wechat" && n->unread && (n->title != Tr(L"New message") || !n->body.empty()))
                 g_app.notes->Post(Notice{.source = L"wechat", .title = Tr(L"New message"), .unread = false, .pid = n->pid});
             g_app.notes->Post(*n);
@@ -245,7 +432,7 @@ void HandleStatusMessage(LPARAM l)
 
 LRESULT HandleAddWidgetMessage(WPARAM w, LPARAM l)
 {
-    const bool valid = w <= WPARAM(WidgetKind::Network) && l >= 0 && l <= LPARAM(WidgetSize::Large);
+    const bool valid = w <= WPARAM(WidgetKind::DeskApps) && l >= 0 && l <= LPARAM(WidgetSize::Large);
     return valid && g_app.widgetsOn && g_app.widgets->Add(WidgetKind(w), WidgetSize(l)) ? 1 : 0;
 }
 
@@ -524,13 +711,16 @@ void MessengerFlashed(const std::wstring& program, DWORD pid, const std::wstring
     const Messenger m = MessengerOfProgram(program);
     if (m == Messenger::None || !g_app.barOn.value_or(true) || !MessengerOn(m))
         return;
+    const ULONGLONG now = GetTickCount64();
+    if (m == Messenger::QQ && pid != 0)
+        RecentQqFlashes()[pid] = now;
     auto& meta = g_app.messengerSources[{m, pid}];
     meta.program = FoldCase(program);
     if (!hostKey.empty())
         meta.hostKey = hostKey;
     if (m == Messenger::WeChat && g_app.wechat)
         g_app.wechat->Wake(pid);
-    if (g_app.alerts.Flash(m, GetTickCount64(), pid))
+    if (g_app.alerts.Flash(m, now, pid))
         SetTimer(g_app.host, kMessengerTimer, UINT(MessengerAlerts::kWaitMs + 100), nullptr);
 }
 
@@ -566,6 +756,7 @@ void HandleTaskbarCreated()
         g_app.chrome->OnShellRestart();
     if (g_app.widgets)
         g_app.widgets->OnShellRestart();
+    ForBars([](Bar& bar) { bar.OnTaskbarCreated(); });
     if (g_app.menuBar)
         g_app.menuBar->OnTaskbarCreated();
 }

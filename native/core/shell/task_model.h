@@ -32,6 +32,7 @@ struct TaskItem {
     int badge = 0;             // > 0: unread count from window title (or injected by host)
     uint64_t iconVersion = 0;  // changes when the icon should be fetched again
     bool multipleWindows = false;
+    uint32_t pid = 0;
 };
 
 bool AllowsMultipleWindows(const PinnedApp& app);
@@ -178,6 +179,7 @@ struct TaskPin {
     bool multipleWindows = false;
     bool specific = false;
     bool webApp = false;
+    bool installedWebApp = false;
 };
 
 std::wstring TaskHwndKey(HWND h);
@@ -195,6 +197,7 @@ struct TaskIconSource {
     std::wstring aumid, pinPath, exePath;
     std::wstring relaunchIcon, relaunchName;
     bool webApp = false;
+    bool installedWebApp = false;
     std::vector<HWND> hwnds;
     std::wstring Signature() const;
 };

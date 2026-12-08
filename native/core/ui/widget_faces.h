@@ -5,12 +5,15 @@
 
 #include "icon_image.h"
 #include "shell/bluetooth_batteries.h"
+#include "shell/desktop_shelf.h"
 #include "shell/lunar.h"
+#include "shell/media_snapshot.h"
 #include "shell/network_monitor.h"
 #include "shell/system_status.h"
 #include "shell/weather.h"
 #include "ui/surface.h"
 
+#include <array>
 #include <memory>
 #include <optional>
 #include <string>
@@ -18,7 +21,10 @@
 
 namespace atrium {
 
-enum class WidgetKind { Clock, Calendar, Battery, Digital, System, Notes, Reminders, Photos, Weather, Bluetooth, Network };
+// Music: the session playing, as the now-playing card shows it. DeskFiles, DeskApps: the desktop's files
+// and its apps' shortcuts gathered into a box (desktop organizers).
+// New kinds go last: HandleAddWidgetMessage accepts up to DeskApps.
+enum class WidgetKind { Clock, Calendar, Battery, Digital, System, Notes, Reminders, Photos, Weather, Bluetooth, Network, Music, DeskFiles, DeskApps };
 enum class WidgetSize { Small, Medium, Large };
 // Glass: the bar's clear glass, its ink adapting to what shows through. Dusk: the same glass
 // dimmed by a dark veil, everything on it white (macOS's dimmed desktop widgets). Color: each
@@ -167,7 +173,10 @@ struct WidgetContent {
     std::optional<D2D1_POINT_2F> place;
     bool placeExtends = false;
     bool caretOn = true; // blinking
-    float scroll = 0;   // reminders: viewport offset, not saved
+    float scroll = 0;   // reminders, the organizers: viewport offset, not saved
+    std::vector<ShelfPin> pins; // the organizers: what was added to them (saved)
+    bool hideNames = false;     // the organizers: the icons without their names (saved)
+    std::optional<D2D1_POINT_2F> pointer; // the organizers: the pointer over the widget (content DIP), its item lit
 };
 
 // What every widget may show.
@@ -182,6 +191,13 @@ struct WidgetWorld {
     std::vector<BluetoothBattery> bluetooth; // the connected devices' batteries
     bool bluetoothRead = false;              // false until the first reading
     const NetworkMonitor* network = nullptr; // the link's rates and their minute of history
+    const MediaSnapshot* media = nullptr;    // the music widget's session (null: not read yet)
+    IconImage mediaArt;                      // its art, corners rounded
+    uint64_t mediaArtVersion = 0;
+    std::optional<D2D1_COLOR_F> mediaTint;   // the art's colour (the card's bars)
+    bool mediaLyricsOn = false;              // the player's lyrics turned on from a widget
+    std::array<float, 5> mediaBars{};        // the painted music widget's bars (0..1), MusicBars'
+    const std::vector<ShelfItem>* shelf = nullptr; // what lies on the desktop (null: not read yet)
 };
 
 // Places in a widget that respond to the pointer (content DIP): "toggle:<i>"
@@ -194,6 +210,9 @@ struct WidgetHit {
 
 constexpr float kReminderTop = 42, kReminderRow = 27, kReminderBottom = 14;
 float ReminderScrollMax(const WidgetContent& content, WidgetSize size);
+// A desktop organizer's scrolling: how far its grid goes past the widget.
+float ShelfScrollMax(WidgetKind kind, WidgetSize size, const WidgetContent& content, const WidgetWorld& world);
+float ShelfRowHeight(WidgetKind kind, WidgetSize size, bool hideNames); // a wheel notch scrolls one row
 
 bool ResolveWidgetTimeZone(const std::wstring& zoneKey, SYSTEMTIME& out);
 SYSTEMTIME ApplyUtcOffsetSeconds(const SYSTEMTIME& utc, int offsetSeconds);

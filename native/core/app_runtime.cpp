@@ -157,6 +157,13 @@ void BindNoteAndWidgetCallbacks()
     g_app.widgets->onStatusRequest = UpdateStatus;
     g_app.widgets->menu = g_app.menu.get();
     g_app.widgets->onAddWidgets = [] { OpenSettings(L"widgets"); };
+    g_app.widgets->onPickApps = [](const std::vector<std::wstring>& chosen, std::function<void(const std::vector<CatalogApp>&)> done) {
+        if (g_app.extras)
+            g_app.extras->PickApps(Tr(L"Add apps to the box"), chosen, [done = std::move(done)](const std::optional<std::vector<CatalogApp>>& picked) {
+                if (picked)
+                    done(*picked);
+            });
+    };
     g_app.widgets->onCalendar = [] {
         if (!g_app.calendar->Visible())
             ToggleCalendar();

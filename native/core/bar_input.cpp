@@ -4,6 +4,7 @@
 #include "log.h"
 #include "render/capture.h"
 #include "render/ui_font.h"
+#include "shell/shell_taskbar.h"
 #include "shell/task_rules.h"
 #include "ui/surface.h"
 
@@ -50,7 +51,7 @@ LRESULT Bar::HandleMouseActivate(HWND h, LPARAM l)
     ScreenToClient(h, &cur);
     cur = LayoutPoint(cur);
     const std::wstring hit = HitTest(cur);
-    if ((hit == kStartKey || hit == kNotifyKey || hit == kLaunchpadKey) && HIWORD(l) == WM_LBUTTONDOWN) {
+    if ((hit == kStartKey || hit == kNotifyKey || hit == kLaunchpadKey || hit == kSpotlightKey) && HIWORD(l) == WM_LBUTTONDOWN) {
         previousForeground_ = GetForegroundWindow();
         if (previousForeground_ == input_ || previousForeground_ == visual_)
             previousForeground_ = nullptr;
@@ -66,8 +67,10 @@ void Bar::HandleMouseMove(HWND h, WPARAM w, POINT pt)
         UpdateDrag(pt);
         return;
     }
-    if (pressedLeft_ && !pressed_.empty() && !IsEntry(pressed_) && (w & MK_LBUTTON) &&
-        (std::abs(pt.x - pressPt_.x) > GetSystemMetrics(SM_CXDRAG) || std::abs(pt.y - pressPt_.y) > GetSystemMetrics(SM_CYDRAG))) {
+    const int alongDrag = std::max(4, GetSystemMetrics(Vertical(edge_) ? SM_CYDRAG : SM_CXDRAG));
+    const int dx = std::abs(pt.x - pressPt_.x);
+    const int dy = std::abs(pt.y - pressPt_.y);
+    if (pressedLeft_ && !pressed_.empty() && !IsEntry(pressed_) && (w & MK_LBUTTON) && dx > alongDrag && dx >= dy) {
         BeginDrag(pt);
         return;
     }
@@ -122,7 +125,22 @@ bool Bar::HandleInputTimer(HWND h, WPARAM w)
         if (!fileHoverKey_.empty() && !IsEntry(fileHoverKey_) && onFileDragHover)
             onFileDragHover(fileHoverKey_);
         return true;
-    case kGuardTimer: GuardStacking(nullptr); return true;
+    case kGuardTimer: {
+        const bool wantReserve = visible_ && settings_.bar && settings_.autoHide == L"never" && settings_.barReserve;
+        if (wantReserve) {
+            HWND tray = ShellTaskbar();
+            DWORD pid = 0;
+            if (tray)
+                GetWindowThreadProcessId(tray, &pid);
+            const bool shellChanged = appBar_ && tray && (tray != appBarShellTray_ || pid != appBarShellPid_);
+            if (appBarNeedsReRegister_ || shellChanged || !appBar_)
+                Relayout();
+        } else if (appBar_ || appBarRemovePending_) {
+            UpdateAppBar(nullptr, RECT{}, 0);
+        }
+        GuardStacking(nullptr);
+        return true;
+    }
     case kSlideTimer:
         KillTimer(h, kSlideTimer);
         if (tucked_ && !slidOut_) {
@@ -134,6 +152,12 @@ bool Bar::HandleInputTimer(HWND h, WPARAM w)
         return true;
     case kPointerTimer: WatchPointer(); return true;
     case kNearTimer: WatchNear(); return true;
+    case kAppBarRemoveTimer:
+        if (appBarRemovePending_)
+            UpdateAppBar(nullptr, RECT{}, 0);
+        if (!appBarRemovePending_)
+            KillTimer(h, kAppBarRemoveTimer);
+        return true;
     default: return false;
     }
 }
@@ -198,7 +222,7 @@ void Bar::ClickEntry(const std::wstring& key)
     for (auto [k, f] : {std::pair{kClockKey, &onClockClick}, {kDesktopKey, &onDesktopClick}, {kImeKey, &onImeClick}})
         if (key == k && *f)
             (*f)();
-    if ((key == kLaunchpadKey || key == kMusicKey || key == kStacksKey) && onExtraClick)
+    if ((key == kLaunchpadKey || key == kSpotlightKey || key == kMusicKey || key == kStacksKey) && onExtraClick)
         onExtraClick(key, anchor);
 }
 
@@ -363,10 +387,33 @@ void Bar::BeginDrag(POINT pt)
 void Bar::UpdateDrag(POINT pt)
 {
     dragX_ = pt.x;
+    const int limit = std::max(std::min(shown_, int(items_.size())) - 1, 0);
+    if (limit == 0 || pitch_ <= 0) {
+        dragInsert_ = 0;
+        Relayout();
+        return;
+    }
+    int pinnedShown = 0;
+    while (pinnedShown <= limit && items_[size_t(pinnedShown)].pinned)
+        ++pinnedShown;
+    int from = -1;
+    for (int i = 0; i <= limit; ++i)
+        if (items_[size_t(i)].key == dragKey_) {
+            from = i;
+            break;
+        }
+    int minSlot = 0;
+    int maxSlot = limit;
+    if (from >= 0) {
+        if (items_[size_t(from)].pinned)
+            maxSlot = std::max(pinnedShown - 1, 0);
+        else
+            minSlot = std::min(pinnedShown, limit);
+    }
     // Insertion point: the slot whose centre is nearest to the dragged plate's.
     const float centre = float(pt.x - grabDx_);
     const int slot = int(std::lround((centre - float(appsLeft_) - float(plate_) / 2) / float(pitch_)));
-    dragInsert_ = std::clamp(slot, 0, std::max(shown_ - 1, 0));
+    dragInsert_ = std::clamp(slot, minSlot, maxSlot);
     Relayout();
 }
 
@@ -377,22 +424,32 @@ void Bar::EndDrag(bool commit)
     dragging_ = false;
     const std::wstring key = dragKey_;
     dragKey_.clear(), pressed_.clear(), pressedLeft_ = false, scene_.pressedKey.clear();
+    const int visibleCount = std::min(shown_, int(items_.size()));
     int from = -1;
-    for (int i = 0; i < shown_ && i < int(items_.size()); ++i)
+    for (int i = 0; i < visibleCount; ++i)
         if (items_[size_t(i)].key == key)
             from = i;
-    const bool moved = commit && from >= 0 && dragInsert_ >= 0 && dragInsert_ != from && dragInsert_ < int(items_.size());
+    int insertAt = -1;
+    if (from >= 0 && visibleCount > 0) {
+        int pinnedShown = 0;
+        while (pinnedShown < visibleCount && items_[size_t(pinnedShown)].pinned)
+            ++pinnedShown;
+        const int minSlot = items_[size_t(from)].pinned ? 0 : std::min(pinnedShown, visibleCount - 1);
+        const int maxSlot = items_[size_t(from)].pinned ? std::max(pinnedShown - 1, 0) : (visibleCount - 1);
+        insertAt = std::clamp(dragInsert_, minSlot, maxSlot);
+    }
+    const bool moved = commit && from >= 0 && insertAt >= 0 && insertAt != from && insertAt < int(items_.size());
     if (moved) {
         // Show the new order right away; the model confirms it a moment later
         // with the same order, which then needs no relayout.
         TaskItem t = std::move(items_[size_t(from)]);
         items_.erase(items_.begin() + from);
-        items_.insert(items_.begin() + dragInsert_, std::move(t));
+        items_.insert(items_.begin() + insertAt, std::move(t));
         auto shared = std::ranges::find_if(allItems_, [&](const TaskItem& item) { return item.key == key; });
         if (shared != allItems_.end()) {
             TaskItem movedItem = std::move(*shared);
             allItems_.erase(shared);
-            const std::wstring before = dragInsert_ + 1 < int(items_.size()) ? items_[size_t(dragInsert_) + 1].key : L"";
+            const std::wstring before = insertAt + 1 < int(items_.size()) ? items_[size_t(insertAt) + 1].key : L"";
             auto insertion = std::ranges::find_if(allItems_, [&](const TaskItem& item) { return item.key == before; });
             allItems_.insert(insertion, std::move(movedItem));
         }
@@ -400,7 +457,7 @@ void Bar::EndDrag(bool commit)
     scene_.hoverKey = moved ? key : scene_.hoverKey;
     Relayout(); // the dropped icon slides from the pointer into its slot
     if (moved && onReorder)
-        onReorder(key, dragInsert_);
+        onReorder(key, insertAt);
 }
 
 std::wstring Bar::FileDragOver(POINT screen)
@@ -461,22 +518,36 @@ void Bar::ApplyRemoteDropFiles(const std::wstring& key, const std::vector<std::w
 void Bar::WatchPointer()
 {
     if (!covered_ || !visible_) {
+        edgeDwell_.Reset();
         KillTimer(input_, kPointerTimer);
         return;
     }
     POINT p{};
     if (!GetCursorPos(&p))
         return;
-    const int summonPx = RemoteVisible() ? std::max(Px(6, scale_), 6) : std::max(Px(2, scale_), 2);
+    const int summonPx = EdgeSummonThicknessPx(RemoteVisible(), scale_);
+    const ULONGLONG now = GetTickCount64();
     if (!revealed_) {
-        if (InEdgeSummonZone(edge_, p, monitor_, summonPx) && !BlocksEdgeReveal(hmonitor_)) {
-            revealed_ = true;
-            revealedOverGame_ = false;
-            leftAt_ = 0;
-            UpdateAutoHide();
+        if (!InEdgeSummonZone(edge_, p, monitor_, summonPx)) {
+            edgeDwell_.Reset();
+            return;
         }
+        bool requireDwell = false;
+        if (!AllowsMouseEdgeSummon(hmonitor_, &requireDwell)) {
+            edgeDwell_.Reset();
+            return;
+        }
+        const EdgeSummonVerdict verdict = requireDwell ? EdgeSummonVerdict::Dwell : EdgeSummonVerdict::Immediate;
+        if (!EdgeDwellSatisfied(verdict, edgeDwell_, now))
+            return;
+        edgeDwell_.Reset();
+        revealed_ = true;
+        revealedOverGame_ = false;
+        leftAt_ = 0;
+        UpdateAutoHide();
         return;
     }
+    edgeDwell_.Reset();
     const bool blocked = BlocksEdgeReveal(hmonitor_);
     if (revealedOverGame_ && !blocked) {
         revealedOverGame_ = false;
@@ -486,7 +557,6 @@ void Bar::WatchPointer()
         UpdateAutoHide();
         return;
     }
-    const ULONGLONG now = GetTickCount64();
     if (InEdgeRevealZone(edge_, p, window_, monitor_, scene_.bar, summonPx) || dragging_ || (keepShown && keepShown()) || now < summonGraceUntil_) {
         leftAt_ = 0;
         return;
@@ -583,6 +653,8 @@ std::wstring Bar::TooltipText(const std::wstring& key) const
         return Tr(L"Start");
     if (key == kLaunchpadKey)
         return Tr(L"Launchpad");
+    if (key == kSpotlightKey)
+        return Tr(L"Spotlight");
     if (key == kMusicKey)
         return musicTip_.empty() ? std::wstring(Tr(L"Now Playing")) : musicTip_;
     if (key == kStacksKey)

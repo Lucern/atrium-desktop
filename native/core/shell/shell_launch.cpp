@@ -134,8 +134,15 @@ std::wstring NormalizeAppsFolderTarget(const LaunchRequest& request)
     return request.target;
 }
 
+void GrantLaunchForegroundPermission(const LaunchRequest& request)
+{
+    if (ShouldGrantLaunchForeground(request.show))
+        AllowSetForegroundWindow(ASFW_ANY);
+}
+
 LaunchResult ExecuteDirect(const LaunchRequest& request, bool forceRunAs)
 {
+    GrantLaunchForegroundPermission(request);
     std::wstring effectiveTarget = request.target;
     if (request.kind == LaunchTargetKind::AppUserModelId && !StartsWithCaseInsensitive(request.target, L"shell:")) {
         const bool defaultVerb = request.verb.empty() || _wcsicmp(request.verb.c_str(), L"open") == 0;
@@ -206,6 +213,7 @@ LaunchResult LaunchViaExplorerToken(const LaunchRequest& request)
     si.dwFlags = STARTF_USESHOWWINDOW;
     si.wShowWindow = static_cast<WORD>(request.show);
     PROCESS_INFORMATION pi{};
+    GrantLaunchForegroundPermission(request);
     if (!CreateProcessWithTokenW(primaryToken.get(), 0, request.target.c_str(), cmdLine.data(), 0, nullptr,
                                  request.workingDirectory.empty() ? nullptr : request.workingDirectory.c_str(), &si, &pi)) {
         const DWORD err = GetLastError();
@@ -288,6 +296,7 @@ LaunchResult ExecuteExplorerComDispatch(const LaunchRequest& request, bool requi
 
     if (shellExecuteInvoked)
         *shellExecuteInvoked = true;
+    GrantLaunchForegroundPermission(request);
     hr = shellDispatch->ShellExecute(fileBstr.Get(), argsVar.Get(), dirVar.Get(), verbVar.Get(), showVar.Get());
     if (hr == S_OK)
         return LaunchResult{LaunchOutcome::Succeeded, 0, nullptr};
@@ -635,6 +644,20 @@ ExplorerShellMode ResolveExplorerShellPreference(PrivilegeMode mode, const Launc
     return ExplorerShellMode::DirectOnly;
 }
 
+bool ShouldGrantLaunchForeground(int show)
+{
+    switch (show) {
+    case SW_HIDE:
+    case SW_SHOWNOACTIVATE:
+    case SW_SHOWNA:
+    case SW_SHOWMINNOACTIVE:
+    case SW_MINIMIZE:
+    case SW_SHOWMINIMIZED:
+    case SW_FORCEMINIMIZE: return false;
+    default: return true;
+    }
+}
+
 void StartShellLaunch() { LauncherInstance().Start(); }
 
 void StopShellLaunch() { LauncherInstance().Stop(); }
@@ -651,6 +674,7 @@ LaunchResult ShellLaunch(const LaunchRequest& request, DWORD timeoutMs)
         Log(L"launch: blocked medium-only launch of '%s' under privilege mode %s (err=%lu)", request.target.c_str(), PrivilegeModeWireName(mode), err);
         return LaunchResult{LaunchOutcome::Failed, err, nullptr};
     }
+    GrantLaunchForegroundPermission(request);
 
     auto state = std::make_shared<LaunchWaitState>();
     if (route == LaunchRoute::DirectRunAs) {
@@ -680,6 +704,7 @@ void ShellLaunchAsync(LaunchRequest request)
         Log(L"launch: blocked medium-only async launch of '%s' under privilege mode %s", request.target.c_str(), PrivilegeModeWireName(mode));
         return;
     }
+    GrantLaunchForegroundPermission(request);
 
     if (route == LaunchRoute::DirectRunAs) {
         auto job = std::make_unique<QueuedLaunch>(QueuedLaunch{std::move(request), route, ExplorerShellMode::DirectOnly, nullptr});

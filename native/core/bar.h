@@ -54,9 +54,22 @@ inline int ChooseAutoBarRoomWidth(int currentRoomW, int barW, int maxW, int step
     return currentRoomW;
 }
 
+struct TaskReorderPlan {
+    bool pinModify = false;
+    int toIndex = 0; // pin slot when pinModify, running slot when !pinModify
+};
+
+// Pure reorder policy (#375): dragging an unpinned running app never pins it implicitly.
+inline TaskReorderPlan PlanTaskbarReorder(bool wasPinned, int pinnedLeft, int to, int runningBeforeCount)
+{
+    if (!wasPinned)
+        return {false, std::max(0, runningBeforeCount)};
+    return {true, std::clamp(to, 0, std::max(0, pinnedLeft))};
+}
+
 inline constexpr wchar_t kClockKey[] = L"#clock", kStartKey[] = L"#start", kNotifyKey[] = L"#notify", kTrayKey[] = L"#tray", kImeKey[] = L"#ime",
                          kStatusKey[] = L"#status", kMoreKey[] = L"#more", kDesktopKey[] = L"#desktop", kLaunchpadKey[] = L"#launchpad",
-                         kMusicKey[] = L"#music", kStacksKey[] = L"#stacks";
+                         kSpotlightKey[] = L"#spotlight", kMusicKey[] = L"#music", kStacksKey[] = L"#stacks";
 
 // Bar entries and the clock start with '#'; app keys are AUMIDs or paths.
 inline bool IsEntry(const std::wstring& key) { return !key.empty() && key[0] == L'#'; }
@@ -85,6 +98,9 @@ public:
     // Topology, resolution or work-area changed. A work area alone (Windows' taskbar shown or
     // hidden) keeps the renderer: rebuilding it leaves the glass without a backdrop for a while.
     void RefreshDisplays(bool workAreaOnly = false);
+    void OnTaskbarCreated();
+    bool DesktopBackdropPaused() const { return desktopBackdropPaused_.load(std::memory_order_acquire); }
+    void SetDesktopBackdropPaused(bool paused);
     const std::wstring& DisplayOverride() const { return displayOverride_; }
     HMONITOR TaskMonitor() const { return filterTasks_ ? hmonitor_ : nullptr; }
     HMONITOR Monitor() const { return hmonitor_; }
@@ -164,7 +180,7 @@ public:
     std::function<void(RECT anchor)> onStatusClick; // the status icon (Wi-Fi, battery: the control centre)
     std::function<void()> onImeClick;               // the input method entry: Chinese/English, or the next language
     std::function<void(int notches)> onStatusWheel; // the wheel over the status icon (volume)
-    // Launchpad (#launchpad), the now-playing entry (#music) and the folder stack (#stacks).
+    // Launchpad (#launchpad), Spotlight (#spotlight), the now-playing entry (#music), and the folder stack (#stacks).
     std::function<void(const std::wstring& key, RECT anchor)> onExtraClick;
     // The now-playing entry, right of the status entry, while `shown` (a player has a session); its
     // bars move with `feed`; `tip` its tooltip (the track). Every call wakes the render thread.
@@ -201,7 +217,7 @@ private:
     static constexpr UINT_PTR kAudioFeedbackTimer = 9;
     static constexpr UINT WM_BAR_LAYOUT = WM_APP + 0x71; // defer DPI relayout until SetWindowPos returns
     static constexpr UINT_PTR kTooltipTimer = 1, kFileHoverTimer = 2, kGuardTimer = 3, kSlideTimer = 4, kPointerTimer = 5, kDisplayTimer = 6, kCoverTimer = 7,
-                              kNearTimer = 8, kRenderWatchTimer = 10;
+                              kNearTimer = 8, kRenderWatchTimer = 10, kAppBarRemoveTimer = 11;
     static constexpr UINT kGuardMs = 1000, kPointerMs = 50, kNearMs = 16, kCoverMs = 50, kRenderWatchMs = 1000;
     static constexpr ULONGLONG kRenderHangMs = 3000; // a pass this late: the render thread is stuck (#364, #367's 5 s present)
     static constexpr UINT kTooltipDelayMs = 450, kPreviewSwapMs = 60, kFileHoverDelayMs = 600;
@@ -336,8 +352,12 @@ private:
     bool OwnWindowsVisibleInCapture() const { return captureVisible_.load(std::memory_order_acquire) && !captureDesynced_; }
     HWND visual_ = nullptr;
     HWND input_ = nullptr;
-    void UpdateAppBar(HMONITOR monitor, RECT bounds, int reserve);
+    void UpdateAppBar(HMONITOR monitor, RECT bounds, int reserve, bool reRegister = false);
     bool appBar_ = false;          // registered as an app bar (always shown: the screen strip is the bar's)
+    bool appBarNeedsReRegister_ = false;
+    bool appBarRemovePending_ = false;
+    HWND appBarShellTray_ = nullptr;
+    DWORD appBarShellPid_ = 0;
     int appBarReserved_ = 0;       // px kept on appBarEdge_ of appBarMonitor_
     HMONITOR appBarMonitor_ = nullptr;
     BarEdge appBarEdge_ = BarEdge::Bottom;
@@ -403,6 +423,7 @@ private:
     // the pointer; `tucked_` slides the bar off the screen, after which its
     // windows are hidden (`slidOut_`).
     bool covered_ = false, revealed_ = false, revealedOverGame_ = false, tucked_ = false, slidOut_ = false;
+    EdgeDwellState edgeDwell_;
     // The pointer just above the glass: its place along the bar, and what answers it —
     // the glass rising (hoverRise and riseNear) and the icons magnifying (magnifyNear).
     float nearX_ = -1;
@@ -445,6 +466,7 @@ private:
     std::atomic<LPARAM> captureAckSeq_{0}; // sequence most recently applied on the UI thread
     std::atomic<bool> captureVisible_{false}; // Atrium's windows show in screenshots (render thread)
     bool captureDesynced_ = false;            // UI timed out confirming capture exclusion (render thread)
+    std::atomic<bool> desktopBackdropPaused_{false};
     std::atomic<ULONGLONG> renderBeat_{0};    // the render thread's latest pass (GetTickCount64), 0 while it rests
     bool renderHangReported_ = false;
     CapturePolicy capturePolicy_;

@@ -27,6 +27,20 @@ namespace atrium {
 
 namespace {
 
+std::wstring_view StripTaskKeyPid(std::wstring_view key)
+{
+    const size_t pos = key.rfind(L"#pid:");
+    if (pos == std::wstring_view::npos)
+        return key;
+    const std::wstring_view tail = key.substr(pos + 5);
+    if (tail.empty())
+        return key;
+    for (wchar_t ch : tail)
+        if (ch < L'0' || ch > L'9')
+            return key;
+    return key.substr(0, pos);
+}
+
 enum MenuCmd : UINT {
     CmdSettings = 100,
     CmdToggle,
@@ -409,7 +423,14 @@ void ShowCatalogAppMenu(const AppMenuEnv& env, const CatalogApp& app, POINT pt, 
 {
     const std::wstring aumid = FoldCase(app.aumid), exe = FoldCase(app.target);
     const std::vector<TaskItem> all = env.tasks->Snapshot(true);
-    auto it = std::ranges::find_if(all, [&](const TaskItem& t) { return (!aumid.empty() && t.key == aumid) || (!exe.empty() && t.key == exe); });
+    auto exactMatch = [&](const TaskItem& t) { return (!aumid.empty() && t.key == aumid) || (!exe.empty() && t.key == exe); };
+    auto baseMatch = [&](const TaskItem& t) {
+        const std::wstring_view base = StripTaskKeyPid(t.key);
+        return (!aumid.empty() && base == aumid) || (!exe.empty() && base == exe);
+    };
+    auto it = std::ranges::find_if(all, exactMatch);
+    if (it == all.end())
+        it = std::ranges::find_if(all, baseMatch);
     if (it != all.end()) {
         ShowAppMenu(env, MenuTargetOf(*env.tasks, *it), pt, MenuPlace::Below, std::move(done), std::move(extras));
         return;
@@ -458,36 +479,40 @@ void ReorderBarTask(const AppMenuEnv& env, const std::wstring& key, int to)
     items.erase(it);
     to = std::clamp(to, 0, int(items.size()));
     const int pinnedLeft = int(std::count_if(items.begin(), items.end(), [](const TaskItem& t) { return t.pinned; }));
-    if (!wasPinned && to >= pinnedLeft) {
-        const auto all = env.tasks->Snapshot();
-        const std::wstring before = to < int(items.size()) ? items[size_t(to)].key : L"";
+    const int runningBeforeCount = [&] {
+        const int clampedTo = std::max(to, pinnedLeft);
+        const std::wstring before = clampedTo < int(items.size()) ? items[size_t(clampedTo)].key : L"";
         int running = 0;
-        for (const TaskItem& item : all) {
-            if (item.key == before)
-                break;
-            if (!item.pinned && item.key != key)
-                ++running;
+        if (env.tasks) {
+            for (const TaskItem& item : env.tasks->Snapshot()) {
+                if (item.key == before)
+                    break;
+                if (!item.pinned && item.key != key)
+                    ++running;
+            }
         }
-        env.tasks->MoveRunning(key, running);
+        return running;
+    }();
+    const TaskReorderPlan plan = PlanTaskbarReorder(wasPinned, pinnedLeft, to, runningBeforeCount);
+    if (!plan.pinModify) {
+        if (env.tasks)
+            env.tasks->MoveRunning(key, plan.toIndex);
+        Log(L"bar: %s moved to running slot %d", key.c_str(), plan.toIndex);
         return;
     }
-    const int at = to < pinnedLeft ? items[size_t(to)].pinIndex : pinnedLeft ? items[size_t(pinnedLeft - 1)].pinIndex + 1 : 0;
-    const PinnedApp fresh = wasPinned ? PinnedApp{} : env.tasks->PinFor(key);
+    const int at = plan.toIndex < pinnedLeft ? items[size_t(plan.toIndex)].pinIndex : pinnedLeft ? items[size_t(pinnedLeft - 1)].pinIndex + 1 : 0;
     ModifyPins(env.server, [&](std::vector<PinnedApp>& pins) {
-        PinnedApp pin = fresh;
+        if (oldPinIndex < 0 || oldPinIndex >= int(pins.size()))
+            return false;
+        PinnedApp pin = pins[size_t(oldPinIndex)];
+        pins.erase(pins.begin() + oldPinIndex);
         int dest = at;
-        if (wasPinned) {
-            if (oldPinIndex < 0 || oldPinIndex >= int(pins.size()))
-                return false;
-            pin = pins[size_t(oldPinIndex)];
-            pins.erase(pins.begin() + oldPinIndex);
-            if (dest > oldPinIndex)
-                --dest;
-        }
-        pins.insert(pins.begin() + std::clamp(dest, 0, int(pins.size())), pin);
+        if (dest > oldPinIndex)
+            --dest;
+        pins.insert(pins.begin() + std::clamp(dest, 0, int(pins.size())), std::move(pin));
         return true;
     });
-    Log(L"bar: %s moved to %d%s", key.c_str(), to, wasPinned ? L"" : L" and pinned");
+    Log(L"bar: %s moved to %d", key.c_str(), plan.toIndex);
 }
 
 } // namespace atrium

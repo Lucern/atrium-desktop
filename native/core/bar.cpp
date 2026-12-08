@@ -274,15 +274,31 @@ void Bar::DetachInput()
     StopAppAudio();
     UninstallStackingHooks();
     if (input_) {
-        for (UINT_PTR id : {kTooltipTimer, kFileHoverTimer, kGuardTimer, kSlideTimer, kPointerTimer, kDisplayTimer, kCoverTimer, kNearTimer, kRenderWatchTimer})
+        for (UINT_PTR id : {kTooltipTimer, kFileHoverTimer, kGuardTimer, kSlideTimer, kPointerTimer, kDisplayTimer, kCoverTimer, kNearTimer, kRenderWatchTimer,
+                            kAppBarRemoveTimer})
             KillTimer(input_, id);
         if (GetCapture() == input_)
             ReleaseCapture();
     }
     if (tooltip_)
         tooltip_->Hide(false);
-    if (appBar_)
+    if (appBar_ || appBarRemovePending_)
         UpdateAppBar(nullptr, RECT{}, 0);
+}
+
+void Bar::OnTaskbarCreated()
+{
+    if (inputDetached_)
+        return;
+    appBarNeedsReRegister_ = true;
+    appBarWant_ = RECT{};
+    Relayout();
+}
+
+void Bar::SetDesktopBackdropPaused(bool paused)
+{
+    if (desktopBackdropPaused_.exchange(paused, std::memory_order_acq_rel) != paused)
+        WakeRender();
 }
 
 void Bar::SignalStopRendering()
@@ -340,45 +356,88 @@ LRESULT CALLBACK Bar::VisualProc(HWND h, UINT m, WPARAM w, LPARAM l)
 
 // The bar's strip of the screen while it is always shown (`reserve` px on `edge_` of
 // `monitor`); 0 gives it back. Windows keeps the work area: maximized windows end before the bar.
-void Bar::UpdateAppBar(HMONITOR monitor, RECT bounds, int reserve)
+void Bar::UpdateAppBar(HMONITOR monitor, RECT bounds, int reserve, bool reRegister)
 {
     APPBARDATA abd{sizeof(abd)};
     abd.hWnd = input_;
+    HWND currentTray = ShellTaskbar();
+    DWORD currentPid = 0;
+    if (currentTray)
+        GetWindowThreadProcessId(currentTray, &currentPid);
     if (reserve <= 0 || !monitor) {
-        if (appBar_) {
-            AppBarMessage(ABM_REMOVE, abd);
-            appBar_ = false;
-            appBarReserved_ = 0;
-            appBarMonitor_ = nullptr;
-            appBarRect_ = RECT{};
-            appBarWant_ = RECT{};
-            Log(L"bar: screen strip given back");
-        }
-        return;
-    }
-    if (!appBar_) {
-        abd.uCallbackMessage = AppBarNotice();
-        if (!AppBarMessage(ABM_NEW, abd))
+        if (!appBar_ && !appBarRemovePending_)
             return;
-        appBar_ = true;
+        const bool shellGoneOrReplaced = !currentTray || currentTray != appBarShellTray_ || (appBarShellPid_ != 0 && currentPid != appBarShellPid_);
+        UINT_PTR out = 0;
+        const bool clearRegistration = TryAppBarMessage(ABM_REMOVE, abd, out) || shellGoneOrReplaced || inputDetached_;
+        appBarReserved_ = 0;
+        appBarMonitor_ = nullptr;
         appBarRect_ = RECT{};
         appBarWant_ = RECT{};
+        if (!clearRegistration) {
+            appBarRemovePending_ = true;
+            if (!inputDetached_ && input_)
+                SetTimer(input_, kAppBarRemoveTimer, kGuardMs, nullptr);
+            return;
+        }
+        appBar_ = false;
+        appBarNeedsReRegister_ = false;
+        appBarRemovePending_ = false;
+        appBarShellTray_ = nullptr;
+        appBarShellPid_ = 0;
+        if (input_)
+            KillTimer(input_, kAppBarRemoveTimer);
+        Log(L"bar: screen strip given back");
+        return;
+    }
+    appBarRemovePending_ = false;
+    if (input_)
+        KillTimer(input_, kAppBarRemoveTimer);
+    const bool sameConfirmedShell =
+        appBar_ && appBarShellTray_ != nullptr && currentTray == appBarShellTray_ && currentPid != 0 && currentPid == appBarShellPid_;
+    if (!sameConfirmedShell || reRegister || appBarNeedsReRegister_) {
+        abd.uCallbackMessage = AppBarNotice();
+        UINT_PTR out = 0;
+        if (!TryAppBarMessage(ABM_NEW, abd, out)) {
+            appBarNeedsReRegister_ = true;
+            return;
+        }
+        if (out != 0) {
+            appBar_ = true;
+            appBarNeedsReRegister_ = false;
+            appBarShellTray_ = currentTray;
+            appBarShellPid_ = currentPid;
+            appBarRect_ = RECT{};
+            appBarWant_ = RECT{};
+        } else if (sameConfirmedShell) {
+            appBarNeedsReRegister_ = false;
+        } else {
+            appBar_ = false;
+            appBarShellTray_ = nullptr;
+            appBarShellPid_ = 0;
+            appBarNeedsReRegister_ = true;
+            return;
+        }
     }
     const EdgeFrame frame{edge_, bounds};
     const RECT want = frame.ToArea(RECT{0, LONG(frame.Across()) - reserve, LONG(frame.Along()), LONG(frame.Across())});
-    if (appBarMonitor_ == monitor && appBarEdge_ == edge_ && EqualRect(&appBarWant_, &want))
+    if (sameConfirmedShell && !reRegister && appBarMonitor_ == monitor && appBarEdge_ == edge_ && EqualRect(&appBarWant_, &want))
         return;
     constexpr UINT kAppBarEdge[] = {ABE_BOTTOM, ABE_TOP, ABE_LEFT, ABE_RIGHT}; // in BarEdge's order
     abd.uEdge = kAppBarEdge[int(edge_)];
     abd.rc = want;
     UINT_PTR queryOut = 0, setOut = 0;
-    if (!TryAppBarMessage(ABM_QUERYPOS, abd, queryOut)) // inside another app bar (the system taskbar, if shown) on the same edge
+    if (!TryAppBarMessage(ABM_QUERYPOS, abd, queryOut)) { // inside another app bar (the system taskbar, if shown) on the same edge
+        appBarNeedsReRegister_ = true;
         return;
+    }
     RECT rc = frame.FromArea(abd.rc);
     rc.top = rc.bottom - reserve;
     abd.rc = frame.ToArea(rc);
-    if (!TryAppBarMessage(ABM_SETPOS, abd, setOut))
+    if (!TryAppBarMessage(ABM_SETPOS, abd, setOut)) {
+        appBarNeedsReRegister_ = true;
         return;
+    }
     const RECT granted = frame.FromArea(abd.rc);
     const bool exact = EqualRect(&abd.rc, &want) != FALSE;
     const bool changed = appBarMonitor_ != monitor || appBarEdge_ != edge_ || !EqualRect(&appBarRect_, &abd.rc);
@@ -486,16 +545,23 @@ void Bar::WatchDisplays()
         summonMonitor_ = nullptr;
         return;
     }
+    bool requireDwell = false;
+    if (!AllowsMouseEdgeSummon(monitor, &requireDwell)) {
+        summonMonitor_ = nullptr;
+        return;
+    }
     const ULONGLONG now = GetTickCount64();
     if (summonMonitor_ != monitor) {
         summonMonitor_ = monitor;
         summonAt_ = now;
         return;
     }
-    if (double(now - summonAt_) < settings_.dockDisplayDelay)
+    const double requiredDelay = requireDwell ? std::max<double>(settings_.dockDisplayDelay, double(kFullscreenEdgeDwellMs)) : settings_.dockDisplayDelay;
+    if (double(now - summonAt_) < requiredDelay)
         return;
     activeDisplay_ = target->id;
     summonMonitor_ = nullptr;
+    edgeDwell_.Reset();
     KillTimer(input_, kSlideTimer);
     covered_ = revealed_ = revealedOverGame_ = tucked_ = slidOut_ = scene_.tucked = false;
     HideTooltip(), scene_.hoverKey.clear(), scene_.pointerX = scene_.pointerY = -1;
@@ -832,7 +898,7 @@ RECT Bar::EntryRect(const std::wstring& key) const
         return rect(scene_.clock);
     // Toasts still have an anchor when their taskbar entry is hidden.
     const LONG h = LONG(scene_.bar.bottom - scene_.bar.top);
-    if (key == kStartKey || key == kLaunchpadKey)
+    if (key == kStartKey || key == kLaunchpadKey || key == kSpotlightKey)
         return frame.ToArea(RECT{LONG(scene_.bar.left), LONG(scene_.bar.top), LONG(scene_.bar.left) + h, LONG(scene_.bar.bottom)});
     return frame.ToArea(RECT{LONG(scene_.bar.right) - h, LONG(scene_.bar.top), LONG(scene_.bar.right), LONG(scene_.bar.bottom)});
 }

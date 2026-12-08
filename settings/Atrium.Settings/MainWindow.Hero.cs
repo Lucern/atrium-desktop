@@ -31,7 +31,7 @@ public sealed partial class MainWindow
         double StartX, double TrayX, double ImeX, double StatusX, double BellX,
         double K, double Centre, double Range,
         double LoupeX0, double LoupeY0, double LoupeW, double LoupeH, double StatusExtra = 0, double DeskX = -1,
-        double LaunchX = -1, double MusicX = -1, double StacksX = -1)
+        double LaunchX = -1, double MusicX = -1, double StacksX = -1, double SpotlightX = -1)
     {
         public double PlateX(int i) => BaseX + (AppsLeft + i * Pitch) * S;
 
@@ -161,7 +161,7 @@ public sealed partial class MainWindow
         double statusExtra = s.StatusStyle == "icons" ? (1 + (BarFace.HasBattery() ? 1 : 0)) * (p + gap) : 0;
         double rightW = (rightCount - (s.ShowClock ? 1 : 0) - (s.ShowDesktop ? 1 : 0)) * p +
             (s.ShowStatus ? statusExtra : 0) + clockW + deskW + Math.Max(0, rightCount - 1) * gap;
-        int leftCount = (s.ShowStart ? 1 : 0) + (s.ShowLaunchpad ? 1 : 0);
+        int leftCount = (s.ShowStart ? 1 : 0) + (s.ShowLaunchpad ? 1 : 0) + (s.Spotlight ? 1 : 0);
         double leftW = leftCount > 0 ? leftCount * p + (leftCount + 1) * gap : 0;
         double Content(int n) => Math.Max(2 * h,
             2 * pad + leftW + n * p + Math.Max(0, n - 1) * gap + (rightCount > 0 ? 2 * sepGap + rightW : 0));
@@ -194,6 +194,15 @@ public sealed partial class MainWindow
         double bx = (viewW - barW * scale) / 2;
         double by = Math.Max(10, viewH - s.Margin * scale - h * scale);
         double X(double left) => left < 0 ? -1 : bx + left * scale;
+        double leftCursor = pad;
+        double NextLeft(bool on)
+        {
+            if (!on) return -1;
+            double x = leftCursor;
+            leftCursor += p + gap;
+            return x;
+        }
+        double startLeft = NextLeft(s.ShowStart), launchLeft = NextLeft(s.ShowLaunchpad), spotlightLeft = NextLeft(s.Spotlight);
 
         // As if the pointer rested on the bar, just above the second app: the icons take the wave
         // with 栏上方提前放大图标 (magnifyNear); the glass rises on its own switch below.
@@ -212,11 +221,11 @@ public sealed partial class MainWindow
         return new BarGeometry(scale, bx, left, by, right - left, h * scale, reff * scale, maxW * scale,
             n, i * scale, p * scale, Math.Max(4, Math.Min(p / 2, reff - v)) * scale, appsLeft, pitch, by + v * scale,
             clockW > 0, X(clockLeft), clockW * scale, timePx * scale, datePx * scale, rightCount > 0 ? bx + (rightLeft - sepGap) * scale : -1,
-            s.ShowStart ? X(pad) : -1, X(trayLeft), X(imeLeft), X(statusLeft), X(bellLeft),
+            X(startLeft), X(trayLeft), X(imeLeft), X(statusLeft), X(bellLeft),
             k, centre, range,
             right - (lw - 10) * scale, by - 10 * scale, lw * scale, lh * scale, statusExtra * scale,
             deskLeft < 0 ? -1 : bx + (deskLeft + deskW / 2) * scale,
-            s.ShowLaunchpad ? X(s.ShowStart ? pad + p + gap : pad) : -1, X(musicLeft), X(stacksLeft));
+            X(launchLeft), X(musicLeft), X(stacksLeft), X(spotlightLeft));
     }
 
     private void UpdateHero()

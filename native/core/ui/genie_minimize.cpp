@@ -127,14 +127,8 @@ bool CoversMonitor(const RECT& frame)
     return frame.left <= m.left && frame.top <= m.top && frame.right >= m.right && frame.bottom >= m.bottom;
 }
 
-// An app's own window that can go down: no minimize box asked for, as apps drawing their own title bar
-// (WeChat, WeCom) minimize from their own button; the genie pours only on an actual minimize anyway.
-bool Minimizable(HWND h)
-{
-    const LONG_PTR style = GetWindowLongPtrW(h, GWL_STYLE);
-    const LONG_PTR exStyle = GetWindowLongPtrW(h, GWL_EXSTYLE);
-    return h && IsWindowVisible(h) && !IsIconic(h) && (style & WS_CAPTION) == WS_CAPTION && !(exStyle & WS_EX_TOOLWINDOW) && !GetWindow(h, GW_OWNER);
-}
+// Evaluates live window state, protected system/tooltip classes, and taskbar/frame styles.
+bool Minimizable(HWND h) { return IsGenieMinimizableWindow(h); }
 
 void PaintGenieSoftwareFlight(Canvas& c, const RECT& origin, const std::wstring& key, const WindowPicture& pic, const RECT& from, const RECT& to, float t,
                               float alpha, int rows)
@@ -177,6 +171,23 @@ void PaintGenieSoftwareFlight(Canvas& c, const RECT& origin, const std::wstring&
 }
 
 } // namespace
+
+bool IsGenieMinimizableWindow(HWND h)
+{
+    if (!h || !IsWindow(h) || !IsWindowVisible(h) || IsIconic(h) || IsWindowCloaked(h) || IsHungAppWindow(h))
+        return false;
+    wchar_t cls[128]{};
+    const int clsLen = GetClassNameW(h, cls, ARRAYSIZE(cls));
+    if (clsLen <= 0 || IsProtectedGenieWindowClass(std::wstring_view(cls, static_cast<size_t>(clsLen))))
+        return false;
+    RECT rc{};
+    if (!GetWindowRect(h, &rc))
+        return false;
+    const LONG_PTR style = GetWindowLongPtrW(h, GWL_STYLE);
+    const LONG_PTR exStyle = GetWindowLongPtrW(h, GWL_EXSTYLE);
+    const bool hasOwner = GetWindow(h, GW_OWNER) != nullptr;
+    return IsMinimizableWindowCandidate(style, exStyle, hasOwner, rc.right - rc.left, rc.bottom - rc.top);
+}
 
 LRESULT CALLBACK GenieMinimize::OverlayProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam)
 {
@@ -482,7 +493,14 @@ void GenieMinimize::Watch()
     if (pending_)
         return;
     HWND fg = GetForegroundWindow();
-    HWND root = fg ? GetAncestor(fg, GA_ROOTOWNER) : nullptr;
+    HWND root = fg ? GetAncestor(fg, GA_ROOT) : nullptr;
+    if (root && !Minimizable(root)) {
+        // Owned popups/dialogs without WS_EX_APPWINDOW defer to their unowned owner;
+        // WS_EX_APPWINDOW windows with a hidden GW_OWNER (e.g. WeCom) stay on GA_ROOT.
+        HWND ownerRoot = GetAncestor(fg, GA_ROOTOWNER);
+        if (ownerRoot && ownerRoot != root && Minimizable(ownerRoot))
+            root = ownerRoot;
+    }
     DWORD pid = 0;
     if (root)
         GetWindowThreadProcessId(root, &pid);

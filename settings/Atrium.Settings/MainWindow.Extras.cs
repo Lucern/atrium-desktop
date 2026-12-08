@@ -9,22 +9,25 @@ using Windows.UI;
 
 namespace Atrium.Settings;
 
-// The pages of the bar's newer entries: the now-playing entry (page 15), the folder stack (page 16)
-// and Launchpad (page 17). Each page is built here when the window first asks
+// The pages of the bar's newer entries: the now-playing entry (page 15), the folder stack (page 16),
+// Launchpad (page 17) and Spotlight (page 19). Each page is built here when the window first asks
 // for it (ExtrasPage, ExtrasSide), its navigation item with it; its controls read the settings each
 // time the page shows. The previews are module scenes: the card, and the stack as it opens.
 public sealed partial class MainWindow
 {
-    private const int NowPlayingPage = 15, StacksPage = 16, LaunchpadPage = 17;
+    private const int NowPlayingPage = 15, StacksPage = 16, LaunchpadPage = 17, SpotlightPage = 19;
     private static readonly string[] MotionTags = ["off", "subtle", "normal", "vivid"];
     private static readonly int[] StackMaxima = [8, 12, 16, 24];
 
-    private StackPanel? _npMain, _npSide, _stMain, _stSide, _lpMain, _lpSide;
-    private Border? _npStage, _stStage, _lpStage;
-    private Canvas? _npCanvas, _stCanvas, _lpCanvas;
-    private ModuleScene? _npScene, _stScene, _lpScene;
-    private ToggleTile? _launchpadSwitch, _lpHideLabelsSwitch, _npSwitch, _npPausedSwitch, _stSwitch;
-    private SegmentTrack? _lpLayout, _lpMaterial, _npMotion, _npRhythm, _stLayout, _stMax;
+    private StackPanel? _npMain, _npSide, _stMain, _stSide, _lpMain, _lpSide, _spMain, _spSide;
+    private Border? _npStage, _stStage, _lpStage, _spStage;
+    private Canvas? _npCanvas, _stCanvas, _lpCanvas, _spCanvas;
+    private ModuleScene? _npScene, _stScene, _lpScene, _spScene;
+    private ToggleTile? _launchpadSwitch, _lpHideLabelsSwitch, _npSwitch, _npPausedSwitch, _stSwitch, _spSwitch, _spEnhancedSwitch;
+    private TextBlock? _spEnhancedState;
+    private Button? _spEnhancedUpdate;
+    private bool _spEnhancedBusy;
+    private SegmentTrack? _lpLayout, _lpMaterial, _npMotion, _npRhythm, _stLayout, _stMax, _spShortcut;
     private StackItemsGroup? _stFoldersGroup, _stFilesGroup;
     private readonly ObservableCollection<StackItemVm> _stFolderVms = [];
     private readonly ObservableCollection<StackItemVm> _stFileVms = [];
@@ -33,13 +36,13 @@ public sealed partial class MainWindow
     private StackPanel ExtrasPage(int page)
     {
         BuildExtras();
-        return page switch { NowPlayingPage => _npMain!, StacksPage => _stMain!, _ => _lpMain! };
+        return page switch { NowPlayingPage => _npMain!, StacksPage => _stMain!, SpotlightPage => _spMain!, _ => _lpMain! };
     }
 
     private StackPanel ExtrasSide(int page)
     {
         BuildExtras();
-        return page switch { NowPlayingPage => _npSide!, StacksPage => _stSide!, _ => _lpSide! };
+        return page switch { NowPlayingPage => _npSide!, StacksPage => _stSide!, SpotlightPage => _spSide!, _ => _lpSide! };
     }
 
     private ModuleScene? ExtrasScene(int page) => page switch
@@ -47,11 +50,13 @@ public sealed partial class MainWindow
         NowPlayingPage => _npScene ??= new NowPlayingScene(this, _npStage!, _npCanvas!),
         StacksPage => _stScene ??= new StacksScene(this, _stStage!, _stCanvas!),
         LaunchpadPage => _lpScene ??= new LaunchpadScene(this, _lpStage!, _lpCanvas!),
+        SpotlightPage => _spScene ??= new SpotlightScene(this, _spStage!, _spCanvas!),
         _ => null,
     };
 
     // The bar pages' scenes and these pages' (Scenes in MainWindow.Modules.cs).
-    private IEnumerable<ModuleScene> WithExtras(ModuleScene?[] scenes) => scenes.Append(_npScene).Append(_stScene).Append(_lpScene).OfType<ModuleScene>();
+    private IEnumerable<ModuleScene> WithExtras(ModuleScene?[] scenes) =>
+        scenes.Append(_npScene).Append(_stScene).Append(_lpScene).Append(_spScene).OfType<ModuleScene>();
 
     // ---- Building ----
 
@@ -61,7 +66,9 @@ public sealed partial class MainWindow
         (_npMain, _npStage, _npCanvas) = StagePage();
         (_stMain, _stStage, _stCanvas) = StagePage();
         (_lpMain, _lpStage, _lpCanvas) = StagePage();
+        (_spMain, _spStage, _spCanvas) = StagePage();
         int at = CenterStack.Children.IndexOf(MainIme) + 1;
+        CenterStack.Children.Insert(at, _spMain);
         CenterStack.Children.Insert(at, _lpMain);
         CenterStack.Children.Insert(at, _stMain);
         CenterStack.Children.Insert(at, _npMain);
@@ -81,6 +88,8 @@ public sealed partial class MainWindow
         InspectorStack.Children.Add(_npSide);
         InspectorStack.Children.Add(_stSide);
         InspectorStack.Children.Add(_lpSide);
+        _spSide = BuildSpotlightSide();
+        InspectorStack.Children.Add(_spSide);
         // Each page reads the settings as it shows (they may have changed elsewhere since).
         _npSide.RegisterPropertyChangedCallback(UIElement.VisibilityProperty, (_, _) => { if (_npSide.Visibility == Visibility.Visible) LoadExtras(); });
         _stSide.RegisterPropertyChangedCallback(UIElement.VisibilityProperty, (_, _) => { if (_stSide.Visibility == Visibility.Visible) LoadExtras(); });
@@ -89,6 +98,102 @@ public sealed partial class MainWindow
         _lpSide.RegisterPropertyChangedCallback(UIElement.VisibilityProperty, (_, _) => { if (_lpSide.Visibility == Visibility.Visible) LoadExtras(); });
         // The bar's order, left to right: the start menu, Launchpad, the stack, then the tray's side.
         AddNavItem(LaunchpadPage, "\uF0E2", "Launchpad", "10");
+        _spSide.RegisterPropertyChangedCallback(UIElement.VisibilityProperty, (_, _) => { if (_spSide.Visibility == Visibility.Visible) LoadExtras(); });
+        AddNavItem(SpotlightPage, "\uE721", "Spotlight", "17"); // under Launchpad
+    }
+
+    private StackPanel BuildSpotlightSide()
+    {
+        _spSwitch = Toggle("Show on the taskbar", "Turn on Spotlight",
+            "A field of glass near the top of the screen: type to find apps, Windows' settings and tools, and files.", (s, on) => s.Spotlight = on);
+        _spShortcut = Segments("spotlightshortcut", [("Alt+Space", "alt+space"), ("Ctrl+Space", "ctrl+space"), ("Off", "off")],
+            tag => CurrentSettings.SpotlightShortcut = tag);
+        // Not a setting: the service is there or not, and the switch says which.
+        _spEnhancedSwitch = new ToggleTile
+        {
+            Title = Loc.T("Enhanced search"),
+            SwitchName = Loc.T("Turn on enhanced search"),
+            Flat = true,
+            Note =
+                Loc.T("Finds files and folders on every local drive by name, as fast as you type. Turning it on asks for administrator permission once, to install a small background service that reads the drives' file tables. Off, Spotlight searches your own folders."),
+        };
+        _spEnhancedSwitch.Toggled += OnEnhancedSearchToggled;
+        // Kept off the page (no line under the switch); the handlers still write their progress to it.
+        _spEnhancedState = new TextBlock
+        {
+            Style = (Style)Application.Current.Resources["FootnoteStyle"],
+            TextWrapping = TextWrapping.Wrap,
+            Margin = new Thickness(0, -4, 0, 4),
+        };
+        _spEnhancedUpdate = new Button { Content = Loc.T("Update the search service"), Visibility = Visibility.Collapsed, Margin = new Thickness(0, 0, 0, 6) };
+        _spEnhancedUpdate.Click += OnEnhancedSearchUpdate;
+        // the menu bar's magnifier is on the menu bar's page
+        return Side("Spotlight", _spSwitch, Row("Keyboard shortcut", _spShortcut), _spEnhancedSwitch, _spEnhancedUpdate);
+    }
+
+    // The switch and its line from the service manager.
+    private void ShowEnhancedSearch()
+    {
+        if (_spEnhancedSwitch == null || _spEnhancedState == null || _spEnhancedBusy) return;
+        var state = EnhancedSearch.Query();
+        bool was = _loading;
+        _loading = true;
+        _spEnhancedSwitch.IsOn = state != EnhancedSearch.State.Missing;
+        _loading = was;
+        _spEnhancedState.Text = Loc.T(state switch
+        {
+            EnhancedSearch.State.Running => "On: every local drive is searched.",
+            EnhancedSearch.State.Stopped => "Installed, but the service is not running.",
+            _ => "Off: Spotlight searches your own folders.",
+        });
+        bool outdated = EnhancedSearch.Outdated();
+        if (outdated) _spEnhancedState.Text = Loc.T("A newer search service came with this Atrium.");
+        _spEnhancedUpdate?.Visibility = outdated ? Visibility.Visible : Visibility.Collapsed;
+    }
+
+    private async void OnEnhancedSearchUpdate(object sender, RoutedEventArgs e)
+    {
+        if (_spEnhancedBusy || _spEnhancedState == null || _spEnhancedUpdate == null) return;
+        _spEnhancedBusy = true;
+        _spEnhancedUpdate.IsEnabled = false;
+        _spEnhancedState.Text = Loc.T("Updating the search service…");
+        string? error;
+        try
+        {
+            error = await EnhancedSearch.SetAsync(true); // --install upgrades in place, keeping the index
+        }
+        catch (Exception ex)
+        {
+            App.LogCrash(ex);
+            error = ex.Message;
+        }
+        _spEnhancedBusy = false;
+        _spEnhancedUpdate.IsEnabled = true;
+        ShowEnhancedSearch();
+        if (error != null) _spEnhancedState.Text = error;
+    }
+
+    private async void OnEnhancedSearchToggled(object sender, RoutedEventArgs e)
+    {
+        if (_loading || _spEnhancedBusy || _spEnhancedSwitch == null || _spEnhancedState == null) return;
+        bool install = _spEnhancedSwitch.IsOn;
+        _spEnhancedBusy = true;
+        _spEnhancedSwitch.IsEnabled = false;
+        _spEnhancedState.Text = Loc.T(install ? "Installing the search service…" : "Removing the search service…");
+        string? error;
+        try
+        {
+            error = await EnhancedSearch.SetAsync(install);
+        }
+        catch (Exception ex)
+        {
+            App.LogCrash(ex);
+            error = ex.Message;
+        }
+        _spEnhancedBusy = false;
+        _spEnhancedSwitch.IsEnabled = true;
+        ShowEnhancedSearch();
+        if (error != null) _spEnhancedState.Text = error;
     }
 
     // A page's picture: a stage the size of the other bar pages', its scene drawn on the canvas.
@@ -259,6 +364,9 @@ public sealed partial class MainWindow
         bool was = _loading;
         _loading = true;
         var s = CurrentSettings;
+        _spSwitch?.IsOn = s.Spotlight;
+        Check(_spShortcut, s.SpotlightShortcut is "ctrl+space" or "off" ? s.SpotlightShortcut : "alt+space");
+        ShowEnhancedSearch();
         _launchpadSwitch?.IsOn = s.ShowLaunchpad;
         _lpHideLabelsSwitch?.IsOn = s.LaunchpadHideLabels;
         Check(_lpLayout, s.LaunchpadLayout == "fullscreen" ? "fullscreen" : "window");

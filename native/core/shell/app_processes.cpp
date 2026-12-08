@@ -28,23 +28,35 @@ bool SharedHost(const std::wstring& path)
 struct Process {
     Handle handle{nullptr, CloseHandle};
     std::wstring path;
+    std::wstring aumid;
     DWORD pid, parent;
     ULONGLONG created;
     bool selected;
 };
 
-bool Matches(HANDLE process, const std::wstring& path, std::span<const AppProcessIdentity> apps)
+bool MatchesIdentity(bool packaged, const wchar_t* procAumid, const std::wstring& path, DWORD pid, ULONGLONG created, const AppProcessIdentity& app)
+{
+    if (!CanTerminateApp(app))
+        return false;
+    if (app.pid != 0) {
+        if (pid != app.pid)
+            return false;
+        if (app.created != 0 && created != app.created)
+            return false;
+    }
+    if (packaged && !app.aumid.empty())
+        return _wcsicmp(procAumid, app.aumid.c_str()) == 0;
+    return !app.exePath.empty() && _wcsicmp(path.c_str(), app.exePath.c_str()) == 0;
+}
+
+bool Matches(HANDLE process, const std::wstring& path, DWORD pid, ULONGLONG created, std::span<const AppProcessIdentity> apps, std::wstring& aumidOut)
 {
     wchar_t aumid[APPLICATION_USER_MODEL_ID_MAX_LENGTH]{};
     UINT32 length = ARRAYSIZE(aumid);
     const bool packaged = GetApplicationUserModelId(process, &length, aumid) == ERROR_SUCCESS;
-    return std::ranges::any_of(apps, [&](const AppProcessIdentity& app) {
-        if (!CanTerminateApp(app))
-            return false;
-        if (packaged && !app.aumid.empty())
-            return _wcsicmp(aumid, app.aumid.c_str()) == 0;
-        return !app.exePath.empty() && _wcsicmp(path.c_str(), app.exePath.c_str()) == 0;
-    });
+    if (packaged)
+        aumidOut = aumid;
+    return std::ranges::any_of(apps, [&](const AppProcessIdentity& app) { return MatchesIdentity(packaged, aumid, path, pid, created, app); });
 }
 
 std::wstring LongFolder(const std::wstring& path)
@@ -125,6 +137,79 @@ void AddAppFolder(std::vector<std::wstring>& folders, const std::wstring& path)
     if (std::ranges::none_of(folders, [&](const std::wstring& existing) { return EqualPath(existing, folder); }))
         folders.push_back(std::move(folder));
 }
+std::vector<Process> CollectSessionProcesses(std::span<const AppProcessIdentity> apps, bool* snapshotOk = nullptr)
+{
+    if (snapshotOk)
+        *snapshotOk = false;
+    std::vector<Process> processes;
+    DWORD session = 0;
+    if (!ProcessIdToSessionId(GetCurrentProcessId(), &session))
+        return processes;
+    const HANDLE rawSnapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+    if (rawSnapshot == INVALID_HANDLE_VALUE) {
+        Log(L"tasks: process snapshot failed (%lu)", GetLastError());
+        return processes;
+    }
+    Handle snapshot(rawSnapshot, CloseHandle);
+    PROCESSENTRY32W entry{};
+    entry.dwSize = sizeof(entry);
+    if (!Process32FirstW(snapshot.get(), &entry)) {
+        Log(L"tasks: reading process snapshot failed (%lu)", GetLastError());
+        return processes;
+    }
+    if (snapshotOk)
+        *snapshotOk = true;
+    do {
+        DWORD processSession = 0;
+        if (entry.th32ProcessID == GetCurrentProcessId() || !ProcessIdToSessionId(entry.th32ProcessID, &processSession) || processSession != session)
+            continue;
+        Handle process(OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | SYNCHRONIZE, FALSE, entry.th32ProcessID), CloseHandle);
+        if (!process)
+            continue;
+        std::wstring path = ProcessImagePath(process.get());
+        if (path.empty() || SharedHost(path))
+            continue;
+        FILETIME created{}, exited{}, kernel{}, user{};
+        if (!GetProcessTimes(process.get(), &created, &exited, &kernel, &user))
+            continue;
+        const ULONGLONG createdTicks = (ULONGLONG(created.dwHighDateTime) << 32) | created.dwLowDateTime;
+        std::wstring procAumid;
+        const bool selected = Matches(process.get(), path, entry.th32ProcessID, createdTicks, apps, procAumid);
+        processes.push_back(
+            {std::move(process), std::move(path), std::move(procAumid), entry.th32ProcessID, entry.th32ParentProcessID, createdTicks, selected});
+    } while (Process32NextW(snapshot.get(), &entry));
+    return processes;
+}
+
+void SelectAppChildProcesses(std::vector<Process>& processes, bool allowSameExeFallback)
+{
+    std::vector<std::wstring> folders;
+    for (const auto& process : processes)
+        if (process.selected)
+            AddAppFolder(folders, process.path);
+    auto inside = [&](const std::wstring& path) {
+        return std::ranges::any_of(folders, [&](const std::wstring& folder) {
+            return !folder.empty() && path.size() > folder.size() && _wcsnicmp(path.c_str(), folder.c_str(), folder.size()) == 0;
+        });
+    };
+    // Select helpers before ending parents; creation times reject reused parent PIDs.
+    bool changed;
+    do {
+        changed = false;
+        for (auto& child : processes) {
+            if (child.selected)
+                continue;
+            for (const auto& parent : processes) {
+                if (!parent.selected || child.parent != parent.pid || child.created < parent.created)
+                    continue;
+                if (inside(child.path) || (allowSameExeFallback && EqualPath(child.path, parent.path))) {
+                    child.selected = changed = true;
+                    break;
+                }
+            }
+        }
+    } while (changed);
+}
 } // namespace
 
 bool CanTerminateApp(const AppProcessIdentity& app) { return (!app.exePath.empty() || !app.aumid.empty()) && !SharedHost(app.exePath); }
@@ -147,65 +232,34 @@ bool IsSharedAppFolder(std::wstring_view folder)
     return std::ranges::any_of(sharedFolders, [&](const KNOWNFOLDERID& id) { return EqualPath(normalized, KnownFolder(id)); });
 }
 
+std::vector<AppProcessIdentity> ExpandAppProcessTree(std::span<const AppProcessIdentity> apps)
+{
+    std::vector<AppProcessIdentity> out;
+    std::vector<AppProcessIdentity> pidScoped;
+    for (const auto& app : apps) {
+        if (app.pid == 0)
+            out.push_back(app);
+        else
+            pidScoped.push_back(app);
+    }
+    if (pidScoped.empty())
+        return out;
+    std::vector<Process> processes = CollectSessionProcesses(pidScoped);
+    SelectAppChildProcesses(processes, true);
+    for (const auto& p : processes) {
+        if (p.selected)
+            out.push_back({p.path, p.aumid, p.pid, p.created});
+    }
+    return out;
+}
+
 bool TerminateAppProcesses(std::span<const AppProcessIdentity> apps)
 {
-    DWORD session = 0;
-    if (!ProcessIdToSessionId(GetCurrentProcessId(), &session))
+    bool snapshotOk = false;
+    std::vector<Process> processes = CollectSessionProcesses(apps, &snapshotOk);
+    if (!snapshotOk)
         return false;
-    const HANDLE rawSnapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
-    if (rawSnapshot == INVALID_HANDLE_VALUE) {
-        Log(L"tasks: process snapshot failed (%lu)", GetLastError());
-        return false;
-    }
-    Handle snapshot(rawSnapshot, CloseHandle);
-    std::vector<Process> processes;
-    PROCESSENTRY32W entry{};
-    entry.dwSize = sizeof(entry);
-    if (!Process32FirstW(snapshot.get(), &entry)) {
-        Log(L"tasks: reading process snapshot failed (%lu)", GetLastError());
-        return false;
-    }
-    do {
-        DWORD processSession = 0;
-        if (entry.th32ProcessID == GetCurrentProcessId() || !ProcessIdToSessionId(entry.th32ProcessID, &processSession) || processSession != session)
-            continue;
-        Handle process(OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | SYNCHRONIZE, FALSE, entry.th32ProcessID), CloseHandle);
-        if (!process)
-            continue;
-        std::wstring path = ProcessImagePath(process.get());
-        if (path.empty() || SharedHost(path))
-            continue;
-        FILETIME created{}, exited{}, kernel{}, user{};
-        if (!GetProcessTimes(process.get(), &created, &exited, &kernel, &user))
-            continue;
-        const bool selected = Matches(process.get(), path, apps);
-        processes.push_back({std::move(process), path, entry.th32ProcessID, entry.th32ParentProcessID,
-                             (ULONGLONG(created.dwHighDateTime) << 32) | created.dwLowDateTime, selected});
-    } while (Process32NextW(snapshot.get(), &entry));
-    // The app's folders: its helpers are the processes it started from them.
-    std::vector<std::wstring> folders;
-    for (const auto& process : processes)
-        if (process.selected)
-            AddAppFolder(folders, process.path);
-    auto inside = [&](const std::wstring& path) {
-        return std::ranges::any_of(folders, [&](const std::wstring& folder) {
-            return !folder.empty() && path.size() > folder.size() && _wcsnicmp(path.c_str(), folder.c_str(), folder.size()) == 0;
-        });
-    };
-    // Select helpers before ending parents; creation times reject reused parent PIDs.
-    bool changed;
-    do {
-        changed = false;
-        for (auto& child : processes) {
-            if (child.selected)
-                continue;
-            for (const auto& parent : processes)
-                if (parent.selected && child.parent == parent.pid && child.created >= parent.created && inside(child.path)) {
-                    child.selected = changed = true;
-                    break;
-                }
-        }
-    } while (changed);
+    SelectAppChildProcesses(processes, false);
 
     bool success = true;
     for (const auto& process : processes) {

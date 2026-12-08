@@ -53,6 +53,10 @@ public:
     // "desktop", "wallpaper" or "off" (no widgets: nothing runs); takes the
     // newest frame or picture. Cheap when nothing changed.
     void Update(const std::wstring& mode);
+    // Pauses or resumes active WGC/wallpaper capture while preserving any cached texture.
+    void SetPaused(bool paused);
+    bool Paused() const { return paused_; }
+    bool Pending() const;
     // The desktop, screen px from Origin(); null until the first frame.
     ID3D11Texture2D* Texture() const { return texture_.get(); }
     POINT Origin() const { return origin_; }
@@ -108,6 +112,7 @@ private:
     const Gpu& gpu_;
     HANDLE frameEvent_;
     std::wstring mode_;
+    bool paused_ = false;
     winrt::com_ptr<ID3D11Texture2D> texture_;
     POINT origin_{};
     unsigned version_ = 0;

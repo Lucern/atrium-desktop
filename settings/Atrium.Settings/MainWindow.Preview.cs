@@ -395,9 +395,11 @@ public sealed partial class MainWindow
 
     // ---- Widgets: the desktop, scaled down, with the widgets where the core puts them ----
 
-    // The core's grid (native/core/ui/desktop_widgets.cpp): cells 164, gaps 16, margins 24, a row's room for the bar.
-    private const double WCell = 164, WGap = 16, WMargin = 24;
+    // The core's grid (native/core/ui/desktop_widgets.cpp / widget_storage.cpp):
+    // cells 164, gaps 16, margins 24, 90 DIP bar reserve, 238 DIP stage strip.
+    private const double WCell = 164, WGap = 16, WMargin = 24, WBarReserve = 90, WStageStrip = 238;
     private FileSystemWatcher? _widgetWatcher;
+    private bool _widgetRetryPending;
 
     private static string WidgetsPath => Path.Combine(Path.GetDirectoryName(CoreClient.SettingsPath)!, "widgets.json");
 
@@ -589,38 +591,56 @@ public sealed partial class MainWindow
         }
 
         // Match the selected desktop's grid, including mixed scaling.
+        if (!TryReadWidgets(out var rawWidgets))
+        {
+            ScheduleWidgetMapRetry();
+            return;
+        }
         var displays = DesktopDisplay.Read();
         var display = displays.FirstOrDefault(d => d.Id == CurrentSettings.DesktopDisplay)
             ?? displays.FirstOrDefault(d => d.Primary)
             ?? displays.FirstOrDefault();
         double workW = display is { WorkWidth: > 0, WorkHeight: > 0, Scale: > 0 } ? display.WorkWidth / display.Scale : 1920;
         double workH = display is { WorkWidth: > 0, WorkHeight: > 0, Scale: > 0 } ? display.WorkHeight / display.Scale : 1032;
-        int cols = Math.Max(1, (int)((workW - 2 * WMargin + WGap) / (WCell + WGap)));
-        int rows = Math.Max(1, (int)((workH - 2 * WMargin - 90 + WGap) / (WCell + WGap)));
+        double waLeft = 0, waTop = 0, waRight = workW, waBottom = workH;
+        string edge = CurrentSettings.BarEdge;
+        switch (edge)
+        {
+            case "top": waTop = Math.Min(waBottom, waTop + WBarReserve); break;
+            case "left": waLeft = Math.Min(waRight, waLeft + WBarReserve); break;
+            case "right": waRight = Math.Max(waLeft, waRight - WBarReserve); break;
+            default: waBottom = Math.Max(waTop, waBottom - WBarReserve); break;
+        }
+        if (CurrentSettings.StageManager)
+        {
+            if (ResolveStageOnRight(displays, display, CurrentSettings)) waRight = Math.Max(waLeft, waRight - WStageStrip);
+            else waLeft = Math.Min(waRight, waLeft + WStageStrip);
+        }
+        int cols = Math.Max(1, (int)((waRight - waLeft - 2 * WMargin + WGap) / (WCell + WGap)));
+        int rows = Math.Max(1, (int)((waBottom - waTop - 2 * WMargin + WGap) / (WCell + WGap)));
         double stageW = WidgetStage.ActualWidth > 0 ? WidgetStage.ActualWidth : 760;
         WidgetStage.Height = Math.Clamp(Math.Round(stageW * workH / workW), 220, 560);
         double k = stageW / workW, kh = WidgetStage.Height / workH;
         if (ContinuousCorners.Original(WidgetStage) is not ImageBrush) WidgetStage.Background = PhotoBrush();
 
-        // The tiles where the core puts them, then the bar at the bottom for scale; all glass.
+        // The tiles where the core puts them, then the bar along its edge for scale; all glass.
         var tiles = new List<GlassTile>();
         var faces = new List<(string Kind, string Size, IReadOnlyList<string> Cities)>();
         var cells = new List<(string Kind, string Size, int Col, int Row)>();
-        foreach (var (kind, size, col, row, cities) in ReadWidgets())
+        double step = WCell + WGap;
+        foreach (var (kind, size, col, row, cities) in RefitMapWidgets(rawWidgets, cols, rows))
         {
-            int wc = size == "small" ? 1 : 2, wr = size == "large" ? 2 : 1;
-            if (col < 0 || row < 0 || col + wc > cols || row + wr > rows) continue; // the core keeps it aside on this screen
+            var (wc, wr) = WidgetSpan(size);
             double w = wc * WCell + (wc - 1) * WGap, h = wr * WCell + (wr - 1) * WGap;
-            int visualCol = CurrentSettings.WidgetsOnRight ? cols - col - wc : col;
-            bool fromRight = 2 * visualCol + wc >= cols;
-            double left = fromRight ? workW - WMargin - (cols - visualCol - wc) * (WCell + WGap) - w : WMargin + visualCol * (WCell + WGap);
-            double top = WMargin + row * (WCell + WGap);
+            double left = CurrentSettings.WidgetsOnRight
+                ? waRight - WMargin - col * step - w
+                : waLeft + WMargin + col * step;
+            double top = waTop + WMargin + row * step;
             tiles.Add(new GlassTile(left * k, top * kh, w * k, h * kh, 22 * Math.Min(k, kh)));
             faces.Add((kind, size, cities));
             cells.Add((kind, size, col, row));
         }
-        double barW = 560 * k, barH = Math.Max(4, CurrentSettings.Height * kh);
-        var bar = new GlassTile((stageW - barW) / 2, WidgetStage.Height - barH - Math.Max(2, CurrentSettings.Margin * kh), barW, barH, barH / 2);
+        var bar = WidgetMapBarTile(edge, stageW, WidgetStage.Height, k, kh);
         int shown = tiles.Count;
         double stageH = WidgetStage.Height, kk = Math.Min(k, kh);
         int photoGeneration = Photo.Generation;
@@ -651,22 +671,175 @@ public sealed partial class MainWindow
         WidgetMap.Opacity = CurrentSettings.Widgets ? 1 : 0.5;
     }
 
-    private static IEnumerable<(string Kind, string Size, int Col, int Row, IReadOnlyList<string> Cities)> ReadWidgets()
+    private void ScheduleWidgetMapRetry()
     {
-        JsonNode? root = null;
-        try { root = JsonNode.Parse(File.ReadAllText(WidgetsPath)); }
-        catch (IOException) { }
-        catch (UnauthorizedAccessException) { }
-        catch (System.Text.Json.JsonException) { }
-        if (root?["widgets"] is not JsonArray list) yield break;
-        foreach (var e in list)
+        if (_widgetRetryPending) return;
+        _widgetRetryPending = true;
+        _ = Task.Delay(80).ContinueWith(_ => DispatcherQueue.TryEnqueue(() =>
         {
-            if (e is not JsonObject o) continue;
-            string kind = (string?)o["kind"] ?? "", size = (string?)o["size"] ?? "small";
-            int col = (int?)(double?)o["col"] ?? 0, row = (int?)(double?)o["row"] ?? 0;
-            IReadOnlyList<string> cities = o["cities"] is JsonArray a ? [.. a.Select(c => c is JsonValue v && v.TryGetValue(out string? s) ? s : "")] : [];
-            if (kind.Length > 0) yield return (kind, size, col, row, cities);
+            _widgetRetryPending = false;
+            if (_page == 4) ShowWidgetMap();
+        }), TaskScheduler.Default);
+    }
+
+    private static (int Cols, int Rows) WidgetSpan(string size) => (size == "small" ? 1 : 2, size == "large" ? 2 : 1);
+
+    private static bool WidgetSizeSupported(string kind, string size) => kind switch
+    {
+        "battery" => size == "small",
+        "deskfiles" => size == "large",
+        "music" or "bluetooth" or "network" or "clock" or "digital" or "system" => size != "large",
+        _ => true,
+    };
+
+    private static string NormalizeWidgetSize(string kind, string size)
+    {
+        size = size is "medium" or "large" ? size : "small";
+        foreach (string s in new[] { "medium", "large", "small" })
+        {
+            if (!WidgetSizeSupported(kind, size)) size = s;
         }
+        return size;
+    }
+
+    private static bool ResolveStageOnRight(IReadOnlyList<DesktopDisplay> displays, DesktopDisplay? display, BarSettings settings)
+    {
+        if (settings.StageDisplayMode != "all" || !settings.StageOuterEdge || display is null)
+        {
+            return settings.StageOnRight;
+        }
+        int selfLeft = display.Left, selfTop = display.Top;
+        int selfRight = selfLeft + display.Width, selfBottom = selfTop + display.Height;
+        bool hasLeft = false, hasRight = false;
+        foreach (var other in displays)
+        {
+            if (other == display) continue;
+            int otherRight = other.Left + other.Width, otherBottom = other.Top + other.Height;
+            if (Math.Min(selfBottom, otherBottom) <= Math.Max(selfTop, other.Top)) continue;
+            if (other.Left < selfLeft && otherRight <= selfLeft + 8) hasLeft = true;
+            if (otherRight > selfRight && other.Left >= selfRight - 8) hasRight = true;
+        }
+        if (hasLeft && !hasRight) return true;
+        if (!hasLeft && hasRight) return false;
+        return settings.StageOnRight;
+    }
+
+    private static List<(string Kind, string Size, int Col, int Row, IReadOnlyList<string> Cities)> RefitMapWidgets(
+        List<(string Kind, string Size, int Col, int Row, IReadOnlyList<string> Cities)> raw, int cols, int rows)
+    {
+        cols = Math.Max(1, cols);
+        rows = Math.Max(1, rows);
+        int count = raw.Count;
+        var resolved = new (int Col, int Row, bool Visible)[count];
+        var placed = new List<int>(count);
+        var displaced = new List<int>();
+        bool Fits(int c, int r, string size)
+        {
+            var (sc, sr) = WidgetSpan(size);
+            if (c < 0 || r < 0 || c + sc > cols || r + sr > rows) return false;
+            foreach (int j in placed)
+            {
+                var (oc, or) = WidgetSpan(raw[j].Size);
+                if (c < resolved[j].Col + oc && resolved[j].Col < c + sc && r < resolved[j].Row + or && resolved[j].Row < r + sr)
+                {
+                    return false;
+                }
+            }
+            return true;
+        }
+        for (int i = 0; i < count; i++)
+        {
+            if (Fits(raw[i].Col, raw[i].Row, raw[i].Size))
+            {
+                resolved[i] = (raw[i].Col, raw[i].Row, true);
+                placed.Add(i);
+            }
+            else
+            {
+                displaced.Add(i);
+            }
+        }
+        foreach (int i in displaced)
+        {
+            int bestC = 0, bestR = 0;
+            double bestDist = double.MaxValue;
+            bool found = false;
+            for (int r = 0; r < rows; r++)
+            {
+                for (int c = 0; c < cols; c++)
+                {
+                    if (!Fits(c, r, raw[i].Size)) continue;
+                    double dc = c - raw[i].Col, dr = r - raw[i].Row, d = dc * dc + dr * dr;
+                    if (!found || d < bestDist)
+                    {
+                        bestDist = d;
+                        bestC = c;
+                        bestR = r;
+                        found = true;
+                    }
+                }
+            }
+            if (!found) continue;
+            resolved[i] = (bestC, bestR, true);
+            placed.Add(i);
+        }
+        var outList = new List<(string Kind, string Size, int Col, int Row, IReadOnlyList<string> Cities)>(placed.Count);
+        for (int i = 0; i < count; i++)
+        {
+            if (resolved[i].Visible)
+                outList.Add((raw[i].Kind, raw[i].Size, resolved[i].Col, resolved[i].Row, raw[i].Cities));
+        }
+        return outList;
+    }
+
+    private GlassTile WidgetMapBarTile(string edge, double stageW, double stageH, double k, double kh)
+    {
+        if (edge is "left" or "right")
+        {
+            double barW = Math.Max(4, CurrentSettings.Height * k);
+            double barH = Math.Min(stageH - 20 * kh, 560 * kh);
+            double gap = Math.Max(2, CurrentSettings.Margin * k);
+            double bx = edge == "left" ? gap : stageW - barW - gap;
+            return new GlassTile(bx, (stageH - barH) / 2, barW, barH, barW / 2);
+        }
+        double bw = Math.Min(stageW - 20 * k, 560 * k), bh = Math.Max(4, CurrentSettings.Height * kh);
+        double mg = Math.Max(2, CurrentSettings.Margin * kh);
+        double by = edge == "top" ? mg : stageH - bh - mg;
+        return new GlassTile((stageW - bw) / 2, by, bw, bh, bh / 2);
+    }
+
+    private static bool TryReadWidgets(out List<(string Kind, string Size, int Col, int Row, IReadOnlyList<string> Cities)> widgets)
+    {
+        widgets = [];
+        if (!File.Exists(WidgetsPath)) return true;
+        for (int attempt = 0; attempt < 3; attempt++)
+        {
+            try
+            {
+                using var fs = new FileStream(WidgetsPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+                using var reader = new StreamReader(fs);
+                var root = JsonNode.Parse(reader.ReadToEnd());
+                if (root?["widgets"] is not JsonArray list) return true;
+                foreach (var e in list)
+                {
+                    if (e is not JsonObject o) continue;
+                    string kind = ((string?)o["kind"] ?? "").ToLowerInvariant();
+                    if (kind.Length == 0) continue;
+                    string size = NormalizeWidgetSize(kind, ((string?)o["size"] ?? "small").ToLowerInvariant());
+                    int col = (int?)(double?)o["col"] ?? 0, row = (int?)(double?)o["row"] ?? 0;
+                    IReadOnlyList<string> cities = o["cities"] is JsonArray a
+                        ? [.. a.Select(c => c is JsonValue v && v.TryGetValue(out string? s) ? s : "")]
+                        : [];
+                    widgets.Add((kind, size, col, row, cities));
+                }
+                return true;
+            }
+            catch (IOException) when (attempt < 2) { Thread.Sleep(20); }
+            catch (IOException) { return false; }
+            catch (UnauthorizedAccessException) { return false; }
+            catch (System.Text.Json.JsonException) { return false; }
+        }
+        return false;
     }
 
     private void OnHideBodyToggled(object sender, RoutedEventArgs e)

@@ -14,20 +14,53 @@
 
 #include "render/genie_mesh.h"
 #include "render/genie_renderer.h"
+#include "shell/task_rules.h"
 #include "ui/surface.h"
 #include "ui/window_snapshot.h"
 
 #include <windows.h>
 
+#include <algorithm>
+#include <array>
 #include <cstdint>
 #include <functional>
 #include <memory>
 #include <optional>
+#include <string_view>
 #include <unordered_map>
 #include <utility>
 #include <vector>
 
 namespace atrium {
+
+// Rejects shell Chrome, tooltip, and helper window classes that must never be genie-minimized.
+inline bool IsProtectedGenieWindowClass(std::wstring_view className)
+{
+    if (className.empty() || IsSystemHelperWindowClass(className))
+        return true;
+    constexpr std::array<const wchar_t*, 8> kProtected = {
+        L"Shell_TrayWnd", L"Shell_SecondaryTrayWnd", L"Progman", L"WorkerW", L"Windows.UI.Core.CoreWindow", L"tooltips_class32", L"SysShadow", L"#32768",
+    };
+    return std::ranges::any_of(kProtected, [className](const wchar_t* name) { return className == name; });
+}
+
+// Style/taskbar eligibility for Genie minimize: accepts standard captioned windows, frameless
+// minimizable/resizable app windows (e.g. Qt/WPS), and owned WS_EX_APPWINDOW windows (e.g. WeCom),
+// while rejecting tool windows, child windows, click-through overlays, and popups without taskbar identity.
+inline bool IsMinimizableWindowCandidate(LONG_PTR style, LONG_PTR exStyle, bool hasOwner, LONG width, LONG height)
+{
+    if ((style & WS_CHILD) != 0 || (exStyle & WS_EX_TOOLWINDOW) != 0)
+        return false;
+    if (!IsTaskbarWindowCandidate(style, exStyle, hasOwner, false, width, height))
+        return false;
+    const bool hasCaption = (style & WS_CAPTION) == WS_CAPTION;
+    const bool hasMinBox = (style & WS_MINIMIZEBOX) != 0;
+    const bool isAppWindow = (exStyle & WS_EX_APPWINDOW) != 0;
+    const bool isResizableApp = (style & WS_THICKFRAME) != 0 && (exStyle & WS_EX_TOPMOST) == 0;
+    return hasCaption || hasMinBox || isAppWindow || isResizableApp;
+}
+
+bool IsGenieMinimizableWindow(HWND hwnd);
 
 // Ref-counted DWM transition-disable lease so nested holds/flights preserve the prior DWM state.
 class GenieTransitionLeases {

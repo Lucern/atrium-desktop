@@ -754,4 +754,125 @@ TEST(TrayMatchTest, SelectOpenExistingIconStrictPid)
     EXPECT_EQ(strictPicked->pid, 100u);
 }
 
+TEST(TrayMatchTest, CallbackZeroHostedIconDoesNotShadowExplorer)
+{
+    atrium::HostIcon hostIcon;
+    hostIcon.key = L"hwnd:0000000000001234:1";
+    hostIcon.hwnd = reinterpret_cast<HWND>(static_cast<uintptr_t>(0x1234));
+    hostIcon.uid = 1;
+    hostIcon.callback = 0; // learned from NIM_MODIFY without NIF_MESSAGE
+    hostIcon.exe = L"c:\\apps\\chat.exe";
+    hostIcon.pid = 4242;
+    hostIcon.flashUntil = 999999;
+
+    atrium::TrayIcon expIcon;
+    expIcon.exe = L"c:\\apps\\chat.exe";
+    expIcon.tip = L"Chat";
+    expIcon.recordId = L"uid:4242:4660:1";
+    expIcon.shell = {900, 123456, 777};
+    expIcon.runtimeId = {42, 1, 2};
+    expIcon.promoted = true;
+    expIcon.matchMethod = L"geometry";
+
+    atrium::tray::HostedEntry entry{hostIcon.key, hostIcon.exe, L"Chat (Unread)", L"", L"", 1, true, 4242};
+    std::map<std::wstring, size_t> order;
+    std::map<uint64_t, std::pair<std::shared_ptr<const atrium::IconImage>, bool>> ink, newInk;
+    const atrium::TrayIcon built = atrium::tray_detail::BuildHostedIcon(hostIcon, entry, &expIcon, &expIcon, order, ink, newInk, 1000);
+    EXPECT_TRUE(built.hostKey.empty()) << "#317: callback==0 hosted icon must not route to SendHosted";
+    EXPECT_EQ(built.shell, expIcon.shell) << "#317: callback==0 icon keeps Explorer ShellSession instead of kHostShell{1,1,1}";
+    EXPECT_EQ(built.recordId, expIcon.recordId) << "#317: callback==0 icon keeps Explorer recordId";
+    EXPECT_EQ(built.runtimeId, expIcon.runtimeId) << "#317: callback==0 icon keeps Explorer runtimeId";
+    EXPECT_TRUE(built.flashing) << "#317: callback==0 icon still carries live flash state";
+    EXPECT_EQ(built.tip, L"Chat (Unread)");
+}
+
+TEST(TrayMatchTest, ResolveRecordArtworkSafeFallbackInElevatedSplit)
+{
+    using atrium::tray_detail::ResolveRecordArtworkForPrivilege;
+
+    // ElevatedSplit / DesktopAgent mode (allowAppIconResolve == false):
+    // never calls COM/shell app-icon resolution, falls back to privilege-safe PE extractor.
+    int appCalls = 0;
+    int safeCalls = 0;
+    EXPECT_EQ(ResolveRecordArtworkForPrivilege(
+                  false, [] { return false; },
+                  [&] {
+                      ++appCalls;
+                      return true;
+                  },
+                  [&] {
+                      ++safeCalls;
+                      return true;
+                  }),
+              Artwork::Application);
+    EXPECT_EQ(appCalls, 0);
+    EXPECT_EQ(safeCalls, 1);
+
+    appCalls = 0;
+    safeCalls = 0;
+    EXPECT_EQ(ResolveRecordArtworkForPrivilege(
+                  false, [] { return false; },
+                  [&] {
+                      ++appCalls;
+                      return true;
+                  },
+                  [&] {
+                      ++safeCalls;
+                      return false;
+                  }),
+              Artwork::Missing);
+    EXPECT_EQ(appCalls, 0);
+    EXPECT_EQ(safeCalls, 1);
+
+    // Snapshot present skips both COM and PE fallback.
+    appCalls = 0;
+    safeCalls = 0;
+    EXPECT_EQ(ResolveRecordArtworkForPrivilege(
+                  false, [] { return true; },
+                  [&] {
+                      ++appCalls;
+                      return true;
+                  },
+                  [&] {
+                      ++safeCalls;
+                      return true;
+                  }),
+              Artwork::Snapshot);
+    EXPECT_EQ(appCalls, 0);
+    EXPECT_EQ(safeCalls, 0);
+
+    // Allowed mode tries COM/shell app-icon first, only falling back to safe PE if it fails.
+    appCalls = 0;
+    safeCalls = 0;
+    EXPECT_EQ(ResolveRecordArtworkForPrivilege(
+                  true, [] { return false; },
+                  [&] {
+                      ++appCalls;
+                      return true;
+                  },
+                  [&] {
+                      ++safeCalls;
+                      return true;
+                  }),
+              Artwork::Application);
+    EXPECT_EQ(appCalls, 1);
+    EXPECT_EQ(safeCalls, 0);
+
+    appCalls = 0;
+    safeCalls = 0;
+    EXPECT_EQ(ResolveRecordArtworkForPrivilege(
+                  true, [] { return false; },
+                  [&] {
+                      ++appCalls;
+                      return false;
+                  },
+                  [&] {
+                      ++safeCalls;
+                      return true;
+                  }),
+              Artwork::Application);
+    EXPECT_EQ(appCalls, 1);
+    EXPECT_EQ(safeCalls, 1);
+}
+
 } // namespace

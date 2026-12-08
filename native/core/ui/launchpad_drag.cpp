@@ -53,7 +53,8 @@ void RemoveAppFromFolderList(std::vector<LaunchpadFolder>& folders, std::vector<
 
 bool AppInFolderList(const std::vector<LaunchpadFolder>& folders, std::wstring_view appId)
 {
-    return std::ranges::any_of(folders, [&](const LaunchpadFolder& f) { return std::ranges::find(f.apps, appId) != f.apps.end(); });
+    return std::ranges::any_of(
+        folders, [&](const LaunchpadFolder& f) { return std::ranges::any_of(f.apps, [&](const std::wstring& id) { return SameLaunchpadId(id, appId); }); });
 }
 
 void CommitMerge(std::vector<LaunchpadFolder>& folders, std::vector<std::wstring>& order, const std::wstring& newFolderId, const std::wstring& movedId,
@@ -256,6 +257,8 @@ void Launchpad::DragTick()
 
 void Launchpad::DropIntoCategory(int catTarget, const std::wstring& movedId)
 {
+    if (catTarget < 0 || catTarget >= int(layout_.categories.size()))
+        return;
     std::vector<std::wstring> movedIds;
     if (IsCustomFolder(movedId)) {
         if (const auto* folderApps = FolderApps(movedId))
@@ -265,40 +268,43 @@ void Launchpad::DropIntoCategory(int catTarget, const std::wstring& movedId)
     } else {
         movedIds.push_back(movedId);
     }
-    LaunchpadCategory& dst = layout_.categories[size_t(catTarget)];
-    for (const std::wstring& id : movedIds) {
-        std::erase(dst.excluded, id);
-        if (std::ranges::find(dst.pinned, id) == dst.pinned.end())
-            dst.pinned.push_back(id);
-        if (std::ranges::find(dst.order, id) == dst.order.end() && !AppInFolderList(dst.folders, id))
-            dst.order.push_back(id);
+    const std::wstring targetCatId = layout_.categories[size_t(catTarget)].id;
+    auto sameId = [](const std::wstring& target) { return [&](const std::wstring& s) { return SameLaunchpadId(s, target); }; };
+    {
+        LaunchpadCategory& dst = layout_.categories[size_t(catTarget)];
+        for (const std::wstring& id : movedIds) {
+            std::erase_if(dst.excluded, sameId(id));
+            if (std::ranges::none_of(dst.pinned, sameId(id)))
+                dst.pinned.push_back(id);
+            if (std::ranges::none_of(dst.order, sameId(id)) && !AppInFolderList(dst.folders, id))
+                dst.order.push_back(id);
+        }
     }
-    if (LaunchpadCategory* src = ActiveCategoryMutable(); src && src->id != dst.id) {
+    if (LaunchpadCategory* src = ActiveCategoryMutable(); src && src->id != targetCatId) {
         if (IsCustomFolder(movedId)) {
             std::erase_if(src->folders, [&](const LaunchpadFolder& f) { return f.id == movedId; });
-            std::erase(src->order, movedId);
+            std::erase_if(src->order, sameId(movedId));
         }
         for (const std::wstring& id : movedIds) {
-            std::erase(src->pinned, id);
+            std::erase_if(src->pinned, sameId(id));
             if (!IsCustomFolder(movedId))
                 RemoveAppFromFolderList(src->folders, src->order, id);
-            std::erase(src->order, id);
+            std::erase_if(src->order, sameId(id));
             if (!src->preset.empty()) {
-                const auto it = std::ranges::find(apps_, id, &CatalogApp::id);
-                if (it != apps_.end() && ClassifyLaunchpadPreset(*it, StartFolderFor(id)) == src->preset &&
-                    std::ranges::find(src->excluded, id) == src->excluded.end())
+                const auto it = std::ranges::find_if(apps_, [&](const CatalogApp& app) { return SameLaunchpadId(app.id, id); });
+                if (it != apps_.end() && ClassifyLaunchpadPreset(*it, StartFolderFor(id)) == src->preset && std::ranges::none_of(src->excluded, sameId(id)))
                     src->excluded.push_back(id);
             }
         }
     }
-    SaveLayout(true);
+    SaveLayout(true); // Clamp() replaces layout_.categories, so keep only targetCatId across this boundary.
     Split();
     if (!openFolder_.empty() && (!FolderApps(openFolder_) || FolderApps(openFolder_)->empty()))
         openFolder_.clear();
     page_ = std::clamp(page_, 0, Pages() - 1);
     pageShown_ = float(page_);
     pageSpeed_ = 0;
-    Log(L"launchpad: moved %s into category %s", movedId.c_str(), dst.id.c_str());
+    Log(L"launchpad: moved %s into category %s", movedId.c_str(), targetCatId.c_str());
 }
 
 void Launchpad::MergeDroppedTile(int mergeIdx, bool fromFolder, const std::wstring& folderId, const std::wstring& movedId)
@@ -408,28 +414,30 @@ void Launchpad::DropLifted()
 
 void Launchpad::HideApp(const CatalogApp& app)
 {
-    if (Hidden(app.id))
+    const std::wstring appId = app.id;
+    const std::wstring appName = app.name;
+    if (Hidden(appId))
         return;
-    const auto customIt = std::ranges::find_if(layout_.customApps, [&](const LaunchpadCustomApp& c) { return SameLaunchpadId(c.path, app.id); });
+    const auto customIt = std::ranges::find_if(layout_.customApps, [&](const LaunchpadCustomApp& c) { return SameLaunchpadId(c.path, appId); });
     const bool isCustom = customIt != layout_.customApps.end();
     if (layout_.order.empty() && activeCategory_ == kAllCategoryId && !isCustom)
         for (const CatalogApp& t : tiles_)
             layout_.order.push_back(t.id);
-    const auto sameId = [&](const std::wstring& id) { return SameLaunchpadId(id, app.id); };
-    RemoveAppFromFolderList(layout_.folders, layout_.order, app.id);
+    const auto sameId = [&](const std::wstring& id) { return SameLaunchpadId(id, appId); };
+    RemoveAppFromFolderList(layout_.folders, layout_.order, appId);
     std::erase_if(layout_.order, sameId);
     for (LaunchpadCategory& cat : layout_.categories) {
-        RemoveAppFromFolderList(cat.folders, cat.order, app.id);
+        RemoveAppFromFolderList(cat.folders, cat.order, appId);
         std::erase_if(cat.order, sameId);
         std::erase_if(cat.pinned, sameId);
         std::erase_if(cat.excluded, sameId);
     }
     const bool catalogMatch =
-        std::ranges::any_of(catalog_.Apps(), [&](const CatalogApp& a) { return AppCatalog::IsLaunchable(a) && SameLaunchpadId(a.id, app.id); });
+        std::ranges::any_of(catalog_.Apps(), [&](const CatalogApp& a) { return AppCatalog::IsLaunchable(a) && SameLaunchpadId(a.id, appId); });
     if (isCustom)
         layout_.customApps.erase(customIt);
     if (!isCustom || catalogMatch)
-        layout_.hidden.push_back(app.id);
+        layout_.hidden.push_back(appId);
     if (isCustom)
         apps_ = LaunchableApps();
     SaveLayout(false);
@@ -442,10 +450,10 @@ void Launchpad::HideApp(const CatalogApp& app)
     pageShown_ = float(page_);
     UpdatePageTargets(true);
     surface_.Invalidate();
-    Log(L"launchpad: %s removed", app.name.c_str());
+    Log(L"launchpad: %s removed", appName.c_str());
 }
 
-void Launchpad::RestoreApp(const std::wstring& id)
+void Launchpad::RestoreApp(std::wstring id)
 {
     std::erase_if(layout_.hidden, [&](const std::wstring& hiddenId) { return SameLaunchpadId(hiddenId, id); });
     SaveLayout(false);
@@ -471,7 +479,7 @@ void Launchpad::RestoreAllHidden()
     Log(L"launchpad: restored all removed apps");
 }
 
-void Launchpad::RemoveAppFromFolder(const std::wstring& folderId, const std::wstring& appId)
+void Launchpad::RemoveAppFromFolder(const std::wstring& folderId, std::wstring appId)
 {
     if (!IsCustomFolder(folderId))
         return;
@@ -480,14 +488,15 @@ void Launchpad::RemoveAppFromFolder(const std::wstring& folderId, const std::wst
         for (const CatalogApp& t : tiles_)
             activeOrder.push_back(t.id);
     EraseFolderApp(ActiveFolders(), activeOrder, folderId, appId);
+    const bool folderEmpty = std::ranges::none_of(ActiveFolders(), [&](const LaunchpadFolder& f) { return f.id == folderId && !f.apps.empty(); });
     auto at = std::ranges::find(activeOrder, folderId);
     if (at != activeOrder.end())
-        activeOrder.insert(at + 1, appId);
+        activeOrder.insert(at + 1, std::move(appId));
     else if (std::ranges::find(activeOrder, appId) == activeOrder.end())
-        activeOrder.push_back(appId);
+        activeOrder.push_back(std::move(appId));
     SaveLayout(activeCategory_ != kAllCategoryId);
     Split();
-    if (!FolderApps(folderId) || FolderApps(folderId)->empty())
+    if (folderEmpty)
         openFolder_.clear();
     page_ = std::clamp(page_, 0, Pages() - 1);
     pageShown_ = float(page_);
@@ -519,6 +528,7 @@ void Launchpad::UngroupFolder(const std::wstring& folderId)
     } else {
         activeOrder.insert(activeOrder.end(), freed.begin(), freed.end());
     }
+    Log(L"launchpad: folder %s ungrouped", folderId.c_str());
     if (openFolder_ == folderId) {
         openFolder_.clear();
         if (inlineEdit_ == InlineEdit::Folder)
@@ -530,7 +540,6 @@ void Launchpad::UngroupFolder(const std::wstring& folderId)
     pageShown_ = float(page_);
     UpdatePageTargets(true);
     surface_.Invalidate();
-    Log(L"launchpad: folder %s ungrouped", folderId.c_str());
 }
 
 void Launchpad::StartFolderNaming()

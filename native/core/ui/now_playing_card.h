@@ -22,6 +22,33 @@
 
 namespace atrium {
 
+// The card's drawing, shared with the music widget (widget_music_face.cpp): album art with the panels'
+// continuous corners (`radius` a share of its side), the art's colour, and the transport marks
+// (previous, play or pause, next: dir -1, 0, 1) centred on `o`.
+IconImage RoundArtwork(const IconImage& src, float radius);
+std::optional<D2D1_COLOR_F> ArtworkTint(const IconImage& src);
+void PaintMediaMark(Canvas& c, D2D1_POINT_2F o, bool isPlay, bool playing, int dir, D2D1_COLOR_F ink);
+
+// The card's rows at any size (DIP): the art in its corner with the track and the artist beside it and
+// the bars at the far end, the progress bar between its times, the controls along the bottom. The card
+// is 360 x 150 with the panels' 14 of padding; the music widget is the same rows in a grid cell.
+struct NowPlayingLayout {
+    float w = 0, h = 0, pad = 0, art = 0, artRadius = 0, textX = 0;
+    float barsW = 20, barsRight = 0, barsY = 0, trackY = 0, controlsY = 0, controlStep = 58, playR = 20, controlR = 16;
+    float body = 13.5f, caption = 11;
+    D2D1_RECT_F Art() const { return D2D1::RectF(pad, pad, pad + art, pad + art); }
+    D2D1_POINT_2F Control(int i) const { return D2D1::Point2F(w / 2 + float(i) * controlStep, controlsY); }
+};
+NowPlayingLayout NowPlayingLayoutFor(float w, float h, float pad);
+// The card's pieces, each in `l`'s places: the track and the artist centred together on the art (up
+// to `right`), the five bars (heights 0..1, `heights` null: at rest), and the progress bar between its
+// times (track height `th`) with what has played in `played`; returns the bar's two ends.
+void PaintNowPlayingTitle(Canvas& c, const NowPlayingLayout& l, const std::wstring& title, const std::wstring& artist, float right, float artistRight,
+                          D2D1_COLOR_F text, D2D1_COLOR_F sub);
+void PaintNowPlayingBars(Canvas& c, const NowPlayingLayout& l, float cy, const float* heights, D2D1_COLOR_F ink);
+std::pair<float, float> PaintNowPlayingTrack(Canvas& c, const NowPlayingLayout& l, const MediaTimeline& tl, int64_t pos, float th, D2D1_COLOR_F sub,
+                                             D2D1_COLOR_F rest, D2D1_COLOR_F played);
+
 class NowPlayingCard {
 public:
     explicit NowPlayingCard(HINSTANCE instance);

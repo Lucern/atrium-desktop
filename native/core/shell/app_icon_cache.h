@@ -42,7 +42,7 @@ struct AppIconCache {
     std::map<IconKey, IconJobTier> queuedTier;
     std::optional<IconKey> activeJob;
     std::set<IconKey> aheadIcons;
-    std::array<std::set<IconKey>, 2> visibleIcons;
+    std::array<std::set<IconKey>, 3> visibleIcons;
     std::set<std::wstring> liveIds, startIds;
     int prefetchPx = 0;
     size_t cacheBytes = 0;
@@ -143,7 +143,7 @@ struct AppIconCache {
     template<class PinCheck> void Prune(bool loaded, bool sweepStale, PinCheck&& isPinned)
     {
         auto isProtected = [&](const IconKey& key) {
-            return visibleIcons[0].contains(key) || visibleIcons[1].contains(key) || IsRequested(key) || aheadIcons.contains(key) ||
+            return std::ranges::any_of(visibleIcons, [&](const auto& v) { return v.contains(key); }) || IsRequested(key) || aheadIcons.contains(key) ||
                    (key.second == prefetchPx && (startIds.contains(key.first) || isPinned(key.first)));
         };
         if (sweepStale && loaded) {

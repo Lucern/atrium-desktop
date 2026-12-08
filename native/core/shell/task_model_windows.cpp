@@ -355,6 +355,7 @@ TaskPin ResolveTaskPin(const PinnedApp& app)
     if (aumid.empty() && !target.empty() && IsPackagedPath(target))
         aumid = PackagedAumidForExe(target);
     p.webApp = IsWebApp(aumid, args);
+    p.installedWebApp = IsInstalledWebApp(aumid, args) || IsInstalledWebApp(aumid, app.args);
     p.specific = p.webApp || Lower(args).find(L"--profile-directory") != std::wstring::npos;
     p.exe = AppExecutable(target);
     p.aumid = aumid;

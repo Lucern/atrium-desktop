@@ -2,6 +2,8 @@
 #include "icon_image.h"
 #include "shell/app_icon_cache.h"
 #include "shell/shell_icon.h"
+#include "shell/task_model.h"
+#include "shell/task_rules.h"
 #include "ui/launchpad_page_ids.h"
 
 #include <gtest/gtest.h>
@@ -371,6 +373,121 @@ TEST(IconCacheTest, UnplatedAssetPick)
     EXPECT_EQ(PickUnplatedAsset({L"Square44x44Logo.targetsize-64.png", L"Square44x44Logo.scale-200.png"}, L"Square44x44Logo", 32), -1)
         << "unplated: plated assets never qualify";
     EXPECT_EQ(PickUnplatedAsset({L"SmallTile.targetsize-64_altform-unplated.png"}, L"Square44x44Logo", 32), -1) << "unplated: another logo's asset";
+}
+
+TEST(IconCacheTest, RejectsTransparentHIconAndInstalledPwaLiveIconPriority)
+{
+    EXPECT_FALSE(HasVisibleIconPixels(IconImage{})) << "empty image has no visible pixels";
+    const IconImage allZero = IconImage::FromBgra(16, 16, std::vector<uint8_t>(16u * 16u * 4u, 0));
+    EXPECT_FALSE(HasVisibleIconPixels(allZero)) << "all-transparent bitmap has no visible pixels";
+    std::vector<uint8_t> onePx(16u * 16u * 4u, 0);
+    onePx[3] = 255;
+    EXPECT_TRUE(HasVisibleIconPixels(IconImage::FromBgra(16, 16, std::move(onePx)))) << "single non-zero alpha pixel is visible";
+
+    // Build an all-transparent 16x16 color+mask HICON (0 color bits + all-1s AND mask).
+    HDC dc = GetDC(nullptr);
+    BITMAPV5HEADER bi{};
+    bi.bV5Size = sizeof(bi);
+    bi.bV5Width = 16;
+    bi.bV5Height = -16;
+    bi.bV5Planes = 1;
+    bi.bV5BitCount = 32;
+    bi.bV5Compression = BI_BITFIELDS;
+    bi.bV5RedMask = 0x00FF0000;
+    bi.bV5GreenMask = 0x0000FF00;
+    bi.bV5BlueMask = 0x000000FF;
+    bi.bV5AlphaMask = 0xFF000000;
+    void* bits = nullptr;
+    HBITMAP colorBmp = CreateDIBSection(dc, reinterpret_cast<const BITMAPINFO*>(&bi), DIB_RGB_COLORS, &bits, nullptr, 0);
+    std::vector<uint16_t> maskBytes(16, 0xFFFF); // 16 rows * 16px, WORD-aligned, all 1s = transparent
+    HBITMAP maskBmp = CreateBitmap(16, 16, 1, 1, maskBytes.data());
+    ReleaseDC(nullptr, dc);
+    ASSERT_TRUE(colorBmp && maskBmp && bits);
+    ICONINFO ii{TRUE, 0, 0, maskBmp, colorBmp};
+    HICON blankIcon = CreateIconIndirect(&ii);
+    ASSERT_NE(blankIcon, nullptr);
+    IconImage decoded;
+    EXPECT_FALSE(HIconToImage(blankIcon, decoded)) << "#368: HIconToImage rejects all-transparent HICON";
+    EXPECT_TRUE(decoded.Empty()) << "#368: rejected transparent HICON leaves output empty";
+    DestroyIcon(blankIcon);
+
+    // Draw one opaque pixel and clear its AND mask bit: HIconToImage must accept it.
+    static_cast<uint32_t*>(bits)[0] = 0xFFFF0000u;
+    maskBytes[0] = 0x7FFF;
+    SetBitmapBits(maskBmp, static_cast<DWORD>(maskBytes.size() * sizeof(uint16_t)), maskBytes.data());
+    HICON visibleIcon = CreateIconIndirect(&ii);
+    ASSERT_NE(visibleIcon, nullptr);
+    EXPECT_TRUE(HIconToImage(visibleIcon, decoded)) << "#368: HIconToImage accepts non-transparent HICON";
+    EXPECT_TRUE(HasVisibleIconPixels(decoded)) << "#368: decoded visible HICON has visible pixels";
+    DestroyIcon(visibleIcon);
+    DeleteObject(colorBmp);
+    DeleteObject(maskBmp);
+
+    // #357/#368: Installed _crx_ / --app-id= PWAs must not enter transient siteWindow live WM_GETICON priority.
+    EXPECT_TRUE(IsInstalledWebApp(L"Chrome._crx_hnpfjngllnobngcgfapefoaidbinmjnm"));
+    EXPECT_TRUE(IsInstalledWebApp(L"MSEdge._crx_abcd"));
+    EXPECT_TRUE(IsInstalledWebApp(L"", L"\"chrome.exe\" --app-id=hnpfjngllnobngcgfapefoaidbinmjnm"));
+    EXPECT_FALSE(IsInstalledWebApp(L"", L"\"chrome.exe\" --app=https://example.com"));
+    EXPECT_FALSE(ShouldUseSiteWindowLiveIcon(true, L"Chrome._crx_hnpfjngllnobngcgfapefoaidbinmjnm", L""));
+    EXPECT_FALSE(ShouldUseSiteWindowLiveIcon(true, L"Chrome._crx_hnpfjngllnobngcgfapefoaidbinmjnm", L"C:\\Chrome\\chrome.exe,0"));
+    EXPECT_FALSE(ShouldUseSiteWindowLiveIcon(true, L"MSEdge._crx_abcd", L"Edge Profile.ico,0"));
+    EXPECT_FALSE(ShouldUseSiteWindowLiveIcon(true, L"custom.aumid", L"C:\\Edge\\msedge.exe,0", {}, true));
+    EXPECT_TRUE(ShouldUseSiteWindowLiveIcon(true, L"", L"C:\\Edge\\msedge.exe,0"));
+    EXPECT_FALSE(ShouldUseSiteWindowLiveIcon(true, L"", L"C:\\WebApps\\Custom.ico,0"));
+    detail::TaskIconSource siteSrc{L"custom.aumid", L"", L"C:\\Edge\\msedge.exe", L"C:\\Edge\\msedge.exe,0", L"", true, false, {}};
+    detail::TaskIconSource pwaSrc = siteSrc;
+    pwaSrc.installedWebApp = true;
+    EXPECT_NE(siteSrc.Signature(), pwaSrc.Signature());
+    const PinnedApp pwaPin{L"CustomPWA", L"C:\\Edge\\msedge.exe", L"--app-id=abcd1234", L"custom.aumid"};
+    const detail::TaskPin resolvedPwaPin = detail::ResolveTaskPin(pwaPin);
+    EXPECT_TRUE(resolvedPwaPin.webApp);
+    EXPECT_TRUE(resolvedPwaPin.installedWebApp);
+}
+
+TEST(IconCacheTest, LoadEmbeddedExeIconSafeValidatesPathsAndExtractsLocalExe)
+{
+    IconImage img;
+    EXPECT_FALSE(LoadEmbeddedExeIconSafe(L"", 64, img));
+    EXPECT_FALSE(LoadEmbeddedExeIconSafe(L"notepad.exe", 64, img));
+    EXPECT_FALSE(LoadEmbeddedExeIconSafe(L"C:\\Windows\\System32\\shell32.dll", 64, img));
+    EXPECT_FALSE(LoadEmbeddedExeIconSafe(L"\\\\localhost\\c$\\Windows\\explorer.exe", 64, img));
+    EXPECT_FALSE(LoadEmbeddedExeIconSafe(L"\\\\?\\UNC\\localhost\\c$\\Windows\\explorer.exe", 64, img));
+    EXPECT_FALSE(LoadEmbeddedExeIconSafe(L"C:\\__nonexistent_atrium_dir__\\missing.exe", 64, img));
+
+    wchar_t tempDir[MAX_PATH]{};
+    const DWORD tempLen = GetTempPathW(ARRAYSIZE(tempDir), tempDir);
+    ASSERT_GT(tempLen, 0u);
+    const std::wstring txtPath = std::wstring(tempDir) + L"atrium_safe_icon_test_" + std::to_wstring(GetCurrentProcessId()) + L".txt";
+    const ScopedTempFile cleanupTxt(txtPath);
+    {
+        HANDLE f = CreateFileW(txtPath.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+        ASSERT_NE(f, INVALID_HANDLE_VALUE);
+        CloseHandle(f);
+    }
+    EXPECT_FALSE(LoadEmbeddedExeIconSafe(txtPath, 64, img));
+
+    wchar_t winDir[MAX_PATH]{};
+    const UINT winLen = GetSystemWindowsDirectoryW(winDir, ARRAYSIZE(winDir));
+    ASSERT_GT(winLen, 0u);
+    const std::wstring explorerExe = std::wstring(winDir, winLen) + L"\\explorer.exe";
+    ASSERT_NE(GetFileAttributesW(explorerExe.c_str()), INVALID_FILE_ATTRIBUTES);
+
+    EXPECT_FALSE(LoadEmbeddedExeIconSafe(explorerExe, 0, img));
+    EXPECT_FALSE(LoadEmbeddedExeIconSafe(explorerExe, -1, img));
+
+    ASSERT_TRUE(LoadEmbeddedExeIconSafe(explorerExe, 64, img));
+    EXPECT_EQ(img.width, 64);
+    EXPECT_EQ(img.height, 64);
+    EXPECT_TRUE(HasVisibleIconPixels(img));
+    EXPECT_TRUE(IsPremultipliedBgra(img));
+
+    std::wstring lowerExplorer = explorerExe;
+    std::ranges::transform(lowerExplorer, lowerExplorer.begin(), [](wchar_t c) { return wchar_t(towlower(c)); });
+    IconImage lowerImg;
+    ASSERT_TRUE(LoadEmbeddedExeIconSafe(lowerExplorer, 64, lowerImg));
+    EXPECT_EQ(lowerImg.width, 64);
+    EXPECT_EQ(lowerImg.height, 64);
+    EXPECT_TRUE(HasVisibleIconPixels(lowerImg));
 }
 
 } // namespace

@@ -283,4 +283,28 @@ TEST(ShellLaunchTest, ExplorerShellPreferenceMatrix)
     CloseHandle(rawSelfToken);
 }
 
+TEST(ShellLaunchTest, ForegroundPermissionForShowModes)
+{
+    EXPECT_TRUE(ShouldGrantLaunchForeground(SW_SHOWNORMAL)) << "SW_SHOWNORMAL grants foreground activation";
+    EXPECT_TRUE(ShouldGrantLaunchForeground(SW_SHOW)) << "SW_SHOW grants foreground activation";
+    EXPECT_TRUE(ShouldGrantLaunchForeground(SW_SHOWDEFAULT)) << "SW_SHOWDEFAULT grants foreground activation";
+    EXPECT_TRUE(ShouldGrantLaunchForeground(SW_SHOWMAXIMIZED)) << "SW_SHOWMAXIMIZED grants foreground activation";
+    EXPECT_TRUE(ShouldGrantLaunchForeground(SW_RESTORE)) << "SW_RESTORE grants foreground activation";
+
+    EXPECT_FALSE(ShouldGrantLaunchForeground(SW_HIDE)) << "SW_HIDE does not grant foreground activation";
+    EXPECT_FALSE(ShouldGrantLaunchForeground(SW_SHOWNOACTIVATE)) << "SW_SHOWNOACTIVATE does not grant foreground activation";
+    EXPECT_FALSE(ShouldGrantLaunchForeground(SW_SHOWNA)) << "SW_SHOWNA does not grant foreground activation";
+    EXPECT_FALSE(ShouldGrantLaunchForeground(SW_SHOWMINNOACTIVE)) << "SW_SHOWMINNOACTIVE does not grant foreground activation";
+    EXPECT_FALSE(ShouldGrantLaunchForeground(SW_MINIMIZE)) << "SW_MINIMIZE does not grant foreground activation";
+    EXPECT_FALSE(ShouldGrantLaunchForeground(SW_SHOWMINIMIZED)) << "SW_SHOWMINIMIZED does not grant foreground activation";
+    EXPECT_FALSE(ShouldGrantLaunchForeground(SW_FORCEMINIMIZE)) << "SW_FORCEMINIMIZE does not grant foreground activation";
+
+    // Route blocked/invalid requests cleanly even when foreground-granting show mode is requested.
+    LaunchRequest emptyReq;
+    emptyReq.show = SW_SHOWNORMAL;
+    const LaunchResult emptyRes = ShellLaunch(emptyReq);
+    EXPECT_EQ(emptyRes.outcome, LaunchOutcome::Failed);
+    EXPECT_EQ(emptyRes.error, static_cast<DWORD>(ERROR_INVALID_PARAMETER));
+}
+
 } // namespace

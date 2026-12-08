@@ -80,6 +80,26 @@ void MigrateLegacyShortcut(IShellLinkW& link, const std::wstring& legacy, const 
     }
 }
 
+bool ShortcutIconNeedsRepair(const wchar_t* iconPath, int iconIndex, const std::wstring& exe, const wchar_t* oldTarget, const std::wstring& directory,
+                             const std::wstring& previousDirectory)
+{
+    if (!iconPath || !*iconPath)
+        return true;
+    if (_wcsicmp(iconPath, exe.c_str()) == 0)
+        return iconIndex != 0;
+    if (oldTarget && *oldTarget && _wcsicmp(iconPath, oldTarget) == 0)
+        return true;
+    if (_wcsicmp(iconPath, (directory + L"\\Atrium.Core.exe").c_str()) == 0)
+        return true;
+    if (!previousDirectory.empty() &&
+        (_wcsicmp(iconPath, (previousDirectory + L"\\Atrium.exe").c_str()) == 0 || _wcsicmp(iconPath, (previousDirectory + L"\\Atrium.Core.exe").c_str()) == 0))
+        return true;
+    wchar_t expanded[MAX_PATH]{};
+    const DWORD n = ExpandEnvironmentStringsW(iconPath, expanded, MAX_PATH);
+    const wchar_t* checkPath = (n > 0 && n <= MAX_PATH) ? expanded : iconPath;
+    return GetFileAttributesW(checkPath) == INVALID_FILE_ATTRIBUTES;
+}
+
 void SyncStartMenuShortcut(const std::wstring& directory, const std::wstring& exe, const std::wstring& previousDirectory)
 {
     PWSTR programs = nullptr;
@@ -95,8 +115,21 @@ void SyncStartMenuShortcut(const std::wstring& directory, const std::wstring& ex
     int iconIndex = 0;
     if (existing) {
         link->GetPath(oldTarget, MAX_PATH, nullptr, SLGP_RAWPATH);
-        if (_wcsicmp(oldTarget, exe.c_str()) == 0)
-            return; // leave the user's shortcut exactly as it is
+        if (_wcsicmp(oldTarget, exe.c_str()) == 0) {
+            link->GetIconLocation(iconPath, MAX_PATH, &iconIndex);
+            if (!ShortcutIconNeedsRepair(iconPath, iconIndex, exe, oldTarget, directory, previousDirectory))
+                return; // leave the user's shortcut exactly as it is
+            hr = link.as<IPersistFile>()->Load(shortcut.c_str(), STGM_READWRITE);
+            if (SUCCEEDED(hr))
+                hr = link->SetIconLocation(exe.c_str(), 0);
+            if (SUCCEEDED(hr))
+                hr = link.as<IPersistFile>()->Save(shortcut.c_str(), TRUE);
+            if (SUCCEEDED(hr))
+                SHChangeNotify(SHCNE_UPDATEITEM, SHCNF_PATHW, shortcut.c_str(), nullptr);
+            else
+                Log(L"app: could not repair start menu shortcut icon (0x%08X)", unsigned(hr));
+            return;
+        }
         bool ours = (!previousDirectory.empty() && (_wcsicmp(oldTarget, (previousDirectory + L"\\Atrium.exe").c_str()) == 0 ||
                                                     _wcsicmp(oldTarget, (previousDirectory + L"\\Atrium.Core.exe").c_str()) == 0)) ||
                     _wcsicmp(oldTarget, (directory + L"\\Atrium.Core.exe").c_str()) == 0;
@@ -110,8 +143,8 @@ void SyncStartMenuShortcut(const std::wstring& directory, const std::wstring& ex
         hr = link->SetPath(exe.c_str());
     if (SUCCEEDED(hr) && (!existing || !*workingDirectory || _wcsicmp(workingDirectory, previousDirectory.c_str()) == 0))
         hr = link->SetWorkingDirectory(directory.c_str());
-    if (SUCCEEDED(hr) && (!existing || !*iconPath || _wcsicmp(iconPath, oldTarget) == 0))
-        hr = link->SetIconLocation(exe.c_str(), existing ? iconIndex : 0);
+    if (SUCCEEDED(hr) && (!existing || ShortcutIconNeedsRepair(iconPath, iconIndex, exe, oldTarget, directory, previousDirectory)))
+        hr = link->SetIconLocation(exe.c_str(), 0);
     if (SUCCEEDED(hr)) {
         auto properties = link.as<IPropertyStore>();
         PROPVARIANT id{};

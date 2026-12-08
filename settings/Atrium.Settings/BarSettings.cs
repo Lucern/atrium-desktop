@@ -66,6 +66,8 @@ internal sealed partial class BarSettings
     public string LaunchpadMaterial { get; set; } = "bar"; // bar | tint
     public string LaunchpadLayout { get; set; } = "window"; // window | fullscreen
     public bool LaunchpadHideLabels { get; set; }      // hide app/folder names under Launchpad tiles
+    public bool Spotlight { get; set; } = true;            // Spotlight: apps, settings, files and folders
+    public string SpotlightShortcut { get; set; } = "alt+space"; // alt+space | ctrl+space | off
     public bool ShowNowPlaying { get; set; } = true;
     public bool NowPlayingShowPaused { get; set; } = true;
     public string NowPlayingMotion { get; set; } = "normal"; // off | subtle | normal | vivid
@@ -89,7 +91,7 @@ internal sealed partial class BarSettings
     public string MenuBarStyle { get; set; } = "light";      // light | dark | transparent | system (Windows' light or dark)
     // The menu bar's entries on its right, in this order; kMenuBarItems in native/core/settings.h.
     public static readonly string[] MenuBarItemIds =
-        ["atrium", "settings", "files", "ime", "weather", "bluetooth", "battery", "network", "control", "clock"];
+        ["atrium", "settings", "files", "ime", "weather", "bluetooth", "battery", "network", "spotlight", "control", "clock"];
     public List<string> MenuBarItems { get; set; } = [.. MenuBarItemIds];
     public const int MaxMenuBarApps = 16;
     public List<PinnedApp> MenuBarApps { get; set; } = []; // apps kept on the menu bar, left of its entries
@@ -230,6 +232,7 @@ internal sealed partial class BarSettings
         ShowStatus == o.ShowStatus && ShowNotifications == o.ShowNotifications && ShowDesktop == o.ShowDesktop &&
         ShowRunning == o.ShowRunning && ShowLaunchpad == o.ShowLaunchpad &&
         LaunchpadMaterial == o.LaunchpadMaterial && LaunchpadLayout == o.LaunchpadLayout && LaunchpadHideLabels == o.LaunchpadHideLabels &&
+        Spotlight == o.Spotlight && SpotlightShortcut == o.SpotlightShortcut &&
         ShowNowPlaying == o.ShowNowPlaying &&
         NowPlayingShowPaused == o.NowPlayingShowPaused && NowPlayingMotion == o.NowPlayingMotion && NowPlayingRhythm == o.NowPlayingRhythm &&
         NowPlayingAppMode == o.NowPlayingAppMode && NowPlayingApps.SequenceEqual(o.NowPlayingApps, StringComparer.OrdinalIgnoreCase) &&

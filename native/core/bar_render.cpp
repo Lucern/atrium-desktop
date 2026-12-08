@@ -694,9 +694,13 @@ struct BarRender {
             stop = Bar::SessionEnd::Switch; // selected display or its capture source changed
             return false;
         }
+        const bool desktopBackdropPaused = bar.DesktopBackdropPaused();
+        panelHost.SetDesktopPaused(desktopBackdropPaused);
         const bool needPrimaryScreen = NeedPrimaryScreen();
         if (!SyncPrimaryCaptureForDemand(gpu, capture, panelHost, needPrimaryScreen, stop))
             return false;
+        if (capture && remote)
+            capture->SetPaused(paused || desktopBackdropPaused);
         const bool needAnyScreen = needPrimaryScreen || panelHost.HasAnyVisibleScreenPanel(snap.panels);
         anyScreenPaused = !needAnyScreen && duplicationRetryAtMs == 0;
         if (!capture || !needPrimaryScreen)
@@ -771,6 +775,9 @@ struct BarRender {
             gpu, captureMonitor, bar.wake_, bar.frame_, remote, bar.debugCapturable_, bar.OwnWindowsVisibleInCapture(),
             [this](const Gpu& g, HWND hwnd, int width, int height, bool desktop) { return bar.TryCreatePanelGlass(g, hwnd, width, height, desktop); },
             [this](bool visible) { return bar.ShowOwnWindowsToCapture(visible); });
+        panelHost.SetDesktopPaused(bar.DesktopBackdropPaused());
+        if (remote && capture)
+            capture->SetPaused(paused || bar.DesktopBackdropPaused());
         GenieRenderer genieRenderer(gpu);
         Log(L"render: started on %s, window %ldx%ld", gpu.adapterName.c_str(), snap.window.right - snap.window.left, snap.window.bottom - snap.window.top);
 
@@ -783,7 +790,8 @@ struct BarRender {
     DWORD WaitNextRenderTick(const GlassRenderer& renderer, const BackdropSource* capture, const PanelGlassHost& panelHost, const HANDLE* handles,
                              bool& pendingSnap)
     {
-        const DWORD hc = 3 - DWORD(anyScreenPaused);
+        const bool waitFrame = ShouldWaitDesktopFrameHandle(anyScreenPaused, panelHost.HasActiveDesktopPanel());
+        const DWORD hc = waitFrame ? 3 : 2;
         bar.renderBeat_.store(GetTickCount64(), std::memory_order_relaxed);
         if (pendingSnap) {
             pendingSnap = false;
@@ -803,7 +811,7 @@ struct BarRender {
         }
         // Idle, a clock with seconds wakes just past the next whole second: a plain second's
         // timeout drifts by the work of each pass, and every so often a second is skipped.
-        DWORD idle = anyScreenPaused ? INFINITE : 1000;
+        DWORD idle = ComputeIdleWaitTimeoutMs(anyScreenPaused, panelHost.DesktopBackdropPending());
         if (!anyScreenPaused && snap.settings.showClock && snap.settings.showClockSeconds) {
             SYSTEMTIME t{};
             GetLocalTime(&t);

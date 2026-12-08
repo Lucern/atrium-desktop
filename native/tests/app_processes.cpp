@@ -303,6 +303,100 @@ TEST(AppProcessesTest, HiddenMainWindow)
         << "frameless popup overlays without app frame style are skipped";
 }
 
+TEST(AppProcessesTest, StickyMultiInstancePinBinding)
+{
+    const std::vector<bool> isMulti{false, true, false};
+    std::vector<uint32_t> boundPid;
+    std::vector<uint64_t> boundCreated;
+    bool pid100Alive = true;
+    auto aliveFn = [&](size_t, uint32_t pid, uint64_t created) { return pid == 100 && created == 1000 && pid100Alive; };
+
+    // Two WeChat/QQ instances running: slot 1 binds deterministically to oldest (pid=100, created=1000).
+    AssignMultiInstancePinSlots(isMulti, {{1, 200, 2000}, {1, 100, 1000}}, boundPid, boundCreated, aliveFn);
+    EXPECT_EQ(boundPid, (std::vector<uint32_t>{0, 100, 0}));
+    EXPECT_EQ(boundCreated, (std::vector<uint64_t>{0, 1000, 0}));
+
+    // Instance 100 hides to tray (not in scan) while 200 stays visible: slot keeps 100, 200 does not jump slots.
+    AssignMultiInstancePinSlots(isMulti, {{1, 200, 2000}}, boundPid, boundCreated, aliveFn);
+    EXPECT_EQ(boundPid, (std::vector<uint32_t>{0, 100, 0}));
+
+    // Instance 100 reopens: stays bound to slot 1.
+    AssignMultiInstancePinSlots(isMulti, {{1, 200, 2000}, {1, 100, 1000}}, boundPid, boundCreated, aliveFn);
+    EXPECT_EQ(boundPid, (std::vector<uint32_t>{0, 100, 0}));
+
+    // Instance 100 exits (aliveFn returns false) while 200 is still running: slot binds to 200.
+    pid100Alive = false;
+    AssignMultiInstancePinSlots(isMulti, {{1, 200, 2000}}, boundPid, boundCreated, aliveFn);
+    EXPECT_EQ(boundPid, (std::vector<uint32_t>{0, 200, 0}));
+    EXPECT_EQ(boundCreated, (std::vector<uint64_t>{0, 2000, 0}));
+
+    // Instance 200 exits and OS recycles PID 200 for a new instance with created=3000 before next rebuild:
+    // stale binding must rebind to created=3000 rather than preserving 2000.
+    AssignMultiInstancePinSlots(isMulti, {{1, 200, 3000}}, boundPid, boundCreated, aliveFn);
+    EXPECT_EQ(boundPid, (std::vector<uint32_t>{0, 200, 0}));
+    EXPECT_EQ(boundCreated, (std::vector<uint64_t>{0, 3000, 0}));
+
+    // Instance 200 exits too (or PID reused with wrong creation time): slot clears to 0.
+    AssignMultiInstancePinSlots(isMulti, {}, boundPid, boundCreated, aliveFn);
+    EXPECT_EQ(boundPid, (std::vector<uint32_t>{0, 0, 0}));
+}
+
+TEST(AppProcessesTest, PidScopedTerminationAndTree)
+{
+    const fs::path self = SelfPath();
+    ASSERT_FALSE(self.empty());
+    Fixture fixture;
+    ASSERT_FALSE(fixture.root.empty());
+
+    const auto app = fixture.Copy(self, L"wechat", L"probe.exe");
+    const auto helper = fixture.Copy(self, L"wechat\\bin", L"helper.exe");
+    const auto ev1Name = L"Local\\AtriumPidScope1-" + std::to_wstring(GetCurrentProcessId());
+    const auto ev2Name = L"Local\\AtriumPidScope2-" + std::to_wstring(GetCurrentProcessId());
+    Handle ev1(CreateEventW(nullptr, TRUE, FALSE, ev1Name.c_str()), CloseHandle);
+    Handle ev2(CreateEventW(nullptr, TRUE, FALSE, ev2Name.c_str()), CloseHandle);
+    ASSERT_TRUE(ev1 && ev2);
+
+    // Instance A (with child helper) and sibling Instance B (same exe).
+    fixture.children.push_back(Spawn(app, {L"--probe", ev1Name, helper.wstring()}));
+    ASSERT_TRUE(bool(fixture.children[0]));
+    ASSERT_EQ(WaitForSingleObject(ev1.get(), 5000), WAIT_OBJECT_0);
+    fixture.children.push_back(FindProcess(helper));
+    ASSERT_TRUE(bool(fixture.children[1]));
+    fixture.children.push_back(Spawn(app, {L"--probe", ev2Name}));
+    ASSERT_TRUE(bool(fixture.children[2]));
+    ASSERT_EQ(WaitForSingleObject(ev2.get(), 5000), WAIT_OBJECT_0);
+
+    auto createdOf = [](HANDLE h) -> uint64_t {
+        FILETIME c{}, e{}, k{}, u{};
+        return GetProcessTimes(h, &c, &e, &k, &u) ? ((uint64_t(c.dwHighDateTime) << 32) | c.dwLowDateTime) : 0;
+    };
+    const DWORD pidA = GetProcessId(fixture.children[0].get());
+    const DWORD helperPidA = GetProcessId(fixture.children[1].get());
+    const DWORD pidB = GetProcessId(fixture.children[2].get());
+    const uint64_t createdA = createdOf(fixture.children[0].get());
+    const uint64_t createdB = createdOf(fixture.children[2].get());
+    ASSERT_TRUE(pidA && helperPidA && pidB && createdA && createdB);
+
+    // ExpandAppProcessTree includes Instance A + its child helper, excludes sibling Instance B.
+    const AppProcessIdentity targetA{app.wstring(), {}, pidA, createdA};
+    const auto treeA = ExpandAppProcessTree({&targetA, 1});
+    EXPECT_TRUE(std::ranges::any_of(treeA, [&](const AppProcessIdentity& id) { return id.pid == pidA; })) << "tree includes target root PID";
+    EXPECT_TRUE(std::ranges::any_of(treeA, [&](const AppProcessIdentity& id) { return id.pid == helperPidA; })) << "tree includes child utility/helper PID";
+    EXPECT_FALSE(std::ranges::any_of(treeA, [&](const AppProcessIdentity& id) { return id.pid == pidB; })) << "tree excludes sibling messenger instance";
+
+    // PID-reuse guard: mismatched creation time rejects both tree expansion and termination.
+    const AppProcessIdentity staleB{app.wstring(), {}, pidB, createdB + 1};
+    EXPECT_TRUE(ExpandAppProcessTree({&staleB, 1}).empty()) << "stale creation time fails PID-reuse guard";
+    EXPECT_TRUE(TerminateAppProcesses({&staleB, 1}));
+    EXPECT_EQ(WaitForSingleObject(fixture.children[2].get(), 0), static_cast<DWORD>(WAIT_TIMEOUT)) << "stale creation time must not kill live process";
+
+    // Terminating Instance A kills A + its child helper, leaving sibling Instance B running.
+    EXPECT_TRUE(TerminateAppProcesses({&targetA, 1}));
+    EXPECT_EQ(WaitForSingleObject(fixture.children[0].get(), 5000), WAIT_OBJECT_0) << "instance A exits";
+    EXPECT_EQ(WaitForSingleObject(fixture.children[1].get(), 5000), WAIT_OBJECT_0) << "instance A child helper exits";
+    EXPECT_EQ(WaitForSingleObject(fixture.children[2].get(), 0), static_cast<DWORD>(WAIT_TIMEOUT)) << "sibling instance B stays alive";
+}
+
 } // namespace
 
 int wmain(int argc, wchar_t** argv)

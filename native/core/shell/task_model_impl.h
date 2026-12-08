@@ -24,6 +24,7 @@ struct TaskMeta {
     std::vector<AppProcessIdentity> processTargets; // retained for pinned apps closed to the tray
     std::wstring relaunchCommand;
     bool webApp = false;
+    uint32_t pid = 0;
 };
 
 struct TaskScanRec {
@@ -58,6 +59,8 @@ struct TaskModel::Impl {
 
     // UI-thread state.
     std::vector<detail::TaskPin> pins;
+    std::vector<uint32_t> pinBoundPid;
+    std::vector<uint64_t> pinBoundCreated;
     std::unordered_map<std::wstring, size_t> pinByKey, pinByTarget;
     std::unordered_map<HWND, detail::TaskWinInfo> infos; // identity cache per window
     std::unordered_map<HWND, TaskReidentifyPolicy> reidentify;
@@ -104,6 +107,7 @@ struct TaskModel::Impl {
     HWND ForegroundRoot() const;
     void Rescan();
     int MatchPin(const detail::TaskWinInfo& info) const;
+    void BindPinnedInstances();
     void ApplyHiddenAttention(std::vector<TaskItem>& out, const std::unordered_map<std::wstring, TaskMeta>& newMeta) const;
     void FinalizeItemMetadata(std::vector<TaskItem>& result, const std::unordered_map<std::wstring, TaskMeta>& newMeta,
                               const std::unordered_map<std::wstring, std::wstring>& firstTitle);

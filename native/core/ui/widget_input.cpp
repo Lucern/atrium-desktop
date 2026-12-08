@@ -2,9 +2,12 @@
 
 #include "localization.h"
 #include "log.h"
+#include "shell/media_session.h"
 #include "shell/shell_launch.h"
+#include "shell/shell_taskbar.h"
 
 #include <imm.h>
+#include <shobjidl.h>
 #include <windowsx.h>
 
 #include <algorithm>
@@ -58,8 +61,8 @@ void DesktopWidgets::DragSize(Widget& w, POINT screen)
         size = WidgetSize::Medium;
     if (!WidgetSupports(w.kind, size))
         size = WidgetSize::Small;
-    // The column that keeps the fixed side where it was (near the middle a size may be placed
-    // from the other edge, CellRect): within half a cell, or the widget stays as it is.
+    // The column that keeps the fixed side where it was: within half a cell, or the widget stays
+    // as it is.
     int col = -1;
     LONG best = LONG(std::lround((kWidgetCell + kWidgetGap) * s / 2));
     for (int c = std::max(0, w.downCol - 2); c <= w.downCol + 2; ++c) {
@@ -80,20 +83,9 @@ void DesktopWidgets::DragSize(Widget& w, POINT screen)
     w.surface->Invalidate();
 }
 
-LRESULT DesktopWidgets::MouseActivate(const Widget& w, LPARAM lp) const
+LRESULT DesktopWidgets::MouseActivate(const Widget&, LPARAM) const
 {
-    if (!Editable(w.kind) || HIWORD(lp) != WM_LBUTTONDOWN || LOWORD(lp) != HTCLIENT || !w.surface)
-        return MA_NOACTIVATE;
-    POINT pt{};
-    if (!GetCursorPos(&pt) || GripAt(w, pt) != 0)
-        return MA_NOACTIVATE;
-    if (w.kind == WidgetKind::Notes)
-        return MA_ACTIVATE;
-    ScreenToClient(w.surface->Hwnd(), &pt);
-    const D2D1_POINT_2F p = D2D1::Point2F(float(pt.x) / w.surface->Scale(), float(pt.y) / w.surface->Scale());
-    for (const WidgetHit& h : w.hits)
-        if (h.id != L"caret" && p.x >= h.rect.left && p.x < h.rect.right && p.y >= h.rect.top && p.y < h.rect.bottom)
-            return (h.id.starts_with(L"item:") || h.id == L"add") ? MA_ACTIVATE : MA_NOACTIVATE;
+    // Widget surfaces are monitor-sized and stay WS_EX_NOACTIVATE; editing activates editHost_.
     return MA_NOACTIVATE;
 }
 
@@ -109,9 +101,20 @@ bool DesktopWidgets::UpdateCursor(const Widget& w, LPARAM lp, LRESULT& r) const
     return true;
 }
 
-bool DesktopWidgets::OnWindowPosChanging(WINDOWPOS* pos)
+bool DesktopWidgets::ShouldStayVisible(const Widget& w) const { return enabled_ && !w.overflowHidden && w.surface && w.surface->Visible(); }
+
+bool DesktopWidgets::OnWindowPosChanging(Widget& w, WINDOWPOS* pos)
 {
-    // Activation still gives editable widgets keyboard focus, without changing their layer.
+    if (!pos)
+        return false;
+    if (ShouldStripWidgetHideFlag(pos->flags, ShouldStayVisible(w))) {
+        pos->flags &= ~SWP_HIDEWINDOW;
+        if (!restackPosted_) {
+            restackPosted_ = true;
+            PostMessageW(host_, WM_WIDGET_RESTACK, 0, 0);
+        }
+    }
+    // Only Restack may move widgets in the z-order.
     if (!zMoving_) {
         if (!(pos->flags & SWP_NOZORDER) && !restackPosted_) {
             restackPosted_ = true;
@@ -122,8 +125,33 @@ bool DesktopWidgets::OnWindowPosChanging(WINDOWPOS* pos)
     return false;
 }
 
+bool DesktopWidgets::OnWindowPosChanged(Widget& w, const WINDOWPOS* pos)
+{
+    if (!pos || !(pos->flags & SWP_HIDEWINDOW) || !ShouldStayVisible(w))
+        return false;
+    HWND hw = w.surface->Hwnd();
+    if (!IsWindowVisible(hw) || IsIconic(hw)) {
+        const bool prevZ = std::exchange(zMoving_, true);
+        SetWindowPos(hw, nullptr, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOZORDER | SWP_NOOWNERZORDER | SWP_SHOWWINDOW);
+        zMoving_ = prevZ;
+        if (!restackPosted_) {
+            restackPosted_ = true;
+            PostMessageW(host_, WM_WIDGET_RESTACK, 0, 0);
+        }
+    }
+    return false;
+}
+
 bool DesktopWidgets::OnMouseWheel(Widget& w, WPARAM wp) const
 {
+    if (w.kind == WidgetKind::DeskFiles || w.kind == WidgetKind::DeskApps) {
+        // Row by row, so the box never stops on part of one.
+        const float row = ShelfRowHeight(w.kind, w.size, w.content.hideNames);
+        const float to = w.content.scroll - std::round(float(GET_WHEEL_DELTA_WPARAM(wp)) / WHEEL_DELTA) * row;
+        w.content.scroll = std::clamp(std::round(to / row) * row, 0.f, ShelfScrollMax(w.kind, w.size, w.content, world_));
+        w.surface->Invalidate();
+        return true;
+    }
     if (w.kind != WidgetKind::Reminders)
         return false;
     w.content.scroll =
@@ -135,6 +163,7 @@ bool DesktopWidgets::OnMouseWheel(Widget& w, WPARAM wp) const
 bool DesktopWidgets::OnMouseLeave(Widget& w) const
 {
     w.tracking = false;
+    w.content.pointer.reset();
     if (w.hover && !w.down) {
         w.hover = false;
         w.surface->Invalidate();
@@ -144,6 +173,7 @@ bool DesktopWidgets::OnMouseLeave(Widget& w) const
 
 bool DesktopWidgets::OnLButtonDown(Widget& w)
 {
+    EndAnyEdit(&w);
     w.down = true;
     w.dragging = false;
     GetCursorPos(&w.downAt);
@@ -157,6 +187,15 @@ bool DesktopWidgets::OnLButtonDown(Widget& w)
         EndEdit(w);
         w.surface->ReserveResize(D2D1::SizeF(WidgetWidth(WidgetSupports(w.kind, WidgetSize::Medium) ? WidgetSize::Medium : WidgetSize::Small),
                                              WidgetHeight(WidgetSupports(w.kind, WidgetSize::Large) ? WidgetSize::Large : WidgetSize::Small)));
+    } else if (w.kind == WidgetKind::Reminders && w.content.editing) {
+        const POINT c = w.surface->ScreenToContent(w.downAt);
+        const D2D1_POINT_2F p = D2D1::Point2F(float(c.x) / w.surface->Scale(), float(c.y) / w.surface->Scale());
+        const bool onRowControl = std::ranges::any_of(w.hits, [&](const WidgetHit& h) {
+            return h.id != L"caret" && (h.id.starts_with(L"item:") || h.id.starts_with(L"toggle:") || h.id == L"add") && p.x >= h.rect.left &&
+                   p.x < h.rect.right && p.y >= h.rect.top && p.y < h.rect.bottom;
+        });
+        if (!onRowControl)
+            EndEdit(w);
     }
     w.selecting = !w.resizing && w.kind == WidgetKind::Notes && w.content.editing;
     if (w.selecting) // in the note being typed: the press places the caret (Shift: extends the selection)
@@ -173,6 +212,13 @@ bool DesktopWidgets::OnMouseMove(Widget& w)
     }
     if (!w.hover) {
         w.hover = true;
+        w.surface->Invalidate();
+    }
+    if (w.kind == WidgetKind::DeskFiles || w.kind == WidgetKind::DeskApps) {
+        POINT at;
+        GetCursorPos(&at);
+        const POINT c = w.surface->ScreenToContent(at);
+        w.content.pointer = D2D1::Point2F(float(c.x) / w.surface->Scale(), float(c.y) / w.surface->Scale());
         w.surface->Invalidate();
     }
     if (!w.down)
@@ -219,12 +265,9 @@ void DesktopWidgets::FinishDrag(Widget& w)
     // Snaps to the nearest free place of the grid and glides there.
     RECT cur = w.surface->Rect(), wa = WorkArea();
     float s = Scale();
-    // Counted from the edge the widget was dropped nearer to, as CellRect places it.
-    float col = (float(cur.left - wa.left) / s - kMargin) / (kWidgetCell + kWidgetGap);
-    if (cur.left + cur.right > wa.left + wa.right)
-        col = float(Cols() - WidgetCols(w.size)) - (float(wa.right - cur.right) / s - kMargin) / (kWidgetCell + kWidgetGap);
-    if (onRight_)
-        col = float(Cols() - WidgetCols(w.size)) - col;
+    // Counted from the edge the grid hugs, as CellRect places it.
+    const float col = onRight_ ? (float(wa.right - cur.right) / s - kMargin) / (kWidgetCell + kWidgetGap) :
+                                 (float(cur.left - wa.left) / s - kMargin) / (kWidgetCell + kWidgetGap);
     float row = (float(cur.top - wa.top) / s - kMargin) / (kWidgetCell + kWidgetGap);
     int c = w.col, rr = w.row;
     if (FreeCellNear(col, row, w.size, &w, c, rr)) {
@@ -272,7 +315,18 @@ bool DesktopWidgets::Message(Widget& w, UINT m, WPARAM wp, LPARAM lp, LRESULT& r
 {
     switch (m) {
     case WM_MOUSEACTIVATE: r = MouseActivate(w, lp); return true;
-    case WM_WINDOWPOSCHANGING: return OnWindowPosChanging(reinterpret_cast<WINDOWPOS*>(lp));
+    case WM_SYSCOMMAND:
+        if (ShouldBlockWidgetSysCommand(wp, ShouldStayVisible(w))) {
+            if (!restackPosted_) {
+                restackPosted_ = true;
+                PostMessageW(host_, WM_WIDGET_RESTACK, 0, 0);
+            }
+            r = 0;
+            return true;
+        }
+        return false;
+    case WM_WINDOWPOSCHANGING: return OnWindowPosChanging(w, reinterpret_cast<WINDOWPOS*>(lp));
+    case WM_WINDOWPOSCHANGED: return OnWindowPosChanged(w, reinterpret_cast<const WINDOWPOS*>(lp));
     case WM_MOUSEWHEEL: return OnMouseWheel(w, wp);
     case WM_SETCURSOR: return UpdateCursor(w, lp, r);
     case WM_MOUSELEAVE: return OnMouseLeave(w);
@@ -291,8 +345,65 @@ bool DesktopWidgets::Message(Widget& w, UINT m, WPARAM wp, LPARAM lp, LRESULT& r
     }
 }
 
+bool DesktopWidgets::ActivateHit(Widget& w)
+{
+    POINT p;
+    GetCursorPos(&p);
+    const POINT c = w.surface->ScreenToContent(p);
+    const float s = w.surface->Scale(), x = float(c.x) / s, y = float(c.y) / s;
+    std::wstring id;
+    for (const WidgetHit& h : w.hits)
+        if (x >= h.rect.left && x < h.rect.right && y >= h.rect.top && y < h.rect.bottom) {
+            id = h.id;
+            break;
+        }
+    if (id.empty())
+        return false;
+    if (id.starts_with(L"music:")) {
+        if (!media_)
+            return true;
+        AllowSetForegroundWindow(ASFW_ANY);
+        const std::wstring what = id.substr(6);
+        if (what == L"lyrics") {
+            world_.mediaLyricsOn = !world_.mediaLyricsOn;
+            InvalidateKind(WidgetKind::Music);
+        }
+        media_->Command(what == L"play"   ? MediaCommand::PlayPause :
+                        what == L"prev"   ? MediaCommand::Previous :
+                        what == L"next"   ? MediaCommand::Next :
+                        what == L"like"   ? MediaCommand::Like :
+                        what == L"lyrics" ? MediaCommand::Lyrics :
+                                            MediaCommand::ActivateApp);
+        return true;
+    }
+    if (id.starts_with(L"filter:")) {
+        w.content.text = id.substr(7);
+        w.content.scroll = 0;
+        SaveSoon();
+        w.surface->Invalidate();
+        return true;
+    }
+    if (id == L"shelf-add") {
+        AddToShelf(w);
+        return true;
+    }
+    if (id.starts_with(L"shelf:")) {
+        w.surface->Ripple(x, y);
+        LaunchRequest req;
+        req.target = id.substr(6);
+        req.verb = L"open";
+        req.kind = LaunchTargetKind::Document;
+        req.privilege = LaunchPrivilege::ShellDefault;
+        ShellLaunchAsync(std::move(req));
+        return true;
+    }
+    return false;
+}
+
 void DesktopWidgets::Activate(Widget& w)
 {
+    if (ActivateHit(w))
+        return;
     POINT p;
     GetCursorPos(&p);
     POINT c = w.surface->ScreenToContent(p);
@@ -313,6 +424,15 @@ void DesktopWidgets::Activate(Widget& w)
         break;
     case WidgetKind::Battery: open = world_.status.battery ? L"ms-settings:batterysaver" : L"ms-settings:powersleep"; break;
     case WidgetKind::Bluetooth: open = L"ms-settings:bluetooth"; break; // Bluetooth & devices: each device with its battery
+    case WidgetKind::Music:
+        if (media_)
+            media_->ActivateApp();
+        break;
+    case WidgetKind::DeskFiles:
+    case WidgetKind::DeskApps:
+        open = L"shell:Desktop";
+        kind = LaunchTargetKind::Folder;
+        break;
     case WidgetKind::Network: open = L"ms-settings:network-status"; break; // 网络和 Internet: the adapters, their speeds and their usage
     case WidgetKind::Photos:
         if (w.content.photo.empty()) {
@@ -383,8 +503,93 @@ void DesktopWidgets::Click(Widget& w, POINT content)
     }
 }
 
+LRESULT CALLBACK DesktopWidgets::EditHostProc(HWND h, UINT m, WPARAM wp, LPARAM lp)
+{
+    auto* self = reinterpret_cast<DesktopWidgets*>(GetWindowLongPtrW(h, GWLP_USERDATA));
+    if (!self)
+        return DefWindowProcW(h, m, wp, lp);
+    switch (m) {
+    case WM_NCHITTEST: return HTTRANSPARENT;
+    case WM_KEYDOWN:
+    case WM_CHAR:
+        if (self->editingWidget_ && self->Has(self->editingWidget_) && self->editingWidget_->content.editing && self->Key(*self->editingWidget_, m, wp))
+            return 0;
+        break;
+    case WM_IME_STARTCOMPOSITION:
+        if (self->editingWidget_ && self->Has(self->editingWidget_) && self->editingWidget_->content.editing)
+            self->PlaceImeWindow(*self->editingWidget_);
+        break;
+    case WM_KILLFOCUS:
+        if (self->editingWidget_ && self->Has(self->editingWidget_))
+            self->EndEdit(*self->editingWidget_, false);
+        break;
+    case WM_CLOSE:
+        if (self->editingWidget_ && self->Has(self->editingWidget_))
+            self->EndEdit(*self->editingWidget_, false);
+        return 0;
+    default: break;
+    }
+    return DefWindowProcW(h, m, wp, lp);
+}
+
+bool DesktopWidgets::EnsureEditHost()
+{
+    if (editHost_ && IsWindow(editHost_))
+        return true;
+    constexpr wchar_t kEditHostClass[] = L"AtriumWidgetEditHost";
+    static bool registered = false;
+    if (!registered) {
+        WNDCLASSEXW wc{sizeof(wc)};
+        wc.lpfnWndProc = EditHostProc;
+        wc.hInstance = instance_;
+        wc.lpszClassName = kEditHostClass;
+        RegisterClassExW(&wc);
+        registered = true;
+    }
+    editHost_ = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_LAYERED | WS_EX_TRANSPARENT, kEditHostClass, L"Atrium Widget Edit Host", WS_POPUP, 0, 0, 1, 1, nullptr,
+                                nullptr, instance_, nullptr);
+    if (!editHost_)
+        return false;
+    SetWindowLongPtrW(editHost_, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(this));
+    SetLayeredWindowAttributes(editHost_, 0, 255, LWA_ALPHA);
+    if (HRGN empty = CreateRectRgn(0, 0, 0, 0); empty && !SetWindowRgn(editHost_, empty, FALSE))
+        DeleteObject(empty);
+    return true;
+}
+
+void DesktopWidgets::DestroyEditHost()
+{
+    if (!editHost_)
+        return;
+    HWND hw = std::exchange(editHost_, nullptr);
+    SetWindowLongPtrW(hw, GWLP_USERDATA, 0);
+    DestroyWindow(hw);
+}
+
+void DesktopWidgets::SyncEditHostRect(const Widget& w) const
+{
+    if (!editHost_ || !w.surface)
+        return;
+    const RECT r = w.surface->Rect();
+    SetWindowPos(editHost_, nullptr, r.left, r.top, std::max(1L, r.right - r.left), std::max(1L, r.bottom - r.top),
+                 SWP_NOACTIVATE | SWP_NOZORDER | SWP_NOOWNERZORDER);
+}
+
+void DesktopWidgets::EndAnyEdit(const Widget* except)
+{
+    for (auto& wp : widgets_) {
+        if (wp.get() != except && wp->content.editing)
+            EndEdit(*wp);
+    }
+    if (editingWidget_ && editingWidget_ != except && Has(editingWidget_))
+        EndEdit(*editingWidget_);
+    if (!except)
+        editingWidget_ = nullptr;
+}
+
 void DesktopWidgets::StartEdit(Widget& w, int item)
 {
+    EndAnyEdit(&w);
     WidgetContent& c = w.content;
     if (c.editing && c.item != item) {
         // Another reminder: an empty one being left goes, which may move this one up.
@@ -393,6 +598,8 @@ void DesktopWidgets::StartEdit(Widget& w, int item)
         EndEdit(w);
     }
     if (w.kind == WidgetKind::Reminders && (item < 0 || item >= int(c.items.size())))
+        return;
+    if (!w.surface || !EnsureEditHost())
         return;
     c.editing = true;
     c.item = item;
@@ -405,26 +612,52 @@ void DesktopWidgets::StartEdit(Widget& w, int item)
         float top = float(item) * kReminderRow;
         c.scroll = std::clamp(c.scroll, std::max(0.f, top + kReminderRow - view), top);
     }
+    editingWidget_ = &w;
     SetTimer(host_, kCaretTimer, kCaretMs, nullptr);
-    if (GetForegroundWindow() != w.surface->Hwnd())
-        SetForegroundWindow(w.surface->Hwnd());
-    SetFocus(w.surface->Hwnd());
+    const HWND fg = GetForegroundWindow();
+    if (fg && fg != editHost_ && !IsOurs(fg))
+        prevForeground_ = fg;
+    const RECT card = w.surface->Rect();
+    SetWindowPos(editHost_, HWND_TOP, card.left, card.top, std::max(1L, card.right - card.left), std::max(1L, card.bottom - card.top),
+                 SWP_NOACTIVATE | SWP_NOOWNERZORDER | SWP_SHOWWINDOW);
+    if (GetForegroundWindow() != editHost_) {
+        ForegroundAttach attach(fg);
+        if (!SetForegroundWindow(editHost_))
+            SwitchToThisWindow(editHost_, TRUE);
+    }
+    SetFocus(editHost_);
     w.surface->Invalidate();
 }
 
-void DesktopWidgets::EndEdit(Widget& w)
+void DesktopWidgets::EndEdit(Widget& w, bool restoreForeground)
 {
     WidgetContent& c = w.content;
-    if (!c.editing)
+    if (!c.editing) {
+        if (editingWidget_ == &w)
+            editingWidget_ = nullptr;
         return;
+    }
     c.editing = false;
     if (w.kind == WidgetKind::Reminders && c.item >= 0 && c.item < int(c.items.size()) && c.items[size_t(c.item)].text.empty())
         c.items.erase(c.items.begin() + c.item); // nothing was typed
     c.item = -1;
+    if (editingWidget_ == &w)
+        editingWidget_ = nullptr;
     KillTimer(host_, kSaveTimer);
     Save();
     if (w.surface)
         w.surface->Invalidate();
+    const bool wasFg = restoreForeground && editHost_ && GetForegroundWindow() == editHost_;
+    if (editHost_ && IsWindow(editHost_))
+        ShowWindow(editHost_, SW_HIDE);
+    if (wasFg) {
+        HWND back = prevForeground_;
+        if (!back || !IsWindow(back) || !IsWindowVisible(back) || IsOurs(back))
+            back = FindWindowW(L"Progman", nullptr);
+        if (back && IsWindow(back))
+            SetForegroundWindow(back);
+    }
+    prevForeground_ = nullptr;
     PostMessageW(host_, WM_WIDGET_RESTACK, 0, 0); // back under the windows
 }
 
@@ -645,19 +878,20 @@ bool DesktopWidgets::Key(Widget& w, UINT m, WPARAM wp)
 void DesktopWidgets::PlaceImeWindow(Widget& w)
 {
     auto caret = std::ranges::find_if(w.hits, [](const WidgetHit& h) { return h.id == L"caret"; });
-    if (caret == w.hits.end() || !w.surface)
+    if (caret == w.hits.end() || !w.surface || !editHost_ || editingWidget_ != &w)
         return;
-    float s = w.surface->Scale();
-    POINT p = w.surface->ContentToScreen(POINT{LONG(caret->rect.left * s), LONG(caret->rect.top * s)});
-    ScreenToClient(w.surface->Hwnd(), &p);
-    HIMC imc = ImmGetContext(w.surface->Hwnd());
+    SyncEditHostRect(w);
+    const float s = w.surface->Scale();
+    POINT p = w.surface->ContentToScreen(POINT{LONG(std::lround(caret->rect.left * s)), LONG(std::lround(caret->rect.top * s))});
+    ScreenToClient(editHost_, &p);
+    HIMC imc = ImmGetContext(editHost_);
     if (!imc)
         return;
     COMPOSITIONFORM cf{CFS_POINT, p, {}};
     ImmSetCompositionWindow(imc, &cf);
-    CANDIDATEFORM cand{0, CFS_CANDIDATEPOS, POINT{p.x, p.y + LONG((caret->rect.bottom - caret->rect.top) * s) + 4}, {}};
+    CANDIDATEFORM cand{0, CFS_CANDIDATEPOS, POINT{p.x, p.y + LONG(std::lround((caret->rect.bottom - caret->rect.top) * s)) + 4}, {}};
     ImmSetCandidateWindow(imc, &cand);
-    ImmReleaseContext(w.surface->Hwnd(), imc);
+    ImmReleaseContext(editHost_, imc);
 }
 
 // A world clock's cities: which one to change, then the city in its place (both in menus at `at`).
@@ -691,6 +925,27 @@ void DesktopWidgets::PickCity(Widget& w, POINT at)
     });
 }
 
+// What a kind adds to the menu: the photos' folder, the cities, the organizers', the reminders'.
+void DesktopWidgets::KindMenu(Widget& w, std::vector<MenuEntry>& entries, std::wstring& unpin) const
+{
+    constexpr int kFolder = 5, kNextPhoto = 6, kClearDone = 7, kCities = 9; // Menu's
+    if (w.kind == WidgetKind::Photos) {
+        entries.push_back({Tr(L"Choose a photo folder…"), kFolder});
+        entries.push_back({Tr(L"Next photo"), kNextPhoto});
+        entries.push_back({});
+    }
+    if (HasWorldClocks(w.kind, w.size)) {
+        entries.push_back({Tr(L"Choose city…"), kCities});
+        entries.push_back({});
+    }
+    ShelfMenu(w, entries, unpin);
+    if (w.kind == WidgetKind::Reminders) {
+        bool anyDone = std::ranges::any_of(w.content.items, [](const Reminder& r) { return r.done; });
+        entries.push_back({Tr(L"Clear completed"), kClearDone, false, !anyDone});
+        entries.push_back({});
+    }
+}
+
 void DesktopWidgets::Menu(Widget& w)
 {
     if (!menu)
@@ -702,6 +957,7 @@ void DesktopWidgets::Menu(Widget& w)
     // so the caret and selection are kept for the command.
     const bool typing = w.kind == WidgetKind::Notes && w.content.editing;
     const size_t caret = w.content.caret, anchor = w.content.anchor;
+    EndAnyEdit();
     if (typing) {
         const bool selected = anchor != kNoSelection && anchor != caret;
         entries.push_back({Tr(L"Cut"), kCut, false, !selected});
@@ -715,26 +971,14 @@ void DesktopWidgets::Menu(Widget& w)
     size(kMedium, WidgetSize::Medium, Tr(L"Medium"));
     size(kLarge, WidgetSize::Large, Tr(L"Large"));
     entries.push_back({});
-    if (w.kind == WidgetKind::Photos) {
-        entries.push_back({Tr(L"Choose a photo folder…"), kFolder});
-        entries.push_back({Tr(L"Next photo"), kNextPhoto});
-        entries.push_back({});
-    }
-    if (HasWorldClocks(w.kind, w.size)) {
-        entries.push_back({Tr(L"Choose city…"), kCities});
-        entries.push_back({});
-    }
-    if (w.kind == WidgetKind::Reminders) {
-        bool anyDone = std::ranges::any_of(w.content.items, [](const Reminder& r) { return r.done; });
-        entries.push_back({Tr(L"Clear completed"), kClearDone, false, !anyDone});
-        entries.push_back({});
-    }
+    std::wstring unpin; // the added item under the pointer, for “remove from the box”
+    KindMenu(w, entries, unpin);
     entries.push_back({Tr(L"Remove widget"), kRemove});
     entries.push_back({Tr(L"Add Widgets…"), kAdd});
     POINT p;
     GetCursorPos(&p);
     Widget* target = &w;
-    menu->Open(std::move(entries), p, MenuPlace::Below, [this, target, p, caret, anchor](int cmd) {
+    menu->Open(std::move(entries), p, MenuPlace::Below, [this, target, p, caret, anchor, unpin](int cmd) {
         if (cmd == kAdd) {
             if (onAddWidgets)
                 onAddWidgets();
@@ -760,6 +1004,8 @@ void DesktopWidgets::Menu(Widget& w)
             wd.surface->Invalidate();
             return;
         }
+        if (ShelfCommand(wd, cmd, unpin))
+            return;
         switch (cmd) {
         case kSmall:
         case kMedium:
@@ -777,6 +1023,117 @@ void DesktopWidgets::Menu(Widget& w)
         default: break;
         }
     });
+}
+
+// ---- the organizers' own items ----
+
+namespace {
+
+constexpr int kShelfAdd = 40, kShelfNames = 41, kShelfUnpin = 42;
+constexpr std::wstring_view kAppsFolder = L"shell:AppsFolder\\";
+
+// A catalog app as a pin (its shortcut, or its place in AppsFolder), and back to the catalog's id.
+std::wstring PinPath(const CatalogApp& app) { return app.id.size() > 2 && app.id[1] == L':' ? app.id : std::wstring(kAppsFolder) + app.id; }
+std::wstring PinAppId(const std::wstring& path) { return path.starts_with(kAppsFolder) ? path.substr(kAppsFolder.size()) : path; }
+
+} // namespace
+
+void DesktopWidgets::ShelfMenu(Widget& w, std::vector<MenuEntry>& entries, std::wstring& unpin) const
+{
+    if (w.kind != WidgetKind::DeskApps && w.kind != WidgetKind::DeskFiles)
+        return;
+    entries.push_back({Tr(w.kind == WidgetKind::DeskApps ? L"Add apps\u2026" : L"Add files\u2026"), kShelfAdd});
+    // The small apps' box has no room for names: they show under the pointer only.
+    const bool compact = w.kind == WidgetKind::DeskApps && w.size == WidgetSize::Small; // not `small`: rpcndr.h defines it
+    entries.push_back({Tr(L"Show names"), kShelfNames, !compact && !w.content.hideNames, compact});
+    POINT at;
+    GetCursorPos(&at);
+    const POINT c = w.surface->ScreenToContent(at);
+    const float s = w.surface->Scale(), x = float(c.x) / s, y = float(c.y) / s;
+    for (const WidgetHit& h : w.hits)
+        if (h.id.starts_with(L"shelf:") && x >= h.rect.left && x < h.rect.right && y >= h.rect.top && y < h.rect.bottom) {
+            const std::wstring path = h.id.substr(6);
+            if (std::ranges::any_of(w.content.pins, [&](const ShelfPin& pin) { return pin.path == path; })) {
+                unpin = path;
+                entries.push_back({Tr(L"Remove from this box"), kShelfUnpin});
+            }
+        }
+    entries.push_back({});
+}
+
+bool DesktopWidgets::ShelfCommand(Widget& w, int cmd, const std::wstring& unpin)
+{
+    switch (cmd) {
+    case kShelfAdd: AddToShelf(w); return true;
+    case kShelfNames:
+        w.content.hideNames = !w.content.hideNames;
+        w.content.scroll = 0;
+        break;
+    case kShelfUnpin: std::erase_if(w.content.pins, [&](const ShelfPin& pin) { return pin.path == unpin; }); break;
+    default: return false;
+    }
+    Save();
+    UpdateSources();
+    w.surface->Invalidate();
+    return true;
+}
+
+void DesktopWidgets::AddToShelf(Widget& w)
+{
+    if (w.kind == WidgetKind::DeskFiles) {
+        PickShelfFiles(w);
+        return;
+    }
+    if (w.kind != WidgetKind::DeskApps || !onPickApps)
+        return;
+    // Launchpad picks, as for the menu bar's apps: those already in the box ticked, the box becomes what is ticked.
+    std::vector<std::wstring> chosen;
+    chosen.reserve(w.content.pins.size());
+    for (const ShelfPin& pin : w.content.pins)
+        chosen.push_back(PinAppId(pin.path));
+    Widget* target = &w;
+    onPickApps(chosen, [this, target](const std::vector<CatalogApp>& picked) {
+        if (!Has(target))
+            return;
+        target->content.pins.clear();
+        for (const CatalogApp& app : picked)
+            if (target->content.pins.size() < kMaxShelfPins)
+                target->content.pins.push_back({PinPath(app), app.name});
+        Save();
+        UpdateSources();
+        target->surface->Invalidate();
+        Log(L"widgets: %zu apps in a box", target->content.pins.size());
+    });
+}
+
+void DesktopWidgets::PickShelfFiles(Widget& w)
+{
+    winrt::com_ptr<IFileOpenDialog> dialog;
+    if (FAILED(CoCreateInstance(CLSID_FileOpenDialog, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(dialog.put()))))
+        return;
+    FILEOPENDIALOGOPTIONS o = 0;
+    dialog->GetOptions(&o);
+    dialog->SetOptions(o | FOS_ALLOWMULTISELECT | FOS_FORCEFILESYSTEM);
+    dialog->SetTitle(Tr(L"Add files to the box"));
+    Widget* wp = &w;
+    winrt::com_ptr<IShellItemArray> items;
+    if (FAILED(dialog->Show(host_)) || FAILED(dialog->GetResults(items.put())) || !Has(wp)) // the dialog ran its own message loop
+        return;
+    DWORD n = 0;
+    items->GetCount(&n);
+    for (DWORD i = 0; i < n && wp->content.pins.size() < kMaxShelfPins; ++i) {
+        winrt::com_ptr<IShellItem> item;
+        PWSTR path = nullptr;
+        if (FAILED(items->GetItemAt(i, item.put())) || FAILED(item->GetDisplayName(SIGDN_FILESYSPATH, &path)))
+            continue;
+        const std::wstring p = path;
+        CoTaskMemFree(path);
+        if (std::ranges::none_of(wp->content.pins, [&](const ShelfPin& pin) { return pin.path == p; }))
+            wp->content.pins.push_back({p, {}});
+    }
+    Save();
+    UpdateSources();
+    wp->surface->Invalidate();
 }
 
 } // namespace atrium
