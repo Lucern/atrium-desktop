@@ -6,6 +6,8 @@
 #include "settings.h"
 #include "shell/keyboard_hook.h"
 
+#include <algorithm>
+
 namespace atrium {
 
 namespace {
@@ -15,6 +17,7 @@ constexpr UINT WM_MEDIA_STATE = WM_APP + 1; // lParam: MediaSnapshot*
 constexpr UINT WM_STACKS_READY = WM_APP + 2;
 constexpr UINT WM_MEDIA_WAKE = WM_APP + 3;
 constexpr UINT WM_SPOTLIGHT = WM_APP + 4; // its shortcut, from the hook thread
+constexpr UINT WM_LAUNCHPAD_KEY = WM_APP + 5; // Launchpad's shortcut, from the hook thread
 constexpr wchar_t kWindowClass[] = L"AtriumExtras";
 
 // nowPlayingMotion as the bars' reach.
@@ -63,6 +66,10 @@ LRESULT CALLBACK ExtrasHost::Proc(HWND h, UINT m, WPARAM w, LPARAM l)
         self->ToggleSpotlight();
         return 0;
     }
+    if (self && m == WM_LAUNCHPAD_KEY) {
+        self->ToggleLaunchpad();
+        return 0;
+    }
     if (self && m == WM_MEDIA_WAKE) {
         self->wakeQueued_->store(false, std::memory_order_release);
         self->WakeMusic();
@@ -101,6 +108,8 @@ ExtrasHost::~ExtrasHost()
 {
     if (spotlightHook_ > 0)
         KeyboardHook::Instance().Remove(std::exchange(spotlightHook_, 0));
+    if (launchpadHook_ > 0)
+        KeyboardHook::Instance().Remove(std::exchange(launchpadHook_, 0));
     Shutdown();
     if (host_) {
         SetWindowLongPtrW(host_, GWLP_USERDATA, 0);
@@ -115,7 +124,8 @@ void ExtrasHost::Apply(const Settings& s, float radius)
     const bool motionChanged = intensity != feed_->intensity.exchange(intensity, std::memory_order_relaxed);
     const bool rhythmChanged = loop != feed_->loop.exchange(loop, std::memory_order_relaxed);
     liveRhythm_ = s.nowPlayingMotion != L"off" && !loop;
-    musicOn_ = s.showNowPlaying;
+    musicMenu_ = s.menuBar && std::ranges::find(s.menuBarItems, L"nowplaying") != s.menuBarItems.end();
+    musicOn_ = s.showNowPlaying || musicMenu_;
     if (musicOn_ && !media_) {
         samplingActive_.reset();
         const std::shared_ptr<MusicFeed> feed = feed_;
@@ -165,6 +175,11 @@ void ExtrasHost::Apply(const Settings& s, float radius)
     if (!launchpadOn_)
         launchpad_.Close(false);
     PrewarmLaunchpad();
+    launchpadKeys_ = !launchpadOn_ ? 0 : s.launchpadShortcut == L"alt+l" ? 2 : s.launchpadShortcut == L"off" ? 0 : 1;
+    if (launchpadKeys_ != 0 && launchpadHook_ <= 0)
+        launchpadHook_ = KeyboardHook::Instance().Add(&ExtrasHost::LaunchpadKey, this);
+    else if (launchpadKeys_ == 0 && launchpadHook_ > 0)
+        KeyboardHook::Instance().Remove(std::exchange(launchpadHook_, 0));
     ApplySpotlight(s, radius);
     card_.SetRadius(radius);
     launchpad_.SetRadius(radius);
@@ -196,7 +211,7 @@ void ExtrasHost::UpdateSampling()
         return;
     const bool cardVisible = card_.Visible();
     media_->SetCardVisible(cardVisible);
-    bool seen = cardVisible;
+    bool seen = cardVisible || (musicMenu_ && musicShown_);
     forBars_([&](Bar& bar) { seen = seen || bar.Seen(); });
     const bool want = liveRhythm_ && seen;
     if (samplingActive_ == want)
@@ -209,6 +224,8 @@ void ExtrasHost::WakeMusic()
 {
     forBars_([](Bar& b) { b.WakeRender(); });
     card_.WakeBars();
+    if (menuMusicWake_)
+        menuMusicWake_();
 }
 
 void ExtrasHost::Click(Bar& bar, const std::wstring& key, RECT entry)
@@ -273,10 +290,34 @@ void ExtrasHost::OnMedia(const MediaSnapshot& snapshot)
     // Every bar learns whether the entry is there (a layout) and wakes for the bars' motion.
     const std::wstring tip = MusicTip();
     forBars_([&](Bar& bar) { bar.SetMusic(feed_, shown, tip); });
+    if (menuMusic_)
+        menuMusic_(feed_, shown, tip);
     if (changed)
         Log(L"now playing: entry %s", shown ? L"shown" : L"gone");
     card_.Update(snapshot);
     UpdateSampling();
+}
+
+void ExtrasHost::SetMenuMusic(std::function<void(const std::shared_ptr<MusicFeed>& feed, bool shown, const std::wstring& tip)> changed,
+                              std::function<void()> wake)
+{
+    menuMusic_ = std::move(changed);
+    menuMusicWake_ = std::move(wake);
+    if (menuMusic_)
+        menuMusic_(feed_, musicShown_, MusicTip());
+}
+
+void ExtrasHost::ToggleNowPlaying(RECT entry, RECT bar)
+{
+    if (card_.Visible() || JustClosed(card_, lastBar_ == nullptr)) {
+        card_.Close();
+    } else {
+        lastBar_ = nullptr; // the menu bar's
+        card_.Open(entry, bar);
+    }
+    UpdateSampling();
+    if (onPanelsChanged)
+        onPanelsChanged();
 }
 
 std::wstring ExtrasHost::MusicTip() const
@@ -357,6 +398,53 @@ bool ExtrasHost::SpotlightKey(void* context, DWORD vk, DWORD, bool, bool down, b
     }
     PostMessageW(self->host_, WM_SPOTLIGHT, 0, 0);
     return true;
+}
+
+bool ExtrasHost::LaunchpadKey(void* context, DWORD vk, DWORD, bool, bool down, bool, ULONG_PTR extraInfo)
+{
+    auto* self = static_cast<ExtrasHost*>(context);
+    const int keys = self->launchpadKeys_.load(std::memory_order_relaxed);
+    if (vk != (keys == 2 ? DWORD('L') : DWORD(VK_OEM_3)) || extraInfo == kAtriumSyntheticKey) // Alt+L, or Alt+` (the key under Esc)
+        return false;
+    auto held = [](int vk) { return (GetAsyncKeyState(vk) & 0x8000) != 0; };
+    const bool match = keys != 0 && held(VK_MENU) && !held(VK_CONTROL) && !held(VK_SHIFT) && !held(VK_LWIN) && !held(VK_RWIN);
+    if (!match) {
+        if (!down)
+            self->launchpadHeld_ = false;
+        return false;
+    }
+    if (!down) {
+        self->launchpadHeld_ = false;
+        return true;
+    }
+    if (self->launchpadHeld_.exchange(true))
+        return true; // the key repeating
+    // As Spotlight's: a key nobody uses before Alt goes up, so the app in front does not open its menu.
+    INPUT in[2]{};
+    for (INPUT& i : in)
+        i.type = INPUT_KEYBOARD, i.ki.wVk = 0xE8, i.ki.dwExtraInfo = kAtriumSyntheticKey;
+    in[1].ki.dwFlags = KEYEVENTF_KEYUP;
+    SendInput(2, in, sizeof(INPUT));
+    PostMessageW(self->host_, WM_LAUNCHPAD_KEY, 0, 0);
+    return true;
+}
+
+void ExtrasHost::ToggleLaunchpad()
+{
+    if (!launchpadOn_)
+        return;
+    if (launchpad_.Visible()) {
+        launchpad_.Close(false);
+        return;
+    }
+    POINT pt{};
+    GetCursorPos(&pt);
+    MONITORINFO mi{sizeof(mi)};
+    GetMonitorInfoW(MonitorFromPoint(pt, MONITOR_DEFAULTTOPRIMARY), &mi);
+    spotlight_.Close();
+    card_.Close();
+    stacks_.Close();
+    launchpad_.Open(mi.rcWork, GetForegroundWindow());
 }
 
 void ExtrasHost::ToggleSpotlight()

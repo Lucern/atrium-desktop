@@ -414,7 +414,9 @@ void Spotlight::OpenRow(int row, bool reveal)
     switch (r.kind) {
     case Kind::App:
     case Kind::Setting:
-        if (!AppCatalog::Launch(r.app))
+        if (const std::wstring where = LocationOf(r); reveal && !where.empty())
+            Reveal(where);
+        else if (!AppCatalog::Launch(r.app))
             Log(L"spotlight: could not open %s", r.app.name.c_str());
         break;
     case Kind::Folder:
@@ -544,6 +546,37 @@ void Spotlight::Publish()
     surface_.SetRegion(glass);
 }
 
+std::wstring Spotlight::LocationOf(const Result& r)
+{
+    if (r.kind == Kind::File || r.kind == Kind::Folder)
+        return r.path;
+    if (r.kind != Kind::App)
+        return {};
+    // An app: its program, else its shortcut (a packaged app's id is no path). Asked while painting: no disk.
+    for (const std::wstring& p : {r.app.target, r.app.id})
+        if (p.size() > 2 && p[1] == L':' && p[2] == L'\\')
+            return p;
+    return {};
+}
+
+D2D1_RECT_F Spotlight::RevealButton(float rowTop) const
+{
+    const float mid = rowTop + kRowH / 2, right = w_ - kRowInset - 6;
+    return D2D1::RectF(right - 28, mid - 14, right, mid + 14);
+}
+
+bool Spotlight::OnReveal(POINT pt, int row) const
+{
+    if (row < 0 || row >= int(rows_.size()) || rows_[size_t(row)].header || LocationOf(results_[size_t(rows_[size_t(row)].result)]).empty())
+        return false;
+    float top = ListTop() - scroll_;
+    for (int i = 0; i < row; ++i)
+        top += rows_[size_t(i)].header ? kHeaderH : kRowH;
+    const float s = surface_.Scale(), x = float(pt.x) / s, y = float(pt.y) / s;
+    const D2D1_RECT_F b = RevealButton(top);
+    return x >= b.left && x < b.right && y >= b.top && y < b.bottom;
+}
+
 int Spotlight::RowAt(POINT pt) const
 {
     const float s = surface_.Scale(), x = float(pt.x) / s, y = float(pt.y) / s;
@@ -667,7 +700,15 @@ void Spotlight::PaintRows(Canvas& c, const Theme& t)
         const D2D1_COLOR_F ink = picked ? t.accentText : t.text;
         const D2D1_COLOR_F sub = picked ? Alpha(t.accentText, 0.75f) : t.subtext;
         const float iconL = kRowInset + 12;
-        PaintRowBody(c, t, r, D2D1::RectF(iconL, y, w_ - kRowInset - 14, y + h), ink, sub, picked);
+        // A result somewhere on disk, under the pointer or picked: a button at its end that shows where it is.
+        const bool reveal = (picked || int(i) == hover_) && !LocationOf(r).empty();
+        PaintRowBody(c, t, r, D2D1::RectF(iconL, y, w_ - kRowInset - (reveal ? 44 : 14), y + h), ink, sub, picked);
+        if (reveal) {
+            const D2D1_RECT_F b = RevealButton(y);
+            const bool on = revealHover_ && int(i) == hover_;
+            c.Fill(b, 14, picked ? Alpha(t.accentText, on ? 0.32f : 0.18f) : Alpha(t.text, on ? 0.16f : 0.08f));
+            c.Glyph(L"\uE8DA", b, 13, ink); // OpenFolderHorizontal
+        }
         y += h;
     }
 }
@@ -809,8 +850,9 @@ bool Spotlight::Message(UINT m, WPARAM w, LPARAM l, LRESULT& result)
             TRACKMOUSEEVENT tme{sizeof(tme), TME_LEAVE, surface_.Hwnd(), 0};
             tracking_ = TrackMouseEvent(&tme) != FALSE;
         }
-        if (const int row = RowAt(pt); row != hover_) {
+        if (const int row = RowAt(pt); row != hover_ || OnReveal(pt, row) != revealHover_) {
             hover_ = row;
+            revealHover_ = OnReveal(pt, row);
             surface_.Invalidate();
         }
         if (const int scope = ScopeAt(pt); scope != scopeHover_) {
@@ -822,6 +864,7 @@ bool Spotlight::Message(UINT m, WPARAM w, LPARAM l, LRESULT& result)
     case WM_MOUSELEAVE:
         tracking_ = false;
         scopeHover_ = -1;
+        revealHover_ = false;
         if (hover_ != -1) {
             hover_ = -1;
             surface_.Invalidate();
@@ -832,7 +875,7 @@ bool Spotlight::Message(UINT m, WPARAM w, LPARAM l, LRESULT& result)
             SetScope(Scope(scope + 1));
         else if (const int row = RowAt(pt); row >= 0) {
             sel_ = row;
-            OpenRow(row, (GetKeyState(VK_CONTROL) & 0x8000) != 0);
+            OpenRow(row, (GetKeyState(VK_CONTROL) & 0x8000) != 0 || OnReveal(pt, row)); // the button at its end: where it is
         }
         result = 0;
         return true;

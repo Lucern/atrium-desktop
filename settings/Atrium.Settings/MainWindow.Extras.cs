@@ -23,11 +23,12 @@ public sealed partial class MainWindow
     private Border? _npStage, _stStage, _lpStage, _spStage;
     private Canvas? _npCanvas, _stCanvas, _lpCanvas, _spCanvas;
     private ModuleScene? _npScene, _stScene, _lpScene, _spScene;
+    private ToggleTile? _npMenuBarSwitch, _spMenuBarSwitch; // MenuBarToggle
     private ToggleTile? _launchpadSwitch, _lpHideLabelsSwitch, _npSwitch, _npPausedSwitch, _stSwitch, _spSwitch, _spEnhancedSwitch;
     private TextBlock? _spEnhancedState;
     private Button? _spEnhancedUpdate;
     private bool _spEnhancedBusy;
-    private SegmentTrack? _lpLayout, _lpMaterial, _npMotion, _npRhythm, _stLayout, _stMax, _spShortcut;
+    private SegmentTrack? _lpLayout, _lpMaterial, _lpShortcut, _npMotion, _npRhythm, _stLayout, _stMax, _spShortcut;
     private StackItemsGroup? _stFoldersGroup, _stFilesGroup;
     private readonly ObservableCollection<StackItemVm> _stFolderVms = [];
     private readonly ObservableCollection<StackItemVm> _stFileVms = [];
@@ -84,7 +85,10 @@ public sealed partial class MainWindow
             tag => CurrentSettings.LaunchpadMaterial = tag);
         _lpLayout = Segments("launchpadlayout", [("Windowed", "window"), ("Full-screen", "fullscreen")],
             tag => CurrentSettings.LaunchpadLayout = tag);
-        _lpSide = Side("Launchpad", _launchpadSwitch, _lpHideLabelsSwitch, Row("Display mode", _lpLayout), Row("Material", _lpMaterial));
+        _lpShortcut = Segments("launchpadshortcut", [("Alt+`", "alt+backquote"), ("Alt+L", "alt+l"), ("Off", "off")],
+            tag => CurrentSettings.LaunchpadShortcut = tag);
+        _lpSide = Side("Launchpad", _launchpadSwitch, _lpHideLabelsSwitch, Row("Keyboard shortcut", _lpShortcut), Row("Display mode", _lpLayout),
+            Row("Material", _lpMaterial));
         InspectorStack.Children.Add(_npSide);
         InspectorStack.Children.Add(_stSide);
         InspectorStack.Children.Add(_lpSide);
@@ -99,7 +103,7 @@ public sealed partial class MainWindow
         // The bar's order, left to right: the start menu, Launchpad, the stack, then the tray's side.
         AddNavItem(LaunchpadPage, "\uF0E2", "Launchpad", "10");
         _spSide.RegisterPropertyChangedCallback(UIElement.VisibilityProperty, (_, _) => { if (_spSide.Visibility == Visibility.Visible) LoadExtras(); });
-        AddNavItem(SpotlightPage, "\uE721", "Spotlight", "17"); // under Launchpad
+        AddNavItem(SpotlightPage, "\uE721", "Spotlight", "17"); // under Launchpad, as on the bar
     }
 
     private StackPanel BuildSpotlightSide()
@@ -128,7 +132,8 @@ public sealed partial class MainWindow
         _spEnhancedUpdate = new Button { Content = Loc.T("Update the search service"), Visibility = Visibility.Collapsed, Margin = new Thickness(0, 0, 0, 6) };
         _spEnhancedUpdate.Click += OnEnhancedSearchUpdate;
         // the menu bar's magnifier is on the menu bar's page
-        return Side("Spotlight", _spSwitch, Row("Keyboard shortcut", _spShortcut), _spEnhancedSwitch, _spEnhancedUpdate);
+        _spMenuBarSwitch = MenuBarToggle("spotlight");
+        return Side("Spotlight", _spSwitch, _spMenuBarSwitch, Row("Keyboard shortcut", _spShortcut), _spEnhancedSwitch, _spEnhancedUpdate);
     }
 
     // The switch and its line from the service manager.
@@ -222,14 +227,14 @@ public sealed partial class MainWindow
         return (new StackPanel { Visibility = Visibility.Collapsed, Spacing = 10, Children = { stage } }, stage, canvas);
     }
 
-    // Beside the bar's other parts in the navigation, after the item tagged `after`.
+    // Among the features in the navigation, after the item tagged `after`.
     private void AddNavItem(int page, string glyph, string text, string after)
     {
         string localized = Loc.T(text);
         var item = new ListViewItem
         {
             Tag = page.ToString(System.Globalization.CultureInfo.InvariantCulture),
-            Content = new NavLabel { Glyph = glyph, Text = localized, Sub = true },
+            Content = new NavLabel { Glyph = glyph, Text = localized },
         };
         Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(item, localized);
         int index = Nav.Items.IndexOf(Nav.Items.OfType<ListViewItem>().FirstOrDefault(i => i.Tag as string == after));
@@ -245,7 +250,8 @@ public sealed partial class MainWindow
             tag => CurrentSettings.NowPlayingMotion = tag);
         _npRhythm = Segments("nowplayingrhythm", [("Follows the music", "live"), ("Steady animation", "loop")],
             tag => CurrentSettings.NowPlayingRhythm = tag);
-        return Side("Now Playing", _npSwitch, _npPausedSwitch, Row("Bars' rhythm", _npRhythm), Row("Bars' motion", _npMotion));
+        _npMenuBarSwitch = MenuBarToggle("nowplaying");
+        return Side("Now Playing", _npSwitch, _npMenuBarSwitch, _npPausedSwitch, Row("Bars' rhythm", _npRhythm), Row("Bars' motion", _npMotion));
     }
 
     private StackPanel BuildStacksSide()
@@ -370,6 +376,7 @@ public sealed partial class MainWindow
         _launchpadSwitch?.IsOn = s.ShowLaunchpad;
         _lpHideLabelsSwitch?.IsOn = s.LaunchpadHideLabels;
         Check(_lpLayout, s.LaunchpadLayout == "fullscreen" ? "fullscreen" : "window");
+        Check(_lpShortcut, s.LaunchpadShortcut is "alt+l" or "off" ? s.LaunchpadShortcut : "alt+backquote");
         Check(_lpMaterial, s.LaunchpadMaterial == "tint" ? "tint" : "bar");
         _npSwitch?.IsOn = s.ShowNowPlaying;
         _npPausedSwitch?.IsOn = s.NowPlayingShowPaused;

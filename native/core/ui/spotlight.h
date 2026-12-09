@@ -102,6 +102,11 @@ private:
     void Move(int delta);
     void OpenRow(int row, bool reveal);
     int RowAt(POINT pt) const;
+    // Where a result is on disk (a file, a folder, an app's program or shortcut); empty when nowhere (a
+    // packaged app, a setting). Such a row has a button at its end that shows it in File Explorer.
+    static std::wstring LocationOf(const Result& r);
+    D2D1_RECT_F RevealButton(float rowTop) const;
+    bool OnReveal(POINT pt, int row) const;
     void OutsideMouseDown(POINT screen);
     void Finish();
     void PlaceIme();
@@ -131,6 +136,7 @@ private:
     std::map<int, motion::Follow> scopeAnim_;
     std::vector<Row> rows_;
     int sel_ = -1, hover_ = -1;
+    bool revealHover_ = false; // the pointer is on hover_'s reveal button
     float scroll_ = 0;
     bool tracking_ = false;
     int mouseWatcherToken_ = 0;
