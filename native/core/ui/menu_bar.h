@@ -1,6 +1,7 @@
 // The menu bar at the top of the main display, after macOS's: Atrium at the left, where macOS has its
 // Apple menu (a click opens Atrium's settings), and on the right the entries chosen in menuBarItems
-// (input method, weather, Bluetooth, battery, network, the control centre, the clock), with the
+// (the tray, input method, weather, Bluetooth, battery, network, the control centre, now playing, the
+// clock: the bar's own entries in the bar's order, opening the same panels below it), with the
 // apps kept on it (menuBarApps) to their left: an app with a tray icon shows that icon as the tray
 // panel does (its live picture, the red dot while it waits for attention, its clicks and its menu),
 // others their app's icon. An app bar:
@@ -13,6 +14,7 @@
 
 #include "icon_image.h"
 #include "pinned_app.h"
+#include "render/music_bars.h"
 #include "shell/displays.h"
 #include "shell/weather.h"
 #include "status.h"
@@ -80,14 +82,20 @@ public:
     void SetStatus(const SystemStatus& status);
     void SetIme(const std::wstring& glyph);
     void SetWeatherLocation(const WeatherLocationOverride& location);
+    // Now playing (ExtrasHost): whether a player's session shows the entry, its level, and the track.
+    void SetMusic(std::shared_ptr<MusicFeed> feed, bool shown, std::wstring tip);
+    void WakeMusic(); // the music started again: its bars move
     void ReloadLanguage();
     // The bar's glass on screen (popups open below it), and an entry's ("#control", "#clock").
     RECT BarRect() const { return rect_; }
     RECT EntryRect(const std::wstring& key) const;
 
-    // The control centre, or its Wi-Fi or Bluetooth page alone (the network and Bluetooth entries).
-    std::function<void(RECT anchor, RECT bar)> onControl, onWifi, onBluetooth, onClock;
-    std::function<void()> onIme, onAtrium, onSettings, onFiles, onWeather, onSpotlight;
+    // The control centre, or its Wi-Fi, Bluetooth or weather page alone (the network, Bluetooth and weather entries).
+    std::function<void(RECT anchor, RECT bar)> onControl, onWifi, onBluetooth, onWeather, onClock, onTray, onNowPlaying;
+    std::function<void()> onIme, onAtrium, onSettings, onFiles, onSpotlight;
+    // The weather the entry shows, and when it changes (the weather page follows it).
+    const Weather& CurrentWeather() const { return weather_; }
+    std::function<void(const Weather& weather)> onWeatherChanged;
     std::function<void(const PinnedApp& app)> onApp; // a kept app: to its window, or started
     // A kept app's program (lower case; empty for a packaged app) and package family (lower case).
     std::function<std::pair<std::wstring, std::wstring>(const PinnedApp& app)> appIdentity;
@@ -133,6 +141,7 @@ private:
     void UpdateAppBar(bool on, bool reRegister = false);
     void ApplyBackdrop();
     void UpdateSources(); // the weather and the radios are read while their entries show
+    void WeatherChanged(); // a new reading from the weather source
     void StopRadios();
     void LoadAppIcons(); // the kept apps' icons, read on a worker
     int ItemAt(POINT px) const;
@@ -175,6 +184,11 @@ private:
     bool tracking_ = false;
     SystemStatus status_;
     std::wstring ime_;
+    std::shared_ptr<MusicFeed> musicFeed_;
+    bool musicShown_ = false;
+    std::wstring musicTip_;
+    MusicBars musicBars_;
+    double musicMs_ = 0; // the bars' last step (ClockMs)
     std::wstring clock_;
     HWINEVENTHOOK hooks_[2]{};
     winrt::com_ptr<IDWriteFactory> dwrite_; // measuring the titles

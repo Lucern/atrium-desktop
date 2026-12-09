@@ -1,5 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- The menu bar's inspector (MainWindow.MenuBar.cs wires it): on, its look, the entries it shows. -->
+<!-- The menu bar's inspector (MainWindow.MenuBar.cs wires it): on, its look, its titles at the left. The
+     entries on its right have their switches on their own pages (MenuBarToggles). -->
 <UserControl
     x:Class="Atrium.Settings.MenuBarInspector"
     xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
@@ -33,16 +34,8 @@
                               Note="Opens Windows' Settings." />
             <local:ToggleTile Tag="files" Title="Files" SwitchName="Files" Flat="True"
                               Note="Opens File Explorer." />
-            <local:ToggleTile Tag="ime" Title="Input method" SwitchName="Input method" Flat="True" />
-            <local:ToggleTile Tag="weather" Title="Weather" SwitchName="Weather" Flat="True" />
-            <local:ToggleTile Tag="bluetooth" Title="Bluetooth" SwitchName="Bluetooth" Flat="True" />
-            <local:ToggleTile Tag="battery" Title="Battery" SwitchName="Battery" Flat="True" />
-            <local:ToggleTile Tag="network" Title="Network" SwitchName="Network" Flat="True" />
-            <local:ToggleTile Tag="spotlight" Title="Spotlight" SwitchName="Spotlight" Flat="True"
-                              Note="A magnifier that opens Spotlight." />
-            <local:ToggleTile Tag="control" Title="Control centre" SwitchName="Control centre" Flat="True" />
-            <local:ToggleTile Tag="clock" Title="Date and time" SwitchName="Date and time" Flat="True"
-                              Note="Battery and Bluetooth only show where the computer has them. The weather is fetched every half hour while it shows." />
+            <TextBlock Style="{StaticResource FootnoteStyle}" TextWrapping="Wrap" Margin="0,8,0,0"
+                       Text="Weather, Bluetooth, battery and network are always on the menu bar (battery and Bluetooth where the computer has them). The tray, input method, Spotlight, status, now playing and time are turned on under “Show on the menu bar” on their own pages." />
         </StackPanel>
     </StackPanel>
 </UserControl>

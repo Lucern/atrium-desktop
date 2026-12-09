@@ -245,6 +245,26 @@ void MenuBar::Apply(bool on, MenuBarStyle style, const std::vector<std::wstring>
     Log(L"menubar: off");
 }
 
+void MenuBar::SetMusic(std::shared_ptr<MusicFeed> feed, bool shown, std::wstring tip)
+{
+    const bool relayout = shown != musicShown_;
+    musicFeed_ = std::move(feed);
+    musicShown_ = shown;
+    musicTip_ = std::move(tip);
+    if (!on_)
+        return;
+    if (relayout)
+        Layout();
+    UpdateHoverTip();
+    surface_.Invalidate();
+}
+
+void MenuBar::WakeMusic()
+{
+    if (on_ && musicShown_ && Shows(L"nowplaying"))
+        surface_.Invalidate();
+}
+
 bool MenuBar::Shows(const wchar_t* id) const { return std::ranges::find(shownItems_, id) != shownItems_.end(); }
 
 // The forecast is fetched, and the radios read, only while the bar shows their entries.
@@ -340,6 +360,18 @@ void MenuBar::SetIme(const std::wstring& glyph)
     if (glyph == ime_)
         return;
     ime_ = glyph;
+    if (on_) {
+        Layout();
+        surface_.Invalidate();
+    }
+}
+
+void MenuBar::WeatherChanged()
+{
+    if (weatherSource_)
+        weather_ = weatherSource_->Latest();
+    if (onWeatherChanged)
+        onWeatherChanged(weather_);
     if (on_) {
         Layout();
         surface_.Invalidate();
@@ -737,6 +769,8 @@ void MenuBar::Layout()
         r -= width;
     };
     entry(L"clock", std::ceil(TextWidth(clock_, false)) + 2 * kTitlePad);
+    if (musicShown_)
+        entry(L"nowplaying", kSlotW);
     entry(L"control", kSlotW);
     entry(L"spotlight", kSlotW);
     entry(L"network", kSlotW);
@@ -748,6 +782,7 @@ void MenuBar::Layout()
         entry(L"weather", 18 + 4 + std::ceil(TextWidth(Degrees(weather_.temp), false)) + 2 * kTitlePad);
     if (!ime_.empty())
         entry(L"ime", std::max(kSlotW, std::ceil(TextWidth(ime_, false)) + 2 * kTitlePad));
+    entry(L"tray", kSlotW);
     for (size_t i = appSlots_.size(); i-- > 0;) {
         items_.push_back({L"#app:" + std::to_wstring(i), r - kSlotW, r});
         r -= kSlotW;
@@ -783,6 +818,15 @@ void MenuBar::Paint(Canvas& c)
     D2D1_COLOR_F plate = adaptive ? c.theme.hover : light ? Rgba(0x000000, 0.14f) : Rgba(0xFFFFFF, 0.40f);
     if (adaptive)
         plate.a = std::min(1.f, plate.a * 2.f);
+    if (musicShown_ && musicFeed_ && Shows(L"nowplaying")) { // the bars move while the music plays
+        const double dt = musicMs_ > 0 ? c.now - musicMs_ : 0;
+        musicMs_ = c.now;
+        if (musicBars_.Step(musicFeed_->EffectivePeak(), musicFeed_->playing.load(std::memory_order_relaxed),
+                            musicFeed_->intensity.load(std::memory_order_relaxed), dt))
+            c.Continue();
+        else
+            musicMs_ = 0; // settled: the next frame starts afresh (WakeMusic)
+    }
     const float w = float(rect_.right - rect_.left) / scale_;
     if (look != MenuBarStyle::Transparent) // a hairline under the bar, as macOS draws it
         c.Fill(D2D1::RectF(0, kHeight - 0.5f, w, kHeight), 0, light ? Rgba(0x000000, 0.08f) : Rgba(0x000000, 0.35f));
@@ -870,6 +914,8 @@ void MenuBar::PaintApp(Canvas& c, size_t slot, float cx, float mid)
 
 std::wstring MenuBar::HoverTipTextFor(size_t itemIndex) const
 {
+    if (itemIndex < items_.size() && items_[itemIndex].key == L"#nowplaying")
+        return TrimTipText(musicTip_); // the track, as on the bar
     if (itemIndex >= items_.size() || !items_[itemIndex].key.starts_with(L"#app:"))
         return {};
     const size_t slot = std::stoul(items_[itemIndex].key.substr(5));
@@ -982,6 +1028,15 @@ void MenuBar::PaintEntry(Canvas& c, const Item& it, D2D1_COLOR_F ink)
         const float right = it.right - kTitlePad + 2;
         c.Battery(D2D1::RectF(right - kBatteryW, mid - kBatteryW / 4, right, mid + kBatteryW / 4), status_.batteryPercent, status_.charging, ink);
         c.Text(Percent(status_), D2D1::RectF(it.left, 0, right - kBatteryW - 5, kHeight), kPercentPx, ink, DWRITE_FONT_WEIGHT_MEDIUM, 2);
+    } else if (it.key == L"#tray") { // the bar's tray entry, pointing down to its panel
+        c.Glyph(L"\uE70D", glyph, kGlyphPx - 2, ink);
+    } else if (it.key == L"#nowplaying") { // the bar's five bars (BarExtrasPainter::DrawMusic), in the menu bar's ink
+        const float side = 16, bar = side * 0.11f, gap = side * 0.0925f;
+        float x = cx - (float(MusicBars::kCount) * bar + float(MusicBars::kCount - 1) * gap) / 2;
+        for (size_t i = 0; i < MusicBars::kCount; ++i, x += bar + gap) {
+            const float h = std::max(bar, side * musicBars_.Height(i));
+            c.Fill(D2D1::RectF(x, mid - h / 2, x + bar, mid + h / 2), bar / 2, ink);
+        }
     } else if (it.key == L"#spotlight") { // a magnifier, as macOS's
         c.Glyph(L"\uE721", glyph, kGlyphPx - 1, ink);
     } else if (it.key == L"#control") { // the control centre's two switches: light outlines, as macOS's
@@ -1025,12 +1080,7 @@ bool MenuBar::Message(UINT m, WPARAM w, LPARAM l, LRESULT& result)
         return false;
     }
     if (m == WeatherNotice() && WeatherNotice()) {
-        if (weatherSource_)
-            weather_ = weatherSource_->Latest();
-        if (on_) {
-            Layout();
-            surface_.Invalidate();
-        }
+        WeatherChanged();
         return true;
     }
     if (m == IconsNotice() && IconsNotice()) {
@@ -1196,10 +1246,14 @@ void MenuBar::Press(int index)
         onBluetooth(anchor, rect_);
     else if (key == L"#control" && onControl)
         onControl(anchor, rect_);
+    else if (key == L"#tray" && onTray)
+        onTray(anchor, rect_);
+    else if (key == L"#nowplaying" && onNowPlaying)
+        onNowPlaying(anchor, rect_);
     else if (key == L"#spotlight" && onSpotlight)
         onSpotlight();
     else if (key == L"#weather" && onWeather)
-        onWeather();
+        onWeather(anchor, rect_);
     else if (key == L"#ime" && onIme)
         onIme();
 }

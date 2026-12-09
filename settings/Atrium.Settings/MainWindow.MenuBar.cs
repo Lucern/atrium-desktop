@@ -42,8 +42,10 @@ public sealed partial class MenuBarAppVm : AppRowVm
     public void Remove() => _owner.RemoveMenuBarApp(this);
 }
 
-// The menu bar's page (native/core/ui/menu_bar.h): on, its look (menuBarStyle) and its right-hand
-// entries (menuBarItems), with a strip over a wallpaper that shows them as they will look.
+// The menu bar's page (native/core/ui/menu_bar.h): on, its look (menuBarStyle) and its titles at the left
+// (menuBarItems), with a strip over a wallpaper that shows it as it will look. Its right-hand entries are
+// switched on their features' pages, under “Show on the taskbar” (MenuBarToggles); weather, Bluetooth,
+// battery and network are always on it.
 public sealed partial class MainWindow
 {
     private readonly ObservableCollection<MenuBarAppVm> _menuBarApps = [];
@@ -83,8 +85,8 @@ public sealed partial class MainWindow
             "system" => SideMenuBar.MenuBarSystem,
             _ => SideMenuBar.MenuBarLight,
         }).IsChecked = true;
-        foreach (var child in SideMenuBar.MenuBarItemTiles.Children)
-            if (child is ToggleTile { Tag: string id } tile) tile.IsOn = CurrentSettings.MenuBarItems.Contains(id);
+        foreach (var tile in SideMenuBar.MenuBarItemTiles.Children.OfType<ToggleTile>().Concat(MenuBarFeatureToggles()))
+            if (tile.Tag is string id) tile.IsOn = CurrentSettings.MenuBarItems.Contains(id);
         RefreshMenuBarPreview();
     }
 
@@ -167,6 +169,24 @@ public sealed partial class MainWindow
         if (added) SyncMenuBarApps();
     }
 
+    // A feature's own “Show on the menu bar”, right under its “Show on the taskbar”: the tray, the input
+    // method, the status and the time (MainWindow.xaml), now playing and Spotlight (MainWindow.Extras.cs).
+    private ToggleTile MenuBarToggle(string id)
+    {
+        var tile = new ToggleTile
+        {
+            Title = Loc.T("Show on the menu bar"),
+            SwitchName = Loc.T("Show on the menu bar"),
+            Flat = true,
+            Tag = id,
+        };
+        tile.Toggled += OnMenuBarItemToggled;
+        return tile;
+    }
+
+    private IEnumerable<ToggleTile> MenuBarFeatureToggles() =>
+        new[] { TrayMenuBarSwitch, ImeMenuBarSwitch, StatusMenuBarSwitch, ClockMenuBarSwitch, _npMenuBarSwitch, _spMenuBarSwitch }.OfType<ToggleTile>();
+
     private void OnMenuBarToggled(object s, RoutedEventArgs e) => Set(x => x.MenuBar = SideMenuBar.MenuBarSwitch.IsOn);
 
     private void OnMenuBarStyleChecked(object s, RoutedEventArgs e)
@@ -176,9 +196,9 @@ public sealed partial class MainWindow
     }
 
     // On: the entry joins at its own place (the order is the menu bar's, not the order of the clicks).
-    private void OnMenuBarItemToggled(object s, RoutedEventArgs e)
+    internal void OnMenuBarItemToggled(object s, RoutedEventArgs e)
     {
-        if (s is not ToggleTile { Tag: string id } tile) return;
+        if (_loading || s is not ToggleTile { Tag: string id } tile) return;
         Set(x =>
         {
             var shown = new HashSet<string>(x.MenuBarItems);
@@ -192,6 +212,7 @@ public sealed partial class MainWindow
     {
         "bluetooth" => "\uE702",
         "spotlight" => "\uE721",
+        "tray" => "\uE70D",
         _ => "",
     };
 
@@ -257,6 +278,20 @@ public sealed partial class MainWindow
                 fan.Update(8, 6, 10, 3, ink, StatusGlyph.Fade(ink, 0.28));
                 return fan;
             case "control": return new ControlGlyph(14, ink) { VerticalAlignment = VerticalAlignment.Center };
+            case "nowplaying": // the five bars, at rest (MenuBar::PaintEntry)
+                var bars = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 1.5, VerticalAlignment = VerticalAlignment.Center };
+                foreach (double h in new[] { 0.58, 0.86, 1.0, 0.80, 0.52 })
+                {
+                    bars.Children.Add(new Border
+                    {
+                        Width = 1.8,
+                        Height = 14 * h,
+                        CornerRadius = new CornerRadius(0.9),
+                        Background = new SolidColorBrush(ink),
+                        VerticalAlignment = VerticalAlignment.Center,
+                    });
+                }
+                return bars;
             default:
                 return new FontIcon
                 {
