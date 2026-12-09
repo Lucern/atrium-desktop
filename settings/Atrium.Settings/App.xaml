@@ -535,6 +535,24 @@
                 </Setter>
             </Style>
             <!-- ============ Sidebar item: the chosen page is an accent capsule ============ -->
+            <!-- A section's title in the navigation: not an item (never selected, focused or clicked). -->
+            <Style x:Key="NavHeaderStyle" TargetType="ListViewItem">
+                <Setter Property="IsEnabled" Value="False" />
+                <Setter Property="IsTabStop" Value="False" />
+                <Setter Property="IsHitTestVisible" Value="False" />
+                <Setter Property="Padding" Value="12,16,12,4" />
+                <Setter Property="MinHeight" Value="0" />
+                <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+                <Setter Property="Template">
+                    <Setter.Value>
+                        <ControlTemplate TargetType="ListViewItem">
+                            <ContentPresenter Content="{TemplateBinding Content}" Padding="{TemplateBinding Padding}"
+                                              Foreground="{ThemeResource InkSecondaryBrush}" FontSize="12"
+                                              FontFamily="{StaticResource EmphasisFont}" />
+                        </ControlTemplate>
+                    </Setter.Value>
+                </Setter>
+            </Style>
             <Style x:Key="NavItemStyle" TargetType="ListViewItem">
                 <Setter Property="local:ContinuousCorners.Enabled" Value="True" />
                 <Setter Property="FocusVisualPrimaryBrush" Value="{StaticResource AccentBrush}" />

@@ -234,6 +234,7 @@ public sealed partial class MainWindow
         {
             if (entry is not ListViewItem item) continue;
             if (item.Content is NavLabel label) label.Text = Loc.T(label.Text);
+            else if (item.Content is TextBlock section) section.Text = Loc.T(section.Text); // a section's title
             string name = AutomationProperties.GetName(item);
             if (!string.IsNullOrEmpty(name)) AutomationProperties.SetName(item, Loc.T(name));
         }
