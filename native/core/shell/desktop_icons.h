@@ -1,8 +1,10 @@
 // Desktop icons kept clear of the bar (desktopIconsAvoid). The desktop's own view (IFolderView, the
 // documented way in, as shell_launch reaches it) is read on a thread of its own: an icon in a cell that
 // the bar may cover moves, with those after it in the desktop's order, to the next free cells of its
-// grid. Only when one is there; icons before it, and the user's own layout further on, stay. With
-// "Auto arrange icons" on the desktop places them itself and nothing is moved.
+// grid. Only when one is there; icons before it, and the user's own layout further on, stay.
+// With "Auto arrange icons" on, the desktop would put them back: Atrium arranges them instead, as the
+// desktop does (packed column by column in its sort order) but around the bar, with the desktop's own
+// auto arrange off meanwhile; it is turned on again when this is off, or Atrium exits.
 #pragma once
 
 #include "bar_edge.h"
@@ -42,6 +44,12 @@ bool InferIconGrid(const std::vector<POINT>& icons, SIZE spacing, const RECT& ar
 // needs to move, or when the cells left cannot hold them all (the desktop is full).
 std::vector<std::pair<size_t, POINT>> AvoidingPlaces(const std::vector<POINT>& icons, const IconGrid& grid, const RECT& blocked);
 
+// Places for the icons `order` names (indices into `icons`, in the desktop's order) packed column by
+// column into `grid`'s cells, those touching `blocked` left free, as auto arrange would. Only icons
+// whose place changes; those beyond the last cell stay.
+std::vector<std::pair<size_t, POINT>> PackedPlaces(const std::vector<POINT>& icons, const std::vector<size_t>& order, const IconGrid& grid,
+                                                   const RECT& blocked);
+
 class DesktopIconAvoider {
 public:
     DesktopIconAvoider();
@@ -55,13 +63,15 @@ public:
 
 private:
     void Run();
-    void Pass(const std::vector<RECT>& blocked);
+    // resort: take the desktop's sort order again (a file came or went, the settings changed).
+    void Pass(const std::vector<RECT>& blocked, bool resort);
+    void GiveBackAutoArrange();
 
     std::mutex mu_;
     std::vector<RECT> blocked_;
     bool stop_ = false;
     HANDLE wake_ = nullptr; // auto-reset: Set, or the end
-    bool arrangeLogged_ = false;
+    bool arranging_ = false; // the desktop's auto arrange is off: Atrium arranges (worker thread)
     int movedLogged_ = 0;
     std::thread thread_;
 };

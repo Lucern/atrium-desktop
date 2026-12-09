@@ -1,6 +1,7 @@
 #include "shell/desktop_icons.h"
 
 #include "log.h"
+#include "settings.h"
 
 #include <exdisp.h>
 #include <objbase.h>
@@ -23,6 +24,45 @@ constexpr DWORD kSettleMs = 700;   // after a file comes to the desktop: Explore
 bool Overlaps(const RECT& a, const RECT& b) { return a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom; }
 
 LONG FloorDiv(LONG a, LONG b) { return a >= 0 ? a / b : -((-a + b - 1) / b); }
+
+// A grid's cells, numbered column by column (the desktop's order), and which the bar may cover.
+struct Cells {
+    const IconGrid& grid;
+    RECT blocked;
+    LONG cols = 0, rows = 0;
+    Cells(const IconGrid& g, const RECT& b) : grid(g), blocked(b)
+    {
+        if (g.spacing.cx > 0 && g.spacing.cy > 0) {
+            cols = std::max<LONG>(0, (g.area.right - g.origin.x) / g.spacing.cx);
+            rows = std::max<LONG>(0, (g.area.bottom - g.origin.y) / g.spacing.cy);
+        }
+    }
+    LONG Count() const { return cols * rows; }
+    RECT Rect(LONG cell) const
+    {
+        const LONG c = cell / rows, r = cell % rows, sx = grid.spacing.cx, sy = grid.spacing.cy;
+        return RECT{grid.origin.x + c * sx, grid.origin.y + r * sy, grid.origin.x + (c + 1) * sx, grid.origin.y + (r + 1) * sy};
+    }
+    POINT Corner(LONG cell) const
+    {
+        const RECT r = Rect(cell);
+        return POINT{r.left, r.top};
+    }
+    bool Blocked(LONG cell) const { return Overlaps(Rect(cell), blocked); }
+    // The cell an icon at `p` is in; -1 off the grid.
+    LONG Of(POINT p) const
+    {
+        if (Count() <= 0)
+            return -1;
+        const LONG c = LONG(std::lround(double(p.x - grid.origin.x) / grid.spacing.cx));
+        const LONG r = LONG(std::lround(double(p.y - grid.origin.y) / grid.spacing.cy));
+        return c >= 0 && c < cols && r >= 0 && r < rows ? c * rows + r : -1;
+    }
+};
+
+// While Atrium arranges the desktop in its stead, a mark in the data directory: auto arrange is
+// given back on the next start should Atrium end without doing so.
+std::wstring ArrangingMark() { return DataDirectory() + L"\\desktop-icons-arranging"; }
 
 // The desktop's folder view, through the shell's own window list.
 winrt::com_ptr<IFolderView2> DesktopView(HWND& listView)
@@ -93,45 +133,67 @@ bool InferIconGrid(const std::vector<POINT>& icons, SIZE spacing, const RECT& ar
 std::vector<std::pair<size_t, POINT>> AvoidingPlaces(const std::vector<POINT>& icons, const IconGrid& grid, const RECT& blocked)
 {
     std::vector<std::pair<size_t, POINT>> moves;
-    const LONG sx = grid.spacing.cx, sy = grid.spacing.cy;
-    if (sx <= 0 || sy <= 0)
-        return moves;
-    const LONG cols = std::max<LONG>(0, (grid.area.right - grid.origin.x) / sx), rows = std::max<LONG>(0, (grid.area.bottom - grid.origin.y) / sy);
-    const LONG cells = cols * rows;
-    if (cells <= 0)
-        return moves;
-    auto cellRect = [&](LONG cell) {
-        const LONG c = cell / rows, r = cell % rows;
-        return RECT{grid.origin.x + c * sx, grid.origin.y + r * sy, grid.origin.x + (c + 1) * sx, grid.origin.y + (r + 1) * sy};
-    };
-    auto isBlocked = [&](LONG cell) { return Overlaps(cellRect(cell), blocked); };
-
+    const Cells cells(grid, blocked);
     // The icons on the grid, in the desktop's order (column by column).
     std::vector<std::pair<LONG, size_t>> order;
-    for (size_t i = 0; i < icons.size(); ++i) {
-        const LONG c = LONG(std::lround(double(icons[i].x - grid.origin.x) / sx)), r = LONG(std::lround(double(icons[i].y - grid.origin.y) / sy));
-        if (c >= 0 && c < cols && r >= 0 && r < rows)
-            order.emplace_back(c * rows + r, i);
-    }
+    for (size_t i = 0; i < icons.size(); ++i)
+        if (const LONG cell = cells.Of(icons[i]); cell >= 0)
+            order.emplace_back(cell, i);
     std::ranges::stable_sort(order, {}, &std::pair<LONG, size_t>::first);
-    const auto first = std::ranges::find_if(order, [&](const auto& o) { return isBlocked(o.first); });
+    const auto first = std::ranges::find_if(order, [&](const auto& o) { return cells.Blocked(o.first); });
     if (first == order.end())
         return moves;
     LONG taken = -1;
     for (auto it = first; it != order.end(); ++it) {
         LONG cell = std::max(it->first, taken + 1);
-        while (cell < cells && isBlocked(cell))
+        while (cell < cells.Count() && cells.Blocked(cell))
             ++cell;
-        if (cell >= cells)
+        if (cell >= cells.Count())
             return {}; // no room for them all: moving some would put two in a cell
         taken = cell;
-        if (cell != it->first) {
-            const RECT r = cellRect(cell);
-            moves.emplace_back(it->second, POINT{r.left, r.top});
-        }
+        if (cell != it->first)
+            moves.emplace_back(it->second, cells.Corner(cell));
     }
     return moves;
 }
+
+std::vector<std::pair<size_t, POINT>> PackedPlaces(const std::vector<POINT>& icons, const std::vector<size_t>& order, const IconGrid& grid, const RECT& blocked)
+{
+    std::vector<std::pair<size_t, POINT>> moves;
+    const Cells cells(grid, blocked);
+    LONG cell = 0;
+    for (const size_t i : order) {
+        while (cell < cells.Count() && cells.Blocked(cell))
+            ++cell;
+        if (cell >= cells.Count())
+            break;
+        const POINT to = cells.Corner(cell++);
+        if (to.x != icons[i].x || to.y != icons[i].y)
+            moves.emplace_back(i, to);
+    }
+    return moves;
+}
+
+namespace {
+
+// While Atrium arranges: `area`'s icons in order (the desktop's sort order, else where they are),
+// packed around the bar.
+std::vector<std::pair<size_t, POINT>> ArrangedPlaces(const std::vector<POINT>& places, const IconGrid& grid, const RECT& strip, const RECT& area, bool sorted)
+{
+    const Cells cells(grid, strip);
+    std::vector<std::pair<LONG, size_t>> order;
+    for (size_t i = 0; i < places.size(); ++i)
+        if (PtInRect(&area, places[i]))
+            order.emplace_back(sorted ? LONG(i) : cells.Of(places[i]), i);
+    std::ranges::stable_sort(order, {}, &std::pair<LONG, size_t>::first);
+    std::vector<size_t> indices;
+    indices.reserve(order.size());
+    for (const auto& o : order)
+        indices.push_back(o.second);
+    return PackedPlaces(places, indices, grid, strip);
+}
+
+} // namespace
 
 DesktopIconAvoider::DesktopIconAvoider() : wake_(CreateEventW(nullptr, FALSE, FALSE, nullptr))
 {
@@ -153,6 +215,9 @@ void DesktopIconAvoider::Set(std::vector<RECT> blocked)
 {
     {
         std::lock_guard g(mu_);
+        // Settings come often (a slider dragged in the settings app); only a new strip is looked at.
+        if (std::ranges::equal(blocked, blocked_, [](const RECT& a, const RECT& b) { return EqualRect(&a, &b) != FALSE; }))
+            return;
         blocked_ = std::move(blocked);
     }
     SetEvent(wake_);
@@ -172,6 +237,7 @@ void DesktopIconAvoider::Run()
         }
         CoTaskMemFree(path);
     }
+    arranging_ = GetFileAttributesW(ArrangingMark().c_str()) != INVALID_FILE_ATTRIBUTES; // an end without giving it back
     std::vector<RECT> blocked;
     for (;;) {
         const DWORD r = WaitForMultipleObjects(DWORD(waits.size()), waits.data(), FALSE, blocked.empty() ? INFINITE : kRecheckMs);
@@ -186,32 +252,59 @@ void DesktopIconAvoider::Run()
             blocked = blocked_;
         }
         if (!blocked.empty())
-            Pass(blocked);
+            Pass(blocked, r != WAIT_TIMEOUT);
+        else if (arranging_)
+            GiveBackAutoArrange();
     }
+    if (arranging_)
+        GiveBackAutoArrange(); // Atrium ends: the desktop arranges its icons itself again
     for (size_t i = 1; i < waits.size(); ++i)
         FindCloseChangeNotification(waits[i]);
     if (SUCCEEDED(co))
         CoUninitialize();
 }
 
-void DesktopIconAvoider::Pass(const std::vector<RECT>& blocked)
+void DesktopIconAvoider::GiveBackAutoArrange()
+{
+    HWND listView = nullptr;
+    if (const auto view = DesktopView(listView)) {
+        const HRESULT hr = view->SetCurrentFolderFlags(FWF_AUTOARRANGE, FWF_AUTOARRANGE);
+        Log(L"desktop icons: auto arrange given back to the desktop (0x%08X)", unsigned(hr));
+    }
+    DeleteFileW(ArrangingMark().c_str());
+    arranging_ = false;
+}
+
+void DesktopIconAvoider::Pass(const std::vector<RECT>& blocked, bool resort)
 {
     HWND listView = nullptr;
     const auto view = DesktopView(listView);
     if (!view)
         return;
     DWORD flags = 0;
-    if (SUCCEEDED(view->GetCurrentFolderFlags(&flags)) && (flags & FWF_AUTOARRANGE)) {
-        if (!std::exchange(arrangeLogged_, true))
-            Log(L"desktop icons: auto arrange is on, the desktop places them itself");
+    if (FAILED(view->GetCurrentFolderFlags(&flags)))
         return;
+    bool autoArrange = (flags & FWF_AUTOARRANGE) != 0;
+    if (autoArrange && !arranging_) {
+        // Atrium arranges in its stead from now on (and says so, should it end without giving it back).
+        if (const HANDLE mark = CreateFileW(ArrangingMark().c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+            mark != INVALID_HANDLE_VALUE)
+            CloseHandle(mark);
+        arranging_ = true;
+        Log(L"desktop icons: auto arrange is on; Atrium arranges them around the bar instead");
     }
-    arrangeLogged_ = false;
+    if (arranging_ && resort && !autoArrange)
+        autoArrange = SUCCEEDED(view->SetCurrentFolderFlags(FWF_AUTOARRANGE, FWF_AUTOARRANGE)); // the desktop sorts them once more
     POINT spacing{};
     if (FAILED(view->GetSpacing(&spacing)) || spacing.x <= 0 || spacing.y <= 0)
         return;
+    // Arranged by the desktop just now: its view order is its sort order. Otherwise the order is where
+    // they are (column by column), as AvoidingPlaces and the packing read it.
+    const bool sorted = arranging_ && autoArrange;
     winrt::com_ptr<IEnumIDList> items;
-    if (FAILED(view->Items(SVGIO_ALLVIEW, IID_PPV_ARGS(items.put()))) || !items)
+    if (FAILED(view->Items(SVGIO_ALLVIEW | (sorted ? SVGIO_FLAG_VIEWORDER : 0), IID_PPV_ARGS(items.put()))) || !items)
+        return;
+    if (arranging_ && autoArrange && FAILED(view->SetCurrentFolderFlags(FWF_AUTOARRANGE, 0)))
         return;
     // The view's positions are its window's client coordinates.
     POINT client{};
@@ -235,7 +328,8 @@ void DesktopIconAvoider::Pass(const std::vector<RECT>& blocked)
         IconGrid grid;
         if (!InferIconGrid(places, SIZE{spacing.x, spacing.y}, mi.rcWork, grid))
             continue;
-        for (const auto& [i, place] : AvoidingPlaces(places, grid, strip)) {
+        const auto moves = arranging_ ? ArrangedPlaces(places, grid, strip, mi.rcWork, sorted) : AvoidingPlaces(places, grid, strip);
+        for (const auto& [i, place] : moves) {
             moved.push_back(pidls[i].pidl);
             to.push_back({place.x - client.x, place.y - client.y});
             places[i] = place;

@@ -97,6 +97,26 @@ TEST(DesktopIconsTest, OnlyTheCoveredColumnsGiveWay)
     EXPECT_TRUE(Same(MovedTo(moves, 10), Cell(10, 0))) << "the covered icon takes the next free cell after its own";
 }
 
+TEST(DesktopIconsTest, PackedAroundTheBarAsAutoArrangeWould)
+{
+    // The desktop's sort order is not where they are: the third icon sorts first.
+    const RECT strip{0, 1000, 1920, 1080};
+    auto icons = Filled(12);
+    std::vector<size_t> order{2, 0, 1};
+    for (size_t i = 3; i < icons.size(); ++i)
+        order.push_back(i);
+    const auto moves = PackedPlaces(icons, order, Grid(), strip);
+    EXPECT_TRUE(Same(MovedTo(moves, 2), Cell(0, 0))) << "in the sort order";
+    EXPECT_TRUE(Same(MovedTo(moves, 0), Cell(0, 1)));
+    EXPECT_TRUE(Same(MovedTo(moves, 1), Cell(0, 2)));
+    EXPECT_TRUE(Same(MovedTo(moves, 3), POINT{-1, -1})) << "already where it belongs";
+    EXPECT_TRUE(Same(MovedTo(moves, 9), Cell(1, 0))) << "nine to a column, the bottom row free";
+    EXPECT_TRUE(Same(MovedTo(moves, 11), Cell(1, 2)));
+    const auto gaps = PackedPlaces({Cell(0, 0), Cell(0, 5)}, {0, 1}, Grid(), strip);
+    ASSERT_EQ(gaps.size(), 1u);
+    EXPECT_TRUE(Same(gaps[0].second, Cell(0, 1))) << "gaps close, as auto arrange closes them";
+}
+
 TEST(DesktopIconsTest, NothingMovesWhenTheDesktopIsFull)
 {
     const IconGrid grid{POINT{0, 0}, SIZE{100, 100}, RECT{0, 0, 200, 200}}; // 2 x 2 cells
