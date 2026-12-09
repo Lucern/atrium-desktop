@@ -3,6 +3,7 @@
 // protocol (docs/SETTINGS-PROTOCOL.md). Lengths are in DIP.
 #pragma once
 
+#include "control_rows.h"
 #include "pinned_app.h"
 #include "stage_excluded.h"
 
@@ -15,12 +16,12 @@
 
 namespace atrium {
 
-// The menu bar's entries (menuBarItems): Atrium at its left, then those on its right, from the left.
-inline constexpr const wchar_t* kMenuBarItems[] = {L"atrium",  L"settings", L"files",     L"ime",     L"weather", L"bluetooth",
-                                                   L"battery", L"network",  L"spotlight", L"control", L"clock"};
-
-// The control centre's optional modules (controlModules), in the settings app's order.
-inline constexpr const wchar_t* kControlModules[] = {L"stage", L"energysaver", L"darkmode", L"hotspot", L"dnd", L"airplane"};
+// The menu bar's entries (menuBarItems): Atrium at its left, then those on its right, from the left, in
+// the bar's order where the bar has them (the tray, the input method, the status, now playing, the clock).
+inline constexpr const wchar_t* kMenuBarItems[] = {L"atrium",  L"settings", L"files",     L"tray",    L"ime",        L"weather", L"bluetooth",
+                                                   L"battery", L"network",  L"spotlight", L"control", L"nowplaying", L"clock"};
+// Always on it: the system's own state (no switch for them).
+inline constexpr const wchar_t* kMenuBarFixedItems[] = {L"weather", L"bluetooth", L"battery", L"network"};
 
 // One glass material: what a preset sets. Settings keeps the global one in its own fields.
 struct Material {
@@ -96,6 +97,7 @@ struct Settings {
     bool showRunning = true;
     bool showLaunchpad = true;       // the Launchpad entry next to the start logo
     std::wstring launchpadMaterial = L"bar"; // bar: the bar's glass | tint: the glass under a black veil
+    std::wstring launchpadShortcut = L"alt+backquote"; // alt+backquote (Alt+`) | alt+l | off: what opens it from the keyboard
     std::wstring launchpadLayout = L"window"; // window: a window in the middle | fullscreen: the whole screen, as macOS
     bool launchpadHideLabels = false; // hide app/folder names under Launchpad tiles
     // Spotlight (ui/spotlight.h): a field that finds apps, Windows' settings, files and folders.
@@ -130,7 +132,8 @@ struct Settings {
     std::wstring menuBarStyle = L"light";
     std::vector<std::wstring> menuBarItems{std::begin(kMenuBarItems), std::end(kMenuBarItems)}; // shown on its right (kMenuBarItems)
     std::vector<PinnedApp> menuBarApps; // apps kept on the menu bar, left of its entries (max 16)
-    std::vector<std::wstring> controlModules{L"stage"}; // the control centre's optional modules, in order (kControlModules)
+    std::vector<std::wstring> controlRows{L"wide:stage"}; // the control centre's optional modules in rows (control_rows.h)
+    int controlButtonSize = 60; // a round button's diameter there, DIP (56..70; its row is 70 tall)
     // One Dock, summoned at another display's bottom edge, as on macOS.
     std::wstring dockDisplayMode = L"follow"; // follow (at the active display) | primary | fixed | all
     double dockDisplayDelay = 450;   // milliseconds at another display's bottom edge (100..2000)

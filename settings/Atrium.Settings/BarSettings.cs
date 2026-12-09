@@ -78,6 +78,7 @@ internal sealed partial class BarSettings
     public bool ShowLaunchpad { get; set; } = true;
     public string LaunchpadMaterial { get; set; } = "bar"; // bar | tint
     public string LaunchpadLayout { get; set; } = "window"; // window | fullscreen
+    public string LaunchpadShortcut { get; set; } = "alt+backquote"; // alt+backquote (Alt+`) | alt+l | off
     public bool LaunchpadHideLabels { get; set; }      // hide app/folder names under Launchpad tiles
     public bool Spotlight { get; set; } = true;            // Spotlight: apps, settings, files and folders
     public string SpotlightShortcut { get; set; } = "alt+space"; // alt+space | ctrl+space | off
@@ -103,15 +104,20 @@ internal sealed partial class BarSettings
     public string StatusStyle { get; set; } = "ring"; // ring | icons (network, volume, battery as on the Windows taskbar)
     public bool MenuBar { get; set; }                        // the menu bar at the top of the main display
     public string MenuBarStyle { get; set; } = "light";      // light | dark | transparent | system (Windows' light or dark)
-    // The menu bar's entries on its right, in this order; kMenuBarItems in native/core/settings.h.
+    // The menu bar's entries, in this order; kMenuBarItems in native/core/settings.h. The fixed ones are always on it.
     public static readonly string[] MenuBarItemIds =
-        ["atrium", "settings", "files", "ime", "weather", "bluetooth", "battery", "network", "spotlight", "control", "clock"];
+        ["atrium", "settings", "files", "tray", "ime", "weather", "bluetooth", "battery", "network", "spotlight", "control", "nowplaying", "clock"];
+    public static readonly string[] MenuBarFixedItemIds = ["weather", "bluetooth", "battery", "network"];
     public List<string> MenuBarItems { get; set; } = [.. MenuBarItemIds];
     public const int MaxMenuBarApps = 16;
     public List<PinnedApp> MenuBarApps { get; set; } = []; // apps kept on the menu bar, left of its entries
-    // The control centre's optional modules, in order; kControlModules in native/core/settings.h.
-    public static readonly string[] ControlModuleIds = ["stage", "energysaver", "darkmode", "hotspot", "dnd", "airplane"];
-    public List<string> ControlModules { get; set; } = ["stage"];
+    // The control centre's optional modules; kControlModules in native/core/control_rows.h. The switches, then the actions.
+    public static readonly string[] ControlModuleIds =
+        ["stage", "energysaver", "darkmode", "hotspot", "dnd", "airplane", "hideicons", "screenshot", "record", "calculator", "settings"];
+    public static readonly string[] ControlActionIds = ["screenshot", "record", "calculator", "settings"];
+    // The modules in rows (ControlRows.cs): "layout:id,id,…".
+    public List<string> ControlRows { get; set; } = ["wide:stage"];
+    public int ControlButtonSize { get; set; } = 60; // a round button's diameter, DIP (56..70)
     public string DockDisplayMode { get; set; } = "follow"; // primary | follow | fixed | all
     public double DockDisplayDelay { get; set; } = 450; // milliseconds at another display's bottom edge
     public string DockDisplay { get; set; } = "";
@@ -250,7 +256,7 @@ internal sealed partial class BarSettings
         copy.NowPlayingApps = [.. NowPlayingApps];
         copy.FolderStacks = [.. FolderStacks];
         copy.FolderStackFiles = [.. FolderStackFiles];
-        copy.ControlModules = [.. ControlModules];
+        copy.ControlRows = [.. ControlRows];
         copy.MenuBarItems = [.. MenuBarItems];
         copy.MenuBarApps = [.. MenuBarApps];
         return copy;
@@ -273,7 +279,8 @@ internal sealed partial class BarSettings
         StartHideLabels == o.StartHideLabels && StartSize == o.StartSize && StartIcon == o.StartIcon &&
         ShowStatus == o.ShowStatus && ShowNotifications == o.ShowNotifications && ShowDesktop == o.ShowDesktop &&
         ShowRunning == o.ShowRunning && ShowLaunchpad == o.ShowLaunchpad &&
-        LaunchpadMaterial == o.LaunchpadMaterial && LaunchpadLayout == o.LaunchpadLayout && LaunchpadHideLabels == o.LaunchpadHideLabels &&
+        LaunchpadMaterial == o.LaunchpadMaterial && LaunchpadLayout == o.LaunchpadLayout &&
+        LaunchpadShortcut == o.LaunchpadShortcut && LaunchpadHideLabels == o.LaunchpadHideLabels &&
         Spotlight == o.Spotlight && SpotlightShortcut == o.SpotlightShortcut &&
         ShowNowPlaying == o.ShowNowPlaying &&
         NowPlayingShowPaused == o.NowPlayingShowPaused && NowPlayingMotion == o.NowPlayingMotion && NowPlayingRhythm == o.NowPlayingRhythm &&
@@ -287,7 +294,7 @@ internal sealed partial class BarSettings
         DesktopIconsAvoid == o.DesktopIconsAvoid &&
         BarEdge == o.BarEdge && StatusStyle == o.StatusStyle && MenuBar == o.MenuBar && MenuBarStyle == o.MenuBarStyle &&
         MenuBarItems.SequenceEqual(o.MenuBarItems) && MenuBarApps.SequenceEqual(o.MenuBarApps) &&
-        ControlModules.SequenceEqual(o.ControlModules) && NotifyTimeout == o.NotifyTimeout &&
+        ControlRows.SequenceEqual(o.ControlRows) && ControlButtonSize == o.ControlButtonSize && NotifyTimeout == o.NotifyTimeout &&
         NotifyAlways == o.NotifyAlways &&
         NotifyHideBody == o.NotifyHideBody && NotifyFullscreen == o.NotifyFullscreen &&
         ImeStatus == o.ImeStatus && ImeBubble == o.ImeBubble &&

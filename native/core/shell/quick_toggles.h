@@ -35,4 +35,8 @@ std::optional<bool> ReadAirplaneMode();
 bool SetAirplaneMode(bool on);
 bool ReadAirplaneModeFast();
 
+// The desktop's icons hidden (Explorer's View > Show desktop icons off), as Explorer's own menu does it.
+std::optional<bool> ReadDesktopIconsHidden();
+bool SetDesktopIconsHidden(bool hidden);
+
 } // namespace atrium

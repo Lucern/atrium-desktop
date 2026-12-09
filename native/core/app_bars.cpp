@@ -160,7 +160,7 @@ void ApplyDesktopAndSystemSettings(const Settings& s)
     g_app.genie->SetEnabled(s.genieMinimize && s.bar);
     g_app.preview->SetPeek(s.windowPeek);
     g_app.control->SetStage(g_app.userSettings.stageManager, s.stageOnRight);
-    g_app.control->SetModules(s.controlModules);
+    g_app.control->SetModules(s.controlRows, s.controlButtonSize);
     g_app.widgets->SetMaterial(s.widgetMaterial == L"dusk"  ? WidgetMaterial::Dusk :
                                s.widgetMaterial == L"color" ? WidgetMaterial::Color :
                                                               WidgetMaterial::Glass);
@@ -1008,6 +1008,25 @@ void InitializeMenuBar(HINSTANCE instance)
     bar.onWifi = control(ControlCenter::Panel::Wifi);
     bar.onBluetooth = control(ControlCenter::Panel::Bluetooth);
     bar.onClock = [](RECT anchor, RECT strip) { TogglePanel(*g_app.calendar, [&] { g_app.calendar->Open(anchor, strip); }); };
+    // The bar's tray and now-playing entries: the same panel and card, below the menu bar.
+    bar.onTray = [](RECT anchor, RECT strip) {
+        if (g_app.trayPanel)
+            TogglePanel(*g_app.trayPanel, [&] { g_app.trayPanel->Open(anchor, strip, GetForegroundWindow()); });
+    };
+    bar.onNowPlaying = [](RECT anchor, RECT strip) {
+        if (g_app.extras)
+            g_app.extras->ToggleNowPlaying(anchor, strip);
+    };
+    if (g_app.extras)
+        g_app.extras->SetMenuMusic(
+            [](const std::shared_ptr<MusicFeed>& feed, bool shown, const std::wstring& tip) {
+                if (g_app.menuBar)
+                    g_app.menuBar->SetMusic(feed, shown, tip);
+            },
+            [] {
+                if (g_app.menuBar)
+                    g_app.menuBar->WakeMusic();
+            });
     bar.onAtrium = [] { OpenSettings(); }; // as macOS's apple menu opens the system's settings
     bar.onApp = OpenKeptApp;
     bar.appIdentity = KeptAppIdentity;
@@ -1028,12 +1047,12 @@ void InitializeMenuBar(HINSTANCE instance)
         req.kind = LaunchTargetKind::Uri;
         ShellLaunchAsync(std::move(req));
     };
-    bar.onWeather = [] { // Windows' Weather (MSN Weather)
-        LaunchRequest req;
-        req.target = L"bingweather:";
-        req.kind = LaunchTargetKind::Uri;
-        ShellLaunchAsync(std::move(req));
+    // The weather's own page (the centre's glass), which opens Windows' Weather (MSN Weather) at its foot.
+    bar.onWeather = [](RECT anchor, RECT strip) {
+        g_app.control->SetWeather(g_app.menuBar->CurrentWeather());
+        TogglePanel(*g_app.control, [&] { g_app.control->Open(anchor, strip, ControlCenter::Panel::Weather); });
     };
+    bar.onWeatherChanged = [](const Weather& weather) { g_app.control->SetWeather(weather); };
     bar.onSpotlight = [] {
         if (g_app.extras)
             g_app.extras->ToggleSpotlight();
@@ -1047,7 +1066,8 @@ void InitializeMenuBar(HINSTANCE instance)
     bar.onIme = ToggleIme;
     bar.keepShown = [] {
         return g_app.control->Visible() || g_app.calendar->Visible() ||
-               (g_app.trayPanel && (g_app.trayPanel->Visible() || g_app.trayPanel->MenuSessionActive())) || g_app.menu->Visible();
+               (g_app.trayPanel && (g_app.trayPanel->Visible() || g_app.trayPanel->MenuSessionActive())) || g_app.menu->Visible() ||
+               (g_app.extras && g_app.extras->AnyPopupVisible());
     };
     bar.SetStatus(g_app.lastStatus);
 }

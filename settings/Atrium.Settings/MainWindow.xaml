@@ -40,26 +40,24 @@
             <Grid x:Name="NavHost">
                 <ListView x:Name="Nav" SelectionMode="Single" SelectionChanged="OnNavChanged" Padding="0,0,12,0"
                           AutomationProperties.Name="Navigation" ItemContainerStyle="{StaticResource NavItemStyle}">
+                    <!-- Sections: the glass and its shape; the bar's features in the bar's order, left to right (Launchpad,
+                         Spotlight, File Stacks and Now Playing are added by MainWindow.Extras.cs); the modules; the rest. -->
+                    <ListViewItem Style="{StaticResource NavHeaderStyle}" Padding="12,2,12,4"><TextBlock Text="Appearance" /></ListViewItem>
                     <ListViewItem Tag="0" AutomationProperties.Name="Material"><local:NavLabel Glyph="&#xE790;" Text="Material" /></ListViewItem>
                     <ListViewItem Tag="1" AutomationProperties.Name="Shape"><local:NavLabel Glyph="&#xE7C9;" Text="Shape" /></ListViewItem>
+                    <ListViewItem Style="{StaticResource NavHeaderStyle}"><TextBlock Text="Features" /></ListViewItem>
+                    <ListViewItem Tag="10" AutomationProperties.Name="Start menu"><local:NavLabel Glyph="&#xE8FC;" Text="Start menu" /></ListViewItem>
+                    <ListViewItem Tag="11" AutomationProperties.Name="Tray"><local:NavLabel Glyph="&#xE70E;" Text="Tray" /></ListViewItem>
+                    <ListViewItem Tag="14" AutomationProperties.Name="Input method"><local:NavLabel Glyph="&#xE765;" Text="Input method" /></ListViewItem>
+                    <ListViewItem Tag="12" AutomationProperties.Name="Status bar"><local:NavLabel Glyph="&#xE701;" Text="Status bar" /></ListViewItem>
+                    <ListViewItem Tag="13" AutomationProperties.Name="Time"><local:NavLabel Glyph="&#xE823;" Text="Time" /></ListViewItem>
+                    <ListViewItem Tag="3" AutomationProperties.Name="Notifications"><local:NavLabel Glyph="&#xEA8F;" Text="Notifications" /></ListViewItem>
+                    <ListViewItem Style="{StaticResource NavHeaderStyle}"><TextBlock Text="Modules" /></ListViewItem>
                     <ListViewItem Tag="2" AutomationProperties.Name="Taskbar"><local:NavLabel Glyph="&#xE718;" Text="Taskbar" /></ListViewItem>
-                    <ListViewItem Tag="10" AutomationProperties.Name="Start menu">
-                        <local:NavLabel Glyph="&#xE8FC;" Text="Start menu" Sub="True" />
-                    </ListViewItem>
-                    <ListViewItem Tag="11" AutomationProperties.Name="Tray"><local:NavLabel Glyph="&#xE70E;" Text="Tray" Sub="True" /></ListViewItem>
-                    <ListViewItem Tag="14" AutomationProperties.Name="Input method">
-                        <local:NavLabel Glyph="&#xE765;" Text="Input method" Sub="True" />
-                    </ListViewItem>
-                    <ListViewItem Tag="12" AutomationProperties.Name="Status bar">
-                        <local:NavLabel Glyph="&#xE701;" Text="Status bar" Sub="True" />
-                    </ListViewItem>
-                    <ListViewItem Tag="13" AutomationProperties.Name="Time"><local:NavLabel Glyph="&#xE823;" Text="Time" Sub="True" /></ListViewItem>
-                    <ListViewItem Tag="3" AutomationProperties.Name="Notifications">
-                        <local:NavLabel Glyph="&#xEA8F;" Text="Notifications" Sub="True" />
-                    </ListViewItem>
                     <ListViewItem Tag="18" AutomationProperties.Name="Menu bar"><local:NavLabel Glyph="&#xE8A0;" Text="Menu bar" /></ListViewItem>
                     <ListViewItem Tag="4" AutomationProperties.Name="Widgets"><local:NavLabel Glyph="&#xE8A9;" Text="Widgets" /></ListViewItem>
                     <ListViewItem Tag="5" AutomationProperties.Name="Stage Manager"><local:NavLabel Glyph="&#xE7C4;" Text="Stage Manager" /></ListViewItem>
+                    <ListViewItem Style="{StaticResource NavHeaderStyle}"><TextBlock Text="General" /></ListViewItem>
                     <ListViewItem Tag="6" AutomationProperties.Name="Displays"><local:NavLabel Glyph="&#xE7F4;" Text="Displays" /></ListViewItem>
                     <ListViewItem Tag="7" AutomationProperties.Name="System"><local:NavLabel Glyph="&#xE770;" Text="System" /></ListViewItem>
                     <ListViewItem Tag="8" AutomationProperties.Name="Design language" Margin="0,18,0,2">
@@ -372,13 +370,10 @@
                                 <Border CornerRadius="28" BorderThickness="1" BorderBrush="#1F000000" IsHitTestVisible="False" />
                             </Grid>
                         </Border>
-                        <!-- The control centre's optional modules (controlModules), a click adds or removes one -->
+                        <!-- The control centre's optional modules in rows (controlRows): a layout for each row, a module for each place -->
                         <StackPanel Spacing="8" Margin="0,8,0,0">
                             <TextBlock Text="Control centre modules" Style="{StaticResource SectionStyle}" Margin="4,0,0,0" />
-                            <TextBlock
-                                Text="Click a module to add it to the control centre, and again to take it away. Wi-Fi, Bluetooth, battery, casting, brightness and sound always stay."
-                                Style="{StaticResource FootnoteStyle}" TextWrapping="Wrap" Margin="4,0,0,0" />
-                            <local:ResponsiveGrid x:Name="ModuleGallery" MinCellWidth="240" Gap="12" />
+                            <StackPanel x:Name="ModuleGallery" Spacing="10" />
                         </StackPanel>
                     </StackPanel>
                     <StackPanel x:Name="MainClock" Visibility="Collapsed" Spacing="10">
@@ -654,7 +649,7 @@
                                 <local:ToggleTile x:Name="DesktopIconsAvoidSwitch" Title="Keep desktop icons clear"
                                                   SwitchName="Keep desktop icons clear of the taskbar"
                                                   Toggled="OnDesktopIconsAvoidToggled" Flat="True"
-                                                  Note="Desktop icons where the taskbar may be move on to the next free places, still in order on the desktop's grid; the others stay where they are. Not while “Auto arrange icons” is on for the desktop." />
+                                                  Note="Desktop icons where the taskbar may be move on to the next free places, still in order on the desktop's grid. With “Auto arrange icons” on, Atrium arranges them around the taskbar instead, and gives auto arrange back when this is off." />
                                 <StackPanel Style="{StaticResource FlatRowStyle}">
                                     <TextBlock Text="Position" Style="{StaticResource RowTitleStyle}" />
                                     <local:SegmentTrack>
@@ -687,6 +682,8 @@
                                 <TextBlock Text="Tray" Style="{StaticResource SectionStyle}" />
                                 <local:ToggleTile x:Name="TraySwitch" Title="Show on the taskbar" SwitchName="Show system tray" Toggled="OnBarContentToggled"
                                                   Flat="True" />
+                                <local:ToggleTile x:Name="TrayMenuBarSwitch" Tag="tray" Title="Show on the menu bar" SwitchName="Show on the menu bar"
+                                                  Toggled="OnMenuBarItemToggled" Flat="True" />
                                 <local:ToggleTile x:Name="TrayHostSwitch" Title="Host tray icons" SwitchName="Host tray icons" Toggled="OnBarContentToggled"
                                                   Flat="True"
                                                   Note="Apps hand their tray icons to Atrium: the pictures stay live, and clicks, double clicks and right clicks work as in the Windows tray. When off, Atrium reads the icons back from the Windows tray." />
@@ -698,6 +695,8 @@
                                 <TextBlock Text="Input method" Style="{StaticResource SectionStyle}" />
                                 <local:ToggleTile x:Name="ImeStatusSwitch" Title="Show on the taskbar" SwitchName="Show input method"
                                                   Toggled="OnImeStatusToggled" Flat="True" />
+                                <local:ToggleTile x:Name="ImeMenuBarSwitch" Tag="ime" Title="Show on the menu bar" SwitchName="Show on the menu bar"
+                                                  Toggled="OnMenuBarItemToggled" Flat="True" />
                                 <local:ToggleTile x:Name="ImeBubbleSwitch" Title="Bubble while the bar is hidden" SwitchName="Input method bubble"
                                                   Toggled="OnImeBubbleToggled" Flat="True"
                                                   Note="While the taskbar is hidden, a glass bubble rises from the bottom of the screen with the new input language, then bursts. Not over full-screen apps." />
@@ -709,6 +708,8 @@
                                 <TextBlock Text="Status bar" Style="{StaticResource SectionStyle}" />
                                 <local:ToggleTile x:Name="StatusSwitch" Title="Show on the taskbar" SwitchName="Show status" Toggled="OnBarContentToggled"
                                                   Flat="True" />
+                                <local:ToggleTile x:Name="StatusMenuBarSwitch" Tag="control" Title="Show on the menu bar" SwitchName="Show on the menu bar"
+                                                  Toggled="OnMenuBarItemToggled" Flat="True" />
                                 <StackPanel Style="{StaticResource FlatRowStyle}">
                                     <TextBlock Text="Icon" Style="{StaticResource RowTitleStyle}" />
                                     <local:SegmentTrack>
@@ -716,6 +717,18 @@
                                                      Checked="OnStatusStyleChecked" />
                                         <RadioButton x:Name="StatusIcons" GroupName="statusstyle" Content="Icons" Tag="icons"
                                                      Style="{StaticResource SegmentStyle}" Checked="OnStatusStyleChecked" />
+                                    </local:SegmentTrack>
+                                </StackPanel>
+                                <!-- The control centre's round buttons: 60, 64 or 70 across (controlButtonSize) -->
+                                <StackPanel Style="{StaticResource FlatRowStyle}">
+                                    <TextBlock Text="Round buttons" Style="{StaticResource RowTitleStyle}" />
+                                    <local:SegmentTrack>
+                                        <RadioButton x:Name="ButtonSmall" GroupName="buttonsize" Content="Small" Tag="60" Style="{StaticResource SegmentStyle}"
+                                                     Checked="OnButtonSizeChecked" />
+                                        <RadioButton x:Name="ButtonMedium" GroupName="buttonsize" Content="Medium" Tag="64" Style="{StaticResource SegmentStyle}"
+                                                     Checked="OnButtonSizeChecked" />
+                                        <RadioButton x:Name="ButtonLarge" GroupName="buttonsize" Content="Large" Tag="70" Style="{StaticResource SegmentStyle}"
+                                                     Checked="OnButtonSizeChecked" />
                                     </local:SegmentTrack>
                                 </StackPanel>
                             </StackPanel>
@@ -726,6 +739,8 @@
                                 <TextBlock Text="Time" Style="{StaticResource SectionStyle}" />
                                 <local:ToggleTile x:Name="ClockSwitch" Title="Clock and date" SwitchName="Show clock and date" Toggled="OnClockToggled"
                                                   Flat="True" />
+                                <local:ToggleTile x:Name="ClockMenuBarSwitch" Tag="clock" Title="Show on the menu bar" SwitchName="Show on the menu bar"
+                                                  Toggled="OnMenuBarItemToggled" Flat="True" />
                                 <local:ToggleTile x:Name="ClockSecondsSwitch" Title="Show seconds"
                                                   Note="Seconds after the minutes, placed as the system's time format has them."
                                                   SwitchName="Clock shows seconds" Toggled="OnClockSecondsToggled" Flat="True" />

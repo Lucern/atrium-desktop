@@ -474,4 +474,41 @@ bool ReadAirplaneModeFast()
     return value.value_or(0) != 0;
 }
 
+namespace {
+
+// The desktop's view: under Progman, or under the WorkerW Explorer puts behind it for a slideshow.
+HWND DesktopView()
+{
+    if (HWND view = FindWindowExW(FindWindowW(L"Progman", nullptr), nullptr, L"SHELLDLL_DefView", nullptr))
+        return view;
+    for (HWND w = FindWindowExW(nullptr, nullptr, L"WorkerW", nullptr); w; w = FindWindowExW(nullptr, w, L"WorkerW", nullptr))
+        if (HWND view = FindWindowExW(w, nullptr, L"SHELLDLL_DefView", nullptr))
+            return view;
+    return nullptr;
+}
+
+constexpr WPARAM kToggleDesktopIcons = 0x7402; // the view's “Show desktop icons” command
+
+} // namespace
+
+std::optional<bool> ReadDesktopIconsHidden()
+{
+    const HWND view = DesktopView();
+    const HWND icons = view ? FindWindowExW(view, nullptr, L"SysListView32", nullptr) : nullptr;
+    if (!icons)
+        return std::nullopt;
+    return !IsWindowVisible(icons);
+}
+
+bool SetDesktopIconsHidden(bool hidden)
+{
+    const std::optional<bool> now = ReadDesktopIconsHidden();
+    if (!now)
+        return false;
+    if (*now == hidden)
+        return true;
+    DWORD_PTR result = 0;
+    return SendMessageTimeoutW(DesktopView(), WM_COMMAND, kToggleDesktopIcons, 0, SMTO_ABORTIFHUNG, 2000, &result) != 0;
+}
+
 } // namespace atrium

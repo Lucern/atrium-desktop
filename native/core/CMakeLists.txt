@@ -47,6 +47,7 @@ add_library(atrium_core_lib STATIC
     lifecycle_server.cpp
     near_hover.cpp
     log.cpp
+    control_rows.cpp
     settings.cpp
     settings_io.cpp
     settings_server.cpp
@@ -128,7 +129,9 @@ add_library(atrium_core_lib STATIC
     ui/calendar_panel.cpp
     ui/control_center.cpp
     ui/control_center_paint.cpp
+    ui/control_connections.cpp
     ui/control_modules.cpp
+    ui/control_weather.cpp
     ui/desktop_widgets.cpp
     ui/widget_input.cpp
     ui/widget_storage.cpp
@@ -153,6 +156,7 @@ add_library(atrium_core_lib STATIC
     ui/stage_windows.cpp
     ui/window_snapshot.cpp
     shell/weather.cpp
+    shell/bluetooth_audio.cpp
     shell/bluetooth_batteries.cpp
     shell/network_monitor.cpp
     shell/logon_task.cpp

@@ -1,7 +1,9 @@
-// The control centre's optional modules (controlModules): under the connections, two to a row (one
-// alone in its row takes it whole), each a round switch with its name and state as macOS's tiles. Stage
-// Manager's goes to the core; the system's (shell/quick_toggles) are read when the centre opens and
-// flipped on the slow worker, shown flipped at once.
+// The control centre's optional modules (controlRows, control_rows.h): under the connections, in rows
+// of four cells, each module a round button (its symbol; its name and state over it while the pointer
+// is), a tile (a round switch with its name and state, as macOS's tiles) or a wide tile across the row.
+// Stage Manager's goes to the core; the system's switches (shell/quick_toggles) are read when the
+// centre opens and flipped on the slow worker, shown flipped at once; the actions (a screenshot, a
+// recording, the calculator, Windows' Settings) close the centre and start.
 #include "ui/control_center.h"
 
 #include "localization.h"
@@ -11,6 +13,7 @@
 #include "ui/control_layout.h"
 
 #include <algorithm>
+#include <cstdint>
 
 namespace atrium {
 
@@ -21,15 +24,28 @@ using control::kModuleH;
 using control::kPad;
 using control::kTopH;
 using control::kW;
+// The modules' symbols: one size everywhere (the round buttons' and the tiles'), a tile's centred kIconLeft in.
+constexpr float kIcon = 24, kIconLeft = 30;
 
 struct ModuleSpec {
     const wchar_t* id;
     const wchar_t* glyph;
     const wchar_t* title;
+    const wchar_t* action = nullptr; // what it starts (a URI); none: a switch
+    uint32_t tint = 0;               // its colour when on, as iOS's (airplane mode orange, Do Not Disturb indigo); 0: the accent
 };
 constexpr ModuleSpec kSpecs[] = {
-    {L"stage", L"\uE7C4", L"Stage Manager"},    {L"energysaver", L"\uEC0A", L"Energy saver"}, {L"darkmode", L"\uE708", L"Dark mode"},
-    {L"hotspot", L"\uE88A", L"Mobile hotspot"}, {L"dnd", L"\uE7ED", L"Do Not Disturb"},       {L"airplane", L"\uE709", L"Airplane mode"},
+    {L"stage", L"\uE7C4", L"Stage Manager"},
+    {L"energysaver", L"\uEC0A", L"Energy saver"},
+    {L"darkmode", L"\uE708", L"Dark mode"},
+    {L"hotspot", L"\uE88A", L"Mobile hotspot"},
+    {L"dnd", L"\uE7ED", L"Do Not Disturb", nullptr, 0x5E5CE6},
+    {L"airplane", L"\uE709", L"Airplane mode", nullptr, 0xFF9F0A},
+    {L"hideicons", L"\uED1A", L"Hide desktop icons"},
+    {L"screenshot", L"\uE8C6", L"Screenshot", L"ms-screenclip:"},
+    {L"record", L"\uE7C8", L"Screen recording", L"ms-screenclip://capture/video?user-agent=Atrium"},
+    {L"calculator", L"\uE8EF", L"Calculator", L"calculator:"},
+    {L"settings", L"\uE713", L"Settings", L"ms-settings:"},
 };
 
 const ModuleSpec* Spec(const std::wstring& id)
@@ -39,6 +55,8 @@ const ModuleSpec* Spec(const std::wstring& id)
 }
 
 D2D1_COLOR_F Alpha(D2D1_COLOR_F c, float a) { return D2D1::ColorF(c.r, c.g, c.b, c.a * a); }
+
+D2D1_COLOR_F Lit(const ModuleSpec& spec, const Theme& t) { return spec.tint ? D2D1::ColorF(spec.tint) : t.accent; }
 
 // The system's switches; may block (worker thread).
 std::optional<bool> ReadSwitch(const std::wstring& id)
@@ -51,6 +69,8 @@ std::optional<bool> ReadSwitch(const std::wstring& id)
         return ReadMobileHotspot();
     if (id == L"airplane")
         return ReadAirplaneMode();
+    if (id == L"hideicons")
+        return ReadDesktopIconsHidden();
     return std::nullopt;
 }
 
@@ -62,12 +82,28 @@ bool SetSwitch(const std::wstring& id, bool on)
         return SetDarkMode(on);
     if (id == L"hotspot")
         return SetMobileHotspot(on);
+    if (id == L"hideicons")
+        return SetDesktopIconsHidden(on);
     return id == L"airplane" && SetAirplaneMode(on);
 }
 
-std::wstring ModuleStateText(bool stage, bool wide, bool stageOn, bool stageRight, bool known, const std::optional<bool>& on)
+// What an action's tile says under its name.
+const wchar_t* ActionNote(const std::wstring& id)
 {
-    if (stage && wide)
+    if (id == L"screenshot")
+        return L"Snip part of the screen";
+    if (id == L"record")
+        return L"Record the screen";
+    if (id == L"calculator")
+        return L"Open Calculator";
+    return L"Open Windows Settings";
+}
+
+std::wstring ModuleStateText(const ModuleSpec& spec, bool wide, bool stageOn, bool stageRight, bool known, const std::optional<bool>& on)
+{
+    if (spec.action)
+        return Tr(ActionNote(spec.id));
+    if (std::wstring(spec.id) == L"stage" && wide)
         return stageOn ? (stageRight ? Tr(L"On · recent apps on the right") : Tr(L"On · recent apps on the left")) : Tr(L"Off");
     if (!known)
         return L"…";
@@ -88,75 +124,142 @@ void ControlCenter::SetDoNotDisturb(bool on)
         surface_.Invalidate();
 }
 
-void ControlCenter::SetModules(std::vector<std::wstring> ids)
+void ControlCenter::SetModules(std::vector<std::wstring> rows, int buttonSize)
 {
-    std::erase_if(ids, [](const std::wstring& id) { return !Spec(id); });
-    if (ids == modules_)
+    const float size = float(std::clamp(buttonSize, 56, 70));
+    if (rows == moduleRowsText_ && size == buttonSize_)
         return;
-    modules_ = std::move(ids);
+    buttonSize_ = size;
+    moduleRowsText_ = std::move(rows);
+    int count = 0;
+    places_ = PlaceControlRows(moduleRowsText_, &count);
+    std::erase_if(places_, [](const ControlPlace& p) { return !Spec(p.id); });
+    moduleRows_ = count;
     if (surface_.Visible())
         Close(); // its size changes: the next opening lays it out anew
 }
 
-float ControlCenter::ModulesHeight() const
+float ControlCenter::ModulesHeight() const { return float(moduleRows_) * (kModuleH + kGap); }
+
+// A module's state now: on, off, or unavailable (none); `known` once read.
+std::optional<bool> ControlCenter::ModuleOn(const std::wstring& id, bool& known) const
 {
-    const size_t rows = (modules_.size() + 1) / 2;
-    return float(rows) * (kModuleH + kGap);
+    const auto read = moduleOn_.find(id);
+    const bool action = Spec(id) && Spec(id)->action;
+    known = id == L"stage" || id == L"dnd" || action || read != moduleOn_.end();
+    if (action)
+        return false;
+    if (id == L"stage")
+        return stageOn_;
+    if (read != moduleOn_.end())
+        return read->second;
+    if (id == L"dnd")
+        return dndOn_;
+    return std::nullopt;
 }
 
-std::vector<D2D1_RECT_F> ControlCenter::ModuleRects() const
+std::vector<ShapeDip> ControlCenter::ModuleShapes() const
 {
-    const float colW = (kW - kGap) / 2;
-    std::vector<D2D1_RECT_F> rects;
-    for (size_t i = 0; i < modules_.size(); ++i) {
-        const size_t row = i / 2;
-        const float top = kTopH + kGap + float(row) * (kModuleH + kGap);
-        const bool alone = i + 1 == modules_.size() && i % 2 == 0;
-        const float left = i % 2 ? colW + kGap : 0;
-        rects.push_back(D2D1::RectF(left, top, alone ? kW : left + colW, top + kModuleH));
+    // Four cells to a row; a round button is a circle in its cell's middle (buttonSize_ across, its row 70 tall).
+    const float cellW = (kW - 3 * kGap) / 4, modR = std::min(radius_, 22.f), d = buttonSize_;
+    std::vector<ShapeDip> shapes;
+    for (const ControlPlace& p : places_) {
+        const float left = float(p.cell) * (cellW + kGap), top = kTopH + kGap + float(p.row) * (kModuleH + kGap);
+        if (p.form == ModuleForm::Circle) {
+            const float x = left + (cellW - d) / 2, y = top + (kModuleH - d) / 2;
+            shapes.push_back({D2D1::RectF(x, y, x + d, y + d), d / 2});
+        } else {
+            shapes.push_back({D2D1::RectF(left, top, left + float(p.span) * cellW + float(p.span - 1) * kGap, top + kModuleH), modR});
+        }
     }
-    return rects;
+    return shapes;
 }
 
 void ControlCenter::PaintModules(Canvas& c, const Theme& t)
 {
-    const float modR = std::min(radius_, 22.f);
-    const std::vector<D2D1_RECT_F> rects = ModuleRects();
-    for (size_t i = 0; i < rects.size(); ++i) {
-        const std::wstring& id = modules_[i];
-        const ModuleSpec& spec = *Spec(id);
-        const D2D1_RECT_F r = rects[i];
-        const bool stage = id == L"stage", dnd = id == L"dnd", wide = r.right - r.left > kW / 2;
-        const auto read = moduleOn_.find(id);
-        const bool known = stage || dnd || read != moduleOn_.end();
-        const std::optional<bool> on = stage                   ? std::optional<bool>(stageOn_) :
-                                       read != moduleOn_.end() ? read->second :
-                                       dnd                     ? std::optional<bool>(dndOn_) :
-                                                                 std::nullopt;
-        const bool live = stage || dnd || on.has_value(); // unknown yet or unavailable: nothing to press
-        const std::wstring hit = stage ? std::wstring(L"stage") : L"mod:" + id;
-        const float h = live ? Hover(c, hit, hover_ == hit) : 0;
-        if (h > 0.001f || pressed_ == hit)
-            c.Fill(r, modR, pressed_ == hit ? t.press : Alpha(t.hover, h));
-        const float cx = r.left + 32, cy = (r.top + r.bottom) / 2;
-        const bool lit = on.value_or(false);
-        c.Circle(cx, cy, 18, lit ? t.accent : Alpha(t.text, 0.16f + 0.08f * h));
+    const std::vector<ShapeDip> shapes = ModuleShapes();
+    for (size_t i = 0; i < shapes.size() && i < places_.size(); ++i)
+        PaintModule(c, t, places_[i], shapes[i]);
+}
+
+void ControlCenter::PaintModule(Canvas& c, const Theme& t, const ControlPlace& place, const ShapeDip& shape)
+{
+    const ModuleSpec& spec = *Spec(place.id);
+    const D2D1_RECT_F r = shape.rect;
+    bool known = false;
+    const std::optional<bool> on = ModuleOn(place.id, known);
+    const bool live = place.id == L"stage" || place.id == L"dnd" || on.has_value(); // unknown yet or unavailable: nothing to press
+    const std::wstring hit = place.id == L"stage" ? std::wstring(L"stage") : L"mod:" + place.id;
+    const float h = live ? Hover(c, hit, hover_ == hit) : 0;
+    const bool lit = on.value_or(false), down = pressed_ == hit;
+    const D2D1_COLOR_F mark = lit ? D2D1::ColorF(1, 1, 1, 0.98f) : known && !on ? t.faint : t.text;
+    if (live)
+        hits_.push_back({r, hit});
+    const D2D1_COLOR_F tint = Lit(spec, t);
+    const bool halo = c.halo;
+    if (place.form == ModuleForm::Circle) {
+        // As macOS's: off, a faint plate under the symbol; on, the whole button in its colour. Its name and
+        // state show over it (PaintModuleTip).
+        const float cx = (r.left + r.right) / 2, cy = (r.top + r.bottom) / 2, rad = (r.right - r.left) / 2;
+        if (lit)
+            c.Circle(cx, cy, rad, Alpha(tint, down ? 0.7f : 0.85f));
+        else
+            c.Circle(cx, cy, rad, down ? t.press : Alpha(t.text, 0.1f + 0.06f * h));
+        c.halo = halo && !lit;
+        c.Glyph(spec.glyph, D2D1::RectF(cx - kIcon, cy - kIcon, cx + kIcon, cy + kIcon), kIcon, mark);
+        c.halo = halo;
+        return;
+    }
+    // A tile: on, the whole of it lit (as Windows' quick settings), its words and symbol white.
+    if (lit)
+        c.Fill(r, shape.radius, Alpha(tint, down ? 0.7f : 0.85f));
+    else if (h > 0.001f || down)
+        c.Fill(r, shape.radius, down ? t.press : Alpha(t.hover, h));
+    const float ix = r.left + kIconLeft, cy = (r.top + r.bottom) / 2;
+    c.halo = halo && !lit;
+    c.Glyph(spec.glyph, D2D1::RectF(ix - kIcon, cy - kIcon, ix + kIcon, cy + kIcon), kIcon, mark);
+    const std::wstring state = ModuleStateText(spec, place.form == ModuleForm::Wide, stageOn_, stageRight_, known, on);
+    const float tx = ix + kIcon / 2 + 12;
+    c.Text(Tr(spec.title), D2D1::RectF(tx, cy - 18, r.right - kPad, cy), 13.5f, lit ? D2D1::ColorF(1, 1, 1, 0.98f) : t.text, DWRITE_FONT_WEIGHT_SEMI_BOLD);
+    c.Text(state, D2D1::RectF(tx, cy, r.right - kPad, cy + 18), 11.5f, lit ? D2D1::ColorF(1, 1, 1, 0.8f) : t.subtext);
+    c.halo = halo;
+}
+
+// A round button's name and state, on a small plate over it while the pointer is on it.
+void ControlCenter::PaintModuleTip(Canvas& c, const Theme& t)
+{
+    const std::vector<ShapeDip> shapes = ModuleShapes();
+    for (size_t i = 0; i < shapes.size() && i < places_.size(); ++i) {
+        const ControlPlace& place = places_[i];
+        const std::wstring hit = place.id == L"stage" ? std::wstring(L"stage") : L"mod:" + place.id;
+        const auto anim = hoverAnim_.find(hit);
+        if (place.form != ModuleForm::Circle || anim == hoverAnim_.end() || anim->second.value < 0.01f)
+            continue;
+        const ModuleSpec& spec = *Spec(place.id);
+        bool known = false;
+        const std::optional<bool> on = ModuleOn(place.id, known);
+        std::wstring text = Tr(spec.title);
+        if (!spec.action)
+            text += L" · " + ModuleStateText(spec, false, stageOn_, stageRight_, known, on);
+        const D2D1_RECT_F r = shapes[i].rect;
+        const float w = c.TextWidth(text, 12) + 24, cx = std::clamp((r.left + r.right) / 2, w / 2 + 2, kW - w / 2 - 2);
+        const D2D1_RECT_F tip = D2D1::RectF(cx - w / 2, r.top - 34, cx + w / 2, r.top - 8);
+        c.BeginGroup(anim->second.value, 1, cx, tip.bottom);
+        c.Fill(tip, 13, t.light ? D2D1::ColorF(1, 1, 1, 0.97f) : D2D1::ColorF(0.17f, 0.17f, 0.19f, 0.97f));
         const bool halo = c.halo;
         c.halo = false;
-        c.Glyph(spec.glyph, D2D1::RectF(cx - 14, cy - 14, cx + 14, cy + 14), 14, lit ? D2D1::ColorF(1, 1, 1, 0.98f) : known && !on ? t.faint : t.text);
+        c.Text(text, tip, 12, t.light ? D2D1::ColorF(0.08f, 0.08f, 0.1f, 1) : D2D1::ColorF(1, 1, 1, 0.95f), DWRITE_FONT_WEIGHT_NORMAL, 1);
         c.halo = halo;
-        const std::wstring state = ModuleStateText(stage, wide, stageOn_, stageRight_, known, on);
-        c.Text(Tr(spec.title), D2D1::RectF(cx + 28, cy - 18, r.right - kPad, cy), 13.5f, t.text, DWRITE_FONT_WEIGHT_SEMI_BOLD);
-        c.Text(state, D2D1::RectF(cx + 28, cy, r.right - kPad, cy + 18), 11.5f, t.subtext);
-        if (live)
-            hits_.push_back({r, hit});
+        c.EndGroup();
     }
 }
 
 void ControlCenter::ReadModules()
 {
-    std::vector<std::wstring> ids = modules_;
-    std::erase(ids, L"stage");
+    std::vector<std::wstring> ids;
+    for (const ControlPlace& p : places_)
+        if (p.id != L"stage" && !Spec(p.id)->action)
+            ids.push_back(p.id);
     if (ids.empty())
         return;
     const bool dndLocal = dndOn_;
@@ -173,30 +276,57 @@ void ControlCenter::ReadModules()
     });
 }
 
+// An action: the centre closes, then it starts (a capture once the centre has gone from the screen).
+void ControlCenter::RunAction(const std::wstring& id)
+{
+    const ModuleSpec* spec = Spec(id);
+    if (!spec || !spec->action)
+        return;
+    const bool capture = id == L"screenshot" || id == L"record";
+    Close();
+    if (!capture) {
+        OpenUri(spec->action);
+        return;
+    }
+    fastWorker_.Post({}, [this, uri = spec->action] {
+        if (WaitForSingleObject(stopEvent_, 350) == WAIT_TIMEOUT)
+            OpenUri(uri);
+    });
+}
+
+void ControlCenter::FlipDnd()
+{
+    if (moduleBusy_.contains(L"dnd"))
+        return;
+    const auto it = moduleOn_.find(L"dnd");
+    const bool cur = it != moduleOn_.end() && it->second.has_value() ? *it->second : dndOn_;
+    const bool want = !cur;
+    dndOn_ = want;
+    moduleOn_[L"dnd"] = want;
+    moduleBusy_.insert(L"dnd");
+    surface_.Invalidate();
+    if (onDnd)
+        onDnd(want);
+    const bool ours = quietIsOurs && quietIsOurs();
+    slowWorker_.Post({}, [this, want, ours] {
+        if (!ours && !SetQuietProfile(want ? kQuietProfile : kQuietProfileOff))
+            Log(L"control: dnd could not be switched %s in Windows", want ? L"on" : L"off");
+        PostResult(WM_CC_MODULES, [&] {
+            if (!moduleSlot_)
+                moduleSlot_.emplace();
+            (*moduleSlot_)[L"dnd"] = want;
+        });
+    });
+}
+
 void ControlCenter::FlipModule(const std::wstring& id)
 {
+    if (const ModuleSpec* spec = Spec(id); spec && spec->action) {
+        RunAction(id);
+        return;
+    }
     if (id == L"dnd") {
-        if (moduleBusy_.contains(id))
-            return;
-        const auto it = moduleOn_.find(id);
-        const bool cur = it != moduleOn_.end() && it->second.has_value() ? *it->second : dndOn_;
-        const bool want = !cur;
-        dndOn_ = want;
-        moduleOn_[id] = want;
-        moduleBusy_.insert(id);
-        surface_.Invalidate();
-        if (onDnd)
-            onDnd(want);
-        const bool ours = quietIsOurs && quietIsOurs();
-        slowWorker_.Post({}, [this, want, ours] {
-            if (!ours && !SetQuietProfile(want ? kQuietProfile : kQuietProfileOff))
-                Log(L"control: dnd could not be switched %s in Windows", want ? L"on" : L"off");
-            PostResult(WM_CC_MODULES, [&] {
-                if (!moduleSlot_)
-                    moduleSlot_.emplace();
-                (*moduleSlot_)[L"dnd"] = want;
-            });
-        });
+        FlipDnd();
         return;
     }
     const auto it = moduleOn_.find(id);

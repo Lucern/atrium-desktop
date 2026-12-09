@@ -428,6 +428,7 @@ public sealed partial class MainWindow : Window, IDisposable
         MainSystem.Load(CurrentSettings);
         MainAbout.Load(CurrentSettings);
         (CurrentSettings.StatusStyle == "icons" ? StatusIcons : StatusRing).IsChecked = true;
+        (CurrentSettings.ControlButtonSize <= 60 ? ButtonSmall : CurrentSettings.ControlButtonSize >= 70 ? ButtonLarge : ButtonMedium).IsChecked = true;
         (CurrentSettings.AutoHide switch { "never" => HideNever, "always" => HideAlways, _ => HideFullscreen }).IsChecked = true;
         BarDodgeSwitch.IsOn = CurrentSettings.BarDodge;
         BarDodgeSwitch.Visibility = CurrentSettings.AutoHide != "always" ? Visibility.Visible : Visibility.Collapsed;
@@ -615,6 +616,10 @@ public sealed partial class MainWindow : Window, IDisposable
     private void OnBarFullscreenHideToggled(object s, RoutedEventArgs e) => Set(x => x.BarFullscreenHide = BarFullscreenHideSwitch.IsOn);
     private void OnDesktopIconsAvoidToggled(object s, RoutedEventArgs e) => Set(x => x.DesktopIconsAvoid = DesktopIconsAvoidSwitch.IsOn);
     private void OnStatusStyleChecked(object s, RoutedEventArgs e) { if (s is RadioButton { Tag: string t }) Set(x => x.StatusStyle = t); }
+    private void OnButtonSizeChecked(object s, RoutedEventArgs e)
+    {
+        if (s is RadioButton { Tag: string t } && int.TryParse(t, out int size)) Set(x => x.ControlButtonSize = size);
+    }
     private void OnBarEdgeChecked(object s, RoutedEventArgs e)
     {
         if (_loading || s is not RadioButton { Tag: string t }) return;
@@ -831,7 +836,7 @@ public sealed partial class MainWindow : Window, IDisposable
         bool dark = background.R + background.G + background.B < 3 * 128;
         RootGrid.RequestedTheme = dark ? ElementTheme.Dark : ElementTheme.Light;
         Tokens.SetDark(dark);
-        if (_moduleCards.Count > 0) RefreshModuleGallery();
+        if (ModuleGallery.Children.Count > 0) RefreshModuleGallery();
         var bar = AppWindow.TitleBar;
         bar.ButtonForegroundColor = dark ? Colors.White : Colors.Black;
         bar.ButtonHoverForegroundColor = bar.ButtonPressedForegroundColor = bar.ButtonForegroundColor;

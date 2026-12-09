@@ -323,7 +323,7 @@ public sealed partial class MainWindow
 
     private sealed class StatusScene : ModuleScene
     {
-        private const double CW = 340, CGap = 10, TopH = 150, SliderH = 68, ModuleH = 58, Pad = 14;
+        private const double CW = 340, CGap = 10, TopH = 150, SliderH = 70, ModuleH = 70, Pad = 14;
         private const double Loop = 12000, LevelShowMs = 1500;
         // Pieces: connections, battery, casting, brightness, sound, then the modules' tiles in their order.
         private readonly PanelInk[] _inks = [.. Enumerable.Range(0, 5 + BarSettings.ControlModuleIds.Length).Select(_ => new PanelInk())];
@@ -334,9 +334,8 @@ public sealed partial class MainWindow
         private readonly TextBlock[] _rowTitle = new TextBlock[2], _rowSub = new TextBlock[2];
         // Battery (or power), casting, Stage Manager.
         private readonly Path _battTrack = RingPath(4), _battLevel = RingPath(4);
-        private readonly Ellipse _powerDisc = new() { IsHitTestVisible = false }, _castDisc = new() { IsHitTestVisible = false };
         private readonly TextBlock _battGlyph, _battTitle, _battSub, _castGlyph, _castTitle, _castSub;
-        // The optional modules (controlModules), a tile for each place.
+        // The optional modules (controlRows), a tile or round button for each place.
         private readonly ModuleTile[] _tiles;
         // The sliders.
         private readonly LevelRow _bright, _sound;
@@ -349,7 +348,7 @@ public sealed partial class MainWindow
 
         private sealed record Frame(double Left, double Top);
         private sealed class LevelRow { public required TextBlock Title, Value, Glyph; public required Border Track, Fill; }
-        private sealed class ModuleTile { public required Ellipse Disc; public required TextBlock Glyph, Title, Sub; }
+        private sealed class ModuleTile { public required Ellipse Disc; public required Border Lit; public required TextBlock Glyph, Title, Sub; }
 
         public StatusScene(MainWindow m) : base(m, m.StatusStage, m.StatusCanvas)
         {
@@ -368,28 +367,27 @@ public sealed partial class MainWindow
             _rowSub[1].Text = Loc.T("On");
             var batt = _inks[1];
             _battTrack.Stroke = batt.Ring;
-            _powerDisc.Fill = batt.Quiet;
             _battGlyph = Symbol("\uE945", 11, batt.Text);
             _battTitle = Words(15, batt.Text, true);
             _battSub = Words(11.5, batt.Sub);
-            foreach (var e in new UIElement[] { _powerDisc, _battTrack, _battLevel, _battGlyph, _battTitle, _battSub }) Marks.Children.Add(e);
+            foreach (var e in new UIElement[] { _battTrack, _battLevel, _battGlyph, _battTitle, _battSub }) Marks.Children.Add(e);
             var cast = _inks[2];
-            _castDisc.Fill = cast.Quiet;
-            _castGlyph = Symbol("\uE7F4", 13, cast.Text);
+            _castGlyph = Symbol("\uE7F4", 24, cast.Text);
             _castTitle = Words(13.5, cast.Text, true);
             _castTitle.Text = Loc.T("Cast");
             _castSub = Words(11.5, cast.Sub);
             _castSub.Text = Loc.T("Wireless display");
-            foreach (var e in new UIElement[] { _castDisc, _castGlyph, _castTitle, _castSub }) Marks.Children.Add(e);
+            foreach (var e in new UIElement[] { _castGlyph, _castTitle, _castSub }) Marks.Children.Add(e);
             _tiles = [.. Enumerable.Range(0, BarSettings.ControlModuleIds.Length).Select(i =>
             {
                 var ink = _inks[5 + i];
                 var tile = new ModuleTile
                 {
-                    Disc = new Ellipse { IsHitTestVisible = false }, Glyph = Symbol("", 14, ink.Text),
+                    Disc = new Ellipse { IsHitTestVisible = false }, Lit = Plate(AccentBrush, 22), Glyph = Symbol("", 24, ink.Text),
                     Title = Words(13.5, ink.Text, true), Sub = Words(11.5, ink.Sub),
                 };
-                foreach (var e in new UIElement[] { tile.Disc, tile.Glyph, tile.Title, tile.Sub }) Marks.Children.Add(e);
+                tile.Lit.Opacity = 0.85;
+                foreach (var e in new UIElement[] { tile.Lit, tile.Disc, tile.Glyph, tile.Title, tile.Sub }) Marks.Children.Add(e);
                 return tile;
             })];
             _bright = NewRow(_inks[3], Loc.T("Displays"), "\uE706");
@@ -418,62 +416,74 @@ public sealed partial class MainWindow
             return row;
         }
 
-        private List<string> Modules => M.CurrentSettings.ControlModules;
-        private static double ModulesHeight(int count) => (count + 1) / 2 * (ModuleH + CGap); // ControlCenter::ModulesHeight
+        // The modules' places (ControlRows.Place, as PlaceControlRows), their ids in order, the rows drawn.
+        private List<ControlPlace> Places => ControlRows.Place(M.CurrentSettings.ControlRows, out _);
+        private int RowCount { get { ControlRows.Place(M.CurrentSettings.ControlRows, out int n); return n; } }
+        private static double ModulesHeight(int rows) => rows * (ModuleH + CGap); // ControlCenter::ModulesHeight
         // ControlCenter::MainHeight, with the modules' rows as they glide.
         private double MainH => TopH + CGap + Math.Max(0, _modH) + SliderH + CGap + SliderH;
         protected override bool IsOpen => M.CurrentSettings.ShowStatus;
-        // As tall as it gets (every module): the scene keeps its scale as modules come and go.
-        protected override Size PopupSize => new(CW, TopH + CGap + ModulesHeight(BarSettings.ControlModuleIds.Length) + SliderH + CGap + SliderH);
+        // As tall as three rows at least: the scene keeps its scale as modules come and go within them.
+        protected override Size PopupSize => new(CW, TopH + CGap + ModulesHeight(Math.Max(3, RowCount)) + SliderH + CGap + SliderH);
         protected override Vector2 Anchor => new((float)(Bar!.StatusX >= 0 ? Bar.StatusX + (Bar.P + Bar.StatusExtra) / 2 : BarRight), (float)PopupBottom);
 
         // The modules in motion: a module added grows out of its place, one taken away shrinks into it, the
         // others glide to their new places and the panel grows or shrinks with its rows (motion::kPop).
-        private sealed class ModuleMotion { public double X, Y, W, Vx, Vy, Vw, Grow, GrowV; public bool Leaving; }
+        private sealed class ModuleMotion { public double X, Y, W, H, Vx, Vy, Vw, Vh, Grow, GrowV, Round, RoundV; public bool Leaving; }
         private static readonly Spring ModuleSpring = new(0.36, 0.62);
         private readonly Dictionary<string, ModuleMotion> _moving = [];
         private readonly List<string> _drawn = []; // the modules drawn, leaving ones included, in order
         private double _modH = -1, _modV;
 
-        // ControlCenter::ModuleRects: two to a row under the casting, one alone in its row takes it whole.
-        private static Rect[] ModuleTargets(int n)
+        // ControlCenter::ModuleShapes: four cells to a row under the casting; a round button a circle in its cell's middle.
+        private Rect[] ModuleTargets(List<ControlPlace> places)
         {
-            double col = (CW - CGap) / 2;
-            return [.. Enumerable.Range(0, n).Select(i => new Rect(i % 2 == 1 ? col + CGap : 0, TopH + CGap + i / 2 * (ModuleH + CGap),
-                                                                   i + 1 == n && i % 2 == 0 ? CW : col, ModuleH))];
+            double cellW = (CW - 3 * CGap) / 4, d = M.CurrentSettings.ControlButtonSize;
+            return [.. places.Select(p =>
+            {
+                double left = p.Cell * (cellW + CGap), top = TopH + CGap + p.Row * (ModuleH + CGap);
+                return p.Form == ModuleForm.Circle ? new Rect(left + (cellW - d) / 2, top + (ModuleH - d) / 2, d, d)
+                                                   : new Rect(left, top, p.Span * cellW + (p.Span - 1) * CGap, ModuleH);
+            })];
         }
 
         protected override bool Step(double dt)
         {
-            var targets = ModuleTargets(Modules.Count);
+            var places = Places;
+            var ids = places.Select(p => p.Id).ToList();
+            var targets = ModuleTargets(places);
             bool first = _modH < 0, moving = false;
-            for (int i = 0; i < Modules.Count; i++)
+            for (int i = 0; i < ids.Count; i++)
             {
-                if (_moving.TryGetValue(Modules[i], out var m)) { m.Leaving = false; continue; }
+                double round = places[i].Form == ModuleForm.Circle ? 1 : 0;
+                if (_moving.TryGetValue(ids[i], out var m)) { m.Leaving = false; continue; }
                 var t = targets[i];
-                _moving[Modules[i]] = new ModuleMotion { X = t.X, Y = t.Y, W = t.Width, Grow = first ? 1 : 0 };
+                _moving[ids[i]] = new ModuleMotion { X = t.X, Y = t.Y, W = t.Width, H = t.Height, Grow = first ? 1 : 0, Round = round };
             }
-            foreach (var (id, m) in _moving) m.Leaving = !Modules.Contains(id);
+            foreach (var (id, m) in _moving) m.Leaving = !ids.Contains(id);
             _drawn.Clear();
-            _drawn.AddRange(Modules);
-            _drawn.AddRange(_moving.Keys.Where(id => !Modules.Contains(id)));
+            _drawn.AddRange(ids);
+            _drawn.AddRange(_moving.Keys.Where(id => !ids.Contains(id)));
             double s = dt / 1000;
             foreach (var (id, m) in _moving)
             {
-                int i = Modules.IndexOf(id);
+                int i = ids.IndexOf(id);
                 if (i >= 0)
                 {
                     ModuleSpring.Step(ref m.X, ref m.Vx, targets[i].X, s);
                     ModuleSpring.Step(ref m.Y, ref m.Vy, targets[i].Y, s);
                     ModuleSpring.Step(ref m.W, ref m.Vw, targets[i].Width, s);
+                    ModuleSpring.Step(ref m.H, ref m.Vh, targets[i].Height, s);
+                    ModuleSpring.Step(ref m.Round, ref m.RoundV, places[i].Form == ModuleForm.Circle ? 1 : 0, s);
                 }
                 ModuleSpring.Step(ref m.Grow, ref m.GrowV, m.Leaving ? 0 : 1, s);
-                moving |= Math.Abs(m.GrowV) > 0.002 || Math.Abs(m.Vx) + Math.Abs(m.Vy) + Math.Abs(m.Vw) > 0.05 ||
+                moving |= Math.Abs(m.GrowV) > 0.002 || Math.Abs(m.RoundV) > 0.002 || Math.Abs(m.Vx) + Math.Abs(m.Vy) + Math.Abs(m.Vw) + Math.Abs(m.Vh) > 0.05 ||
                           Math.Abs(m.Grow - (m.Leaving ? 0 : 1)) > 0.002 ||
-                          (i >= 0 && Math.Abs(m.X - targets[i].X) + Math.Abs(m.Y - targets[i].Y) + Math.Abs(m.W - targets[i].Width) > 0.05);
+                          (i >= 0 && Math.Abs(m.X - targets[i].X) + Math.Abs(m.Y - targets[i].Y) +
+                                     Math.Abs(m.W - targets[i].Width) + Math.Abs(m.H - targets[i].Height) > 0.05);
             }
             foreach (string id in _moving.Where(kv => kv.Value.Leaving && kv.Value.Grow < 0.02).Select(kv => kv.Key).ToList()) _moving.Remove(id);
-            double goal = ModulesHeight(Modules.Count);
+            double goal = ModulesHeight(places.Count == 0 ? 0 : places.Max(p => p.Row) + 1);
             if (first) _modH = goal;
             ModuleSpring.Step(ref _modH, ref _modV, goal, s);
             if (Math.Abs(_modH - goal) < 0.05 && Math.Abs(_modV) < 0.05) (_modH, _modV) = (goal, 0);
@@ -485,30 +495,41 @@ public sealed partial class MainWindow
         private Rect ModuleNow(string id)
         {
             if (!_moving.TryGetValue(id, out var m)) return Rect.Empty;
-            double g = Math.Clamp(m.Grow, 0, 1.08), w = m.W * g, h = ModuleH * g;
-            return new Rect(m.X + (m.W - w) / 2, m.Y + (ModuleH - h) / 2, Math.Max(0.01, w), Math.Max(0.01, h));
+            double g = Math.Clamp(m.Grow, 0, 1.08), w = m.W * g, h = m.H * g;
+            return new Rect(m.X + (m.W - w) / 2, m.Y + (m.H - h) / 2, Math.Max(0.01, w), Math.Max(0.01, h));
         }
 
-        // ControlCenter::MainShapes: connections; battery over casting; brightness; sound; then the modules.
-        private Rect[] Shapes
+        // ControlCenter::MainShapes: connections; battery over casting; brightness; sound; then the modules, each with its
+        // corners (a round button's a circle's, gliding there as a module changes form).
+        private (Rect R, double Radius)[] RoundedShapes
         {
             get
             {
-                double col = (CW - CGap) / 2, sliders = TopH + CGap + Math.Max(0, _modH);
-                var shapes = new List<Rect>
+                double col = (CW - CGap) / 2, sliders = TopH + CGap + Math.Max(0, _modH), r = Math.Min(Radius, 22);
+                var shapes = new List<(Rect, double)>
                 {
-                    new(0, 0, col, TopH), new(col + CGap, 0, col, (TopH - CGap) / 2), new(col + CGap, (TopH - CGap) / 2 + CGap, col, (TopH - CGap) / 2),
-                    new(0, sliders, CW, SliderH), new(0, sliders + SliderH + CGap, CW, SliderH),
+                    (new(0, 0, col, TopH), r), (new(col + CGap, 0, col, (TopH - CGap) / 2), r),
+                    (new(col + CGap, (TopH - CGap) / 2 + CGap, col, (TopH - CGap) / 2), r),
+                    (new(0, sliders, CW, SliderH), r), (new(0, sliders + SliderH + CGap, CW, SliderH), r),
                 };
-                shapes.AddRange(_drawn.Select(ModuleNow).Where(r => !r.IsEmpty && r.Width > 1));
+                foreach (string id in _drawn)
+                {
+                    var m = ModuleNow(id);
+                    if (m.IsEmpty || m.Width <= 1) continue;
+                    double round = Math.Clamp(_moving[id].Round, 0, 1);
+                    shapes.Add((m, r + (Math.Min(m.Width, m.Height) / 2 - r) * round));
+                }
                 return [.. shapes];
             }
         }
 
+        private Rect[] Shapes => [.. RoundedShapes.Select(s => s.R)];
+
         protected override (GlassTile[] Tiles, object State) Pieces()
         {
-            double left = BarRight - CW * S, top = PopupBottom - MainH * S, r = Math.Min(Radius, 22) * S;
-            return (Shapes.Select(s => new GlassTile(left + s.X * S, top + s.Y * S, s.Width * S, s.Height * S, r)).ToArray(), new Frame(left, top));
+            double left = BarRight - CW * S, top = PopupBottom - MainH * S;
+            return (RoundedShapes.Select(s => new GlassTile(left + s.R.X * S, top + s.R.Y * S, s.R.Width * S, s.R.Height * S, s.Radius * S)).ToArray(),
+                    new Frame(left, top));
         }
 
         protected override void Ink(int piece, bool dark) => _inks[piece].Set(dark);
@@ -612,11 +633,10 @@ public sealed partial class MainWindow
 
         private void ArrangeTiles(StatusLook real)
         {
-            // Battery: a small ring, the level and the state; a desktop's power instead.
+            // Battery: the level's ring (its size kept), the level and the state; a desktop's power instead.
             var b = Shapes[1];
             var ink = _inks[1];
-            double cx = b.X + 32, cy = b.Y + b.Height / 2;
-            _powerDisc.Visibility = real.Battery ? Visibility.Collapsed : Visibility.Visible;
+            double cx = b.X + (real.Battery ? 32 : 30), cy = b.Y + b.Height / 2;
             _battTrack.Visibility = _battLevel.Visibility = real.Battery ? Visibility.Visible : Visibility.Collapsed;
             if (real.Battery)
             {
@@ -634,10 +654,9 @@ public sealed partial class MainWindow
             }
             else
             {
-                Put(_powerDisc, cx - 16, cy - 16, 32, 32);
                 _battGlyph.Visibility = Visibility.Visible;
-                _battGlyph.FontSize = 13;
-                Box(_battGlyph, cx - 14, cy - 14, 28, 28);
+                _battGlyph.FontSize = 24;
+                Box(_battGlyph, cx - 20, cy - 20, 40, 40);
                 _battTitle.FontSize = 13.5;
                 _battTitle.Text = Loc.T("Power");
                 _battSub.Text = Loc.T("Plugged in");
@@ -647,17 +666,17 @@ public sealed partial class MainWindow
 
             // Casting.
             var k = Shapes[2];
-            double kx = k.X + 32, ky = k.Y + k.Height / 2;
-            Put(_castDisc, kx - 16, ky - 16, 32, 32);
-            Box(_castGlyph, kx - 14, ky - 14, 28, 28);
+            double kx = k.X + 30, ky = k.Y + k.Height / 2;
+            Box(_castGlyph, kx - 20, ky - 20, 40, 40);
             Box(_castTitle, kx + 24, ky - 18, k.Right - 8 - kx - 24, 19);
             Box(_castSub, kx + 24, ky + 1, k.Right - 8 - kx - 24, 17);
 
             ArrangeModules();
         }
 
-        // ControlCenter::PaintModules: a round switch, its name and state. Stage Manager's shows the setting; the
-        // system's switches are shown as they would be with nothing read yet: off.
+        // ControlCenter::PaintModule: a tile's round switch, its name and state; a round button's symbol alone, the whole
+        // button lit when on. Stage Manager's shows the setting; the system's switches are shown as they would be with
+        // nothing read yet: off; the actions say what they open.
         private void ArrangeModules()
         {
             var shown = _drawn.Where(id => ModuleNow(id) is { IsEmpty: false, Width: > 1 }).ToList();
@@ -665,27 +684,48 @@ public sealed partial class MainWindow
             {
                 var tile = _tiles[i];
                 bool visible = i < shown.Count;
-                foreach (var e in new UIElement[] { tile.Disc, tile.Glyph, tile.Title, tile.Sub })
+                foreach (var e in new UIElement[] { tile.Disc, tile.Lit, tile.Glyph, tile.Title, tile.Sub })
                     e.Visibility = visible ? Visibility.Visible : Visibility.Collapsed;
                 if (!visible) continue;
                 string id = shown[i];
                 var r = ModuleNow(id);
                 var ink = _inks[5 + i];
-                double fade = Math.Clamp((_moving[id].Grow - 0.35) / 0.65, 0, 1);
+                var motion = _moving[id];
+                double fade = Math.Clamp((motion.Grow - 0.35) / 0.65, 0, 1);
                 foreach (var e in new UIElement[] { tile.Disc, tile.Glyph, tile.Title, tile.Sub }) e.Opacity = fade;
                 bool stage = id == "stage", on = stage && M.CurrentSettings.StageManager, wide = r.Width > CW / 2;
-                double cx = r.X + 32, cy = r.Y + r.Height / 2;
-                Put(tile.Disc, cx - 18, cy - 18, 36, 36);
-                tile.Disc.Fill = on ? AccentBrush : ink.Quiet;
+                bool action = BarSettings.ControlActionIds.Contains(id), round = motion.Round > 0.5;
                 tile.Glyph.Text = ModuleGlyph(id);
                 tile.Glyph.Foreground = on ? WhiteInk : ink.Text;
-                Box(tile.Glyph, cx - 14, cy - 14, 28, 28);
+                tile.Glyph.FontSize = Math.Max(1, 24 * Math.Min(1, motion.Grow));
+                tile.Lit.Opacity = 0.85 * fade;
+                if (round)
+                {
+                    // Off, a faint plate under the symbol; on, the whole button lit. The symbol as large as the tiles'.
+                    double cx0 = r.X + r.Width / 2, cy0 = r.Y + r.Height / 2;
+                    tile.Lit.Visibility = Visibility.Collapsed;
+                    tile.Disc.Fill = on ? AccentBrush : ink.Track;
+                    Put(tile.Disc, r.X, r.Y, r.Width, r.Height);
+                    Box(tile.Glyph, cx0 - 20, cy0 - 20, 40, 40);
+                    tile.Title.Visibility = tile.Sub.Visibility = Visibility.Collapsed;
+                    continue;
+                }
+                // A tile: the symbol bare, the whole tile lit when on, its words white.
+                tile.Disc.Visibility = Visibility.Collapsed;
+                tile.Lit.Visibility = on ? Visibility.Visible : Visibility.Collapsed;
+                tile.Lit.CornerRadius = new CornerRadius(Math.Min(Radius, 22));
+                Put(tile.Lit, r.X, r.Y, r.Width, r.Height);
+                double cx = r.X + 30, cy = r.Y + r.Height / 2;
+                Box(tile.Glyph, cx - 20, cy - 20, 40, 40);
                 tile.Title.Text = Loc.T(ModuleTitle(id));
-                tile.Sub.Text = !on ? Loc.T("Off")
+                tile.Title.Foreground = on ? WhiteInk : ink.Text;
+                tile.Sub.Foreground = on ? WhiteInk : ink.Sub;
+                tile.Sub.Text = action ? Loc.T(ModuleNote(id))
+                    : !on ? Loc.T("Off")
                     : !wide ? Loc.T("On")
                     : Loc.T(M.CurrentSettings.StageOnRight ? "On · recent apps on the right" : "On · recent apps on the left");
-                Box(tile.Title, cx + 28, cy - 18, Math.Max(0, r.Right - Pad - cx - 28), 18);
-                Box(tile.Sub, cx + 28, cy, Math.Max(0, r.Right - Pad - cx - 28), 18);
+                Box(tile.Title, cx + 24, cy - 18, Math.Max(0, r.Right - Pad - cx - 24), 18);
+                Box(tile.Sub, cx + 24, cy, Math.Max(0, r.Right - Pad - cx - 24), 18);
             }
         }
 
@@ -695,9 +735,9 @@ public sealed partial class MainWindow
             row.Title.Foreground = enabled ? ink.Text : ink.Disabled;
             row.Value.Foreground = enabled ? ink.Sub : ink.Disabled;
             row.Value.Text = right;
-            Box(row.Title, card.X + Pad, card.Y + 8, card.Width - 130 - Pad, 20);
-            Box(row.Value, card.Right - 130, card.Y + 8, 130 - Pad - (more ? 30 : 0), 20);
-            var track = new Rect(card.X + Pad, card.Y + 34, card.Width - 2 * Pad, 24);
+            Box(row.Title, card.X + Pad, card.Y + 9, card.Width - 130 - Pad, 20);
+            Box(row.Value, card.Right - 130, card.Y + 9, 130 - Pad - (more ? 30 : 0), 20);
+            var track = new Rect(card.X + Pad, card.Y + 35, card.Width - 2 * Pad, 24);
             Put(row.Track, track.X, track.Y, track.Width, track.Height);
             row.Track.Background = enabled ? ink.Track : ink.DisabledTrack;
             row.Fill.Visibility = enabled ? Visibility.Visible : Visibility.Collapsed;
@@ -707,8 +747,8 @@ public sealed partial class MainWindow
             Box(row.Glyph, track.X + 2, track.Y, track.Height, track.Height);
             if (more)
             {
-                Put(_chevron, card.Right - Pad - 24, card.Y + 6, 24, 24);
-                Box(_chevronGlyph, card.Right - Pad - 24, card.Y + 6, 24, 24);
+                Put(_chevron, card.Right - Pad - 24, card.Y + 7, 24, 24);
+                Box(_chevronGlyph, card.Right - Pad - 24, card.Y + 7, 24, 24);
             }
         }
     }

@@ -295,6 +295,7 @@ void ReadExtrasSettingsJson(const json::JsonObject& o, Settings& s)
     flag(L"showLaunchpad", s.showLaunchpad);
     str(L"launchpadMaterial", s.launchpadMaterial);
     str(L"launchpadLayout", s.launchpadLayout);
+    str(L"launchpadShortcut", s.launchpadShortcut);
     flag(L"launchpadHideLabels", s.launchpadHideLabels);
     flag(L"spotlight", s.spotlight);
     str(L"spotlightShortcut", s.spotlightShortcut);
@@ -331,23 +332,8 @@ void NormalizeStringList(std::vector<std::wstring>& list, size_t maxCount = SIZE
         list.resize(maxCount);
 }
 
-// Known modules only, each once, in the order given. The night light module that was (“夜间模式”, read as a
-// dark theme) is dark mode now.
-void NormalizeControlModules(std::vector<std::wstring>& list)
-{
-    NormalizeStringList(list);
-    std::vector<std::wstring> kept;
-    for (std::wstring& id : list)
-        if (id == L"nightlight")
-            id = L"darkmode";
-    for (std::wstring& id : list)
-        if (std::ranges::any_of(kControlModules, [&](const wchar_t* m) { return id == m; }) && std::ranges::find(kept, id) == kept.end())
-            kept.push_back(std::move(id));
-    list = std::move(kept);
-}
-
-// The menu bar's look (light unless known), its known entries only, each once, in its own order, and
-// at most 16 kept apps.
+// The menu bar's look (light unless known), its known entries only (and those always on it), each once,
+// in its own order, and at most 16 kept apps.
 void NormalizeMenuBar(std::wstring& style, std::vector<std::wstring>& list, std::vector<PinnedApp>& apps)
 {
     if (style != L"dark" && style != L"transparent" && style != L"system")
@@ -355,8 +341,9 @@ void NormalizeMenuBar(std::wstring& style, std::vector<std::wstring>& list, std:
     if (apps.size() > 16)
         apps.resize(16);
     std::vector<std::wstring> kept;
+    auto fixed = [](const wchar_t* id) { return std::ranges::any_of(kMenuBarFixedItems, [&](const wchar_t* f) { return std::wstring_view(f) == id; }); };
     for (const wchar_t* id : kMenuBarItems)
-        if (std::ranges::find(list, id) != list.end())
+        if (fixed(id) || std::ranges::find(list, id) != list.end())
             kept.emplace_back(id);
     list = std::move(kept);
 }
@@ -467,6 +454,7 @@ void WriteExtrasJson(const json::JsonObject& o, const Settings& s)
     flag(L"showLaunchpad", s.showLaunchpad);
     str(L"launchpadMaterial", s.launchpadMaterial);
     str(L"launchpadLayout", s.launchpadLayout);
+    str(L"launchpadShortcut", s.launchpadShortcut);
     flag(L"launchpadHideLabels", s.launchpadHideLabels);
     flag(L"spotlight", s.spotlight);
     str(L"spotlightShortcut", s.spotlightShortcut);
@@ -496,7 +484,8 @@ void WriteSystemJson(const json::JsonObject& o, const Settings& s)
     flag(L"menuBar", s.menuBar);
     str(L"menuBarStyle", s.menuBarStyle);
     WriteStringArrayJson(o, L"menuBarItems", s.menuBarItems);
-    WriteStringArrayJson(o, L"controlModules", s.controlModules);
+    WriteStringArrayJson(o, L"controlRows", s.controlRows);
+    o.SetNamedValue(L"controlButtonSize", json::JsonValue::CreateNumberValue(s.controlButtonSize));
     str(L"dockDisplayMode", s.dockDisplayMode);
     num(L"dockDisplayDelay", s.dockDisplayDelay);
     str(L"dockDisplay", s.dockDisplay);
@@ -593,6 +582,19 @@ void WritePinsJson(const json::JsonObject& o, const Settings& s)
     WritePinArrayJson(o, L"menuBarApps", s.menuBarApps);
 }
 
+// Launchpad's and Spotlight's choices: their looks and the shortcuts that open them.
+void NormalizeLaunchers(Settings& s)
+{
+    if (s.launchpadMaterial != L"tint")
+        s.launchpadMaterial = L"bar";
+    if (s.launchpadLayout != L"fullscreen")
+        s.launchpadLayout = L"window";
+    if (s.launchpadShortcut != L"alt+l" && s.launchpadShortcut != L"off")
+        s.launchpadShortcut = L"alt+backquote";
+    if (s.spotlightShortcut != L"ctrl+space" && s.spotlightShortcut != L"off")
+        s.spotlightShortcut = L"alt+space";
+}
+
 void NormalizeWidgetSettings(Settings& s)
 {
     if (s.widgetBackdrop != L"wallpaper")
@@ -670,12 +672,7 @@ void Settings::Clamp()
         genieSpeed = L"normal";
     if (nowPlayingMotion != L"off" && nowPlayingMotion != L"subtle" && nowPlayingMotion != L"vivid")
         nowPlayingMotion = L"normal";
-    if (launchpadMaterial != L"tint")
-        launchpadMaterial = L"bar";
-    if (launchpadLayout != L"fullscreen")
-        launchpadLayout = L"window";
-    if (spotlightShortcut != L"ctrl+space" && spotlightShortcut != L"off")
-        spotlightShortcut = L"alt+space";
+    NormalizeLaunchers(*this);
     if (nowPlayingRhythm != L"loop")
         nowPlayingRhythm = L"live";
     if (nowPlayingAppMode != L"allow" && nowPlayingAppMode != L"block")
@@ -687,7 +684,8 @@ void Settings::Clamp()
     NormalizeStringList(nowPlayingApps, 64);
     NormalizeFolderStacks(folderStacks, 32, true);
     NormalizeFolderStacks(folderStackFiles, 32, false);
-    NormalizeControlModules(controlModules);
+    NormalizeControlRows(controlRows);
+    controlButtonSize = std::clamp(controlButtonSize, 56, 70);
     NormalizeMenuBar(menuBarStyle, menuBarItems, menuBarApps);
     if (pins && pins->size() > 64)
         pins->resize(64);
@@ -748,7 +746,19 @@ bool Settings::FromJson(const std::wstring& text, const Settings& base, Settings
     flag(L"menuBar", s.menuBar);
     str(L"menuBarStyle", s.menuBarStyle);
     ReadStringArrayJson(o, L"menuBarItems", s.menuBarItems);
-    ReadStringArrayJson(o, L"controlModules", s.controlModules);
+    if (o.HasKey(L"controlButtonSize") && o.GetNamedValue(L"controlButtonSize").ValueType() == json::JsonValueType::Number) {
+        const double raw = o.GetNamedNumber(L"controlButtonSize");
+        if (raw == raw)
+            s.controlButtonSize = static_cast<int>(std::lround(std::clamp(raw, 56.0, 70.0)));
+    }
+    // The rows; before them, a list of modules two to a row (controlModules), read into rows.
+    if (o.HasKey(L"controlRows")) {
+        ReadStringArrayJson(o, L"controlRows", s.controlRows);
+    } else if (o.HasKey(L"controlModules")) {
+        std::vector<std::wstring> modules{L"stage"}; // not a list: as it was by default
+        ReadStringArrayJson(o, L"controlModules", modules);
+        s.controlRows = ControlRowsFromModules(std::move(modules));
+    }
     str(L"dockDisplayMode", s.dockDisplayMode);
     num(L"dockDisplayDelay", s.dockDisplayDelay);
     str(L"dockDisplay", s.dockDisplay);

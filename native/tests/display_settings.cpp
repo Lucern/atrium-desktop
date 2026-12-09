@@ -251,6 +251,17 @@ TEST(DisplaySettingsTest, SurfaceMaterials)
     EXPECT_FALSE(parsed.materials[size_t(MaterialSurface::Start)]) << "null returns it to the global material";
 }
 
+TEST(DisplaySettingsTest, MenuBarItemsKeepTheirOrderAndTheSystemsEntries)
+{
+    Settings parsed;
+    ASSERT_TRUE(Settings::FromJson(LR"({"menuBarItems":["clock","nowplaying","atrium","tray","bogus","tray"]})", Settings{}, parsed));
+    EXPECT_EQ(parsed.menuBarItems, (std::vector<std::wstring>{L"atrium", L"tray", L"weather", L"bluetooth", L"battery", L"network", L"nowplaying", L"clock"}))
+        << "known entries once, in the bar's order; weather, Bluetooth, battery and network always there";
+    ASSERT_TRUE(Settings::FromJson(LR"({"menuBarItems":[]})", Settings{}, parsed));
+    EXPECT_EQ(parsed.menuBarItems, (std::vector<std::wstring>{L"weather", L"bluetooth", L"battery", L"network"}));
+    EXPECT_EQ(Settings{}.menuBarItems.size(), std::size(kMenuBarItems)) << "a new menu bar shows every entry";
+}
+
 TEST(DisplaySettingsTest, WeChatReadDbSetting)
 {
     Settings settings, parsed;
@@ -410,18 +421,37 @@ TEST(DisplaySettingsTest, ExtrasSettings)
         << "folderStackFiles trims, drops empty, and caps at 32";
 
     Settings modules;
-    EXPECT_EQ(modules.controlModules, std::vector<std::wstring>{L"stage"}) << "controlModules defaults to Stage Manager";
-    modules.controlModules = {L" darkmode ", L"wifi", L"stage", L"dnd", L"darkmode", L"", L"airplane", L"hotspot"};
+    EXPECT_EQ(modules.controlRows, std::vector<std::wstring>{L"wide:stage"}) << "controlRows defaults to Stage Manager across a row";
+    modules.controlRows = {L" left : darkmode , wifi ,stage", L"bogus:dnd", L"four:dnd,darkmode,nightlight", L"pair", L"right:airplane,hotspot,x,extra"};
     modules.Clamp();
-    EXPECT_EQ(modules.controlModules, (std::vector<std::wstring>{L"darkmode", L"stage", L"dnd", L"airplane", L"hotspot"}))
-        << "controlModules keeps known modules once, in order";
-    modules.controlModules = {L"nightlight", L"stage", L"darkmode"};
-    modules.Clamp();
-    EXPECT_EQ(modules.controlModules, (std::vector<std::wstring>{L"darkmode", L"stage"})) << "controlModules: night light is dark mode now";
+    EXPECT_EQ(modules.controlRows, (std::vector<std::wstring>{L"left:darkmode,,stage", L"four:dnd,,,", L"pair:,", L"right:airplane,hotspot,"}))
+        << "controlRows keeps known layouts, their places, known modules once";
     Settings modulesParsed;
-    EXPECT_TRUE(Settings::FromJson(modules.ToJson(), Settings{}, modulesParsed) && modulesParsed.controlModules == modules.controlModules &&
-                Settings::FromJson(LR"({"controlModules":[]})", Settings{}, modulesParsed) && modulesParsed.controlModules.empty())
-        << "controlModules round-trips, empty included";
+    EXPECT_TRUE(Settings::FromJson(modules.ToJson(), Settings{}, modulesParsed) && modulesParsed.controlRows == modules.controlRows &&
+                Settings::FromJson(LR"({"controlRows":[]})", Settings{}, modulesParsed) && modulesParsed.controlRows.empty())
+        << "controlRows round-trips, empty included";
+    EXPECT_TRUE(Settings::FromJson(LR"({"controlModules":["nightlight","stage","dnd","wifi","airplane","stage"]})", Settings{}, modulesParsed) &&
+                modulesParsed.controlRows == (std::vector<std::wstring>{L"pair:darkmode,stage", L"pair:dnd,airplane"}))
+        << "the list of modules before rows: two tiles a row";
+    EXPECT_TRUE(Settings::FromJson(LR"({"controlModules":["stage","dnd","airplane"]})", Settings{}, modulesParsed) &&
+                modulesParsed.controlRows == (std::vector<std::wstring>{L"pair:stage,dnd", L"wide:airplane"}))
+        << "one left alone takes its row";
+
+    int rowsDrawn = 0;
+    const std::vector<ControlPlace> places =
+        PlaceControlRows({L"left:stage,darkmode,airplane", L"four:,,,", L"four:dnd,,hotspot,", L"pair:,settings"}, &rowsDrawn);
+    ASSERT_EQ(places.size(), 6u);
+    EXPECT_EQ(rowsDrawn, 3) << "an empty row is not drawn";
+    EXPECT_TRUE(places[0].form == ModuleForm::Tile && places[0].cell == 0 && places[0].span == 2 && places[2].form == ModuleForm::Circle &&
+                places[2].cell == 3 && places[2].row == 0)
+        << "a full row as laid out";
+    EXPECT_TRUE(places[3].id == L"dnd" && places[3].form == ModuleForm::Tile && places[4].id == L"hotspot" && places[4].form == ModuleForm::Tile &&
+                places[4].cell == 2 && places[4].row == 1)
+        << "two of four places filled close up into two tiles";
+    EXPECT_TRUE(places[5].id == L"settings" && places[5].form == ModuleForm::Wide && places[5].span == 4 && places[5].row == 2) << "one alone takes its row";
+    const std::vector<ControlPlace> three = PlaceControlRows({L"four:dnd,stage,,airplane"});
+    EXPECT_TRUE(three.size() == 3 && three[0].form == ModuleForm::Tile && three[1].form == ModuleForm::Circle && three[2].cell == 3)
+        << "three of four: a tile and two buttons";
 
     Settings deduped;
     deduped.folderStacks = {L"C:\\", L"c:\\\\", L" D:\\Work\\ ", L"d:/work", L"\\\\server\\share\\"};

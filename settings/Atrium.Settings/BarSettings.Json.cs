@@ -49,6 +49,7 @@ internal sealed partial class BarSettings
             ["showLaunchpad"] = ShowLaunchpad,
             ["launchpadMaterial"] = LaunchpadMaterial,
             ["launchpadLayout"] = LaunchpadLayout,
+            ["launchpadShortcut"] = LaunchpadShortcut,
             ["launchpadHideLabels"] = LaunchpadHideLabels,
             ["spotlight"] = Spotlight,
             ["spotlightShortcut"] = SpotlightShortcut,
@@ -146,7 +147,8 @@ internal sealed partial class BarSettings
         o["nowPlayingApps"] = ToStringArray(NowPlayingApps);
         o["folderStacks"] = ToStringArray(FolderStacks);
         o["folderStackFiles"] = ToStringArray(FolderStackFiles);
-        o["controlModules"] = ToStringArray(ControlModules);
+        o["controlRows"] = ToStringArray(ControlRows);
+        o["controlButtonSize"] = (double)ControlButtonSize; // as the other numbers: read back as a double in memory too
         o["menuBarItems"] = ToStringArray(MenuBarItems);
         if (StartSize.Length > 0)
             o["startSize"] = StartSize;
@@ -377,10 +379,16 @@ internal sealed partial class BarSettings
         string menuBarStyle = Str("menuBarStyle", f.MenuBarStyle);
         s.MenuBarStyle = menuBarStyle is "dark" or "transparent" or "system" ? menuBarStyle : "light";
         var menuBarItems = ReadStringArray(o, "menuBarItems", f.MenuBarItems);
-        s.MenuBarItems = [.. MenuBarItemIds.Where(menuBarItems.Contains)];
-        // Known modules only, each once, in the order given; the night light module that was is dark mode now.
-        s.ControlModules = [.. ReadStringArray(o, "controlModules", f.ControlModules).Select(id => id == "nightlight" ? "darkmode" : id)
-            .Where(ControlModuleIds.Contains).Distinct()];
+        s.MenuBarItems = [.. MenuBarItemIds.Where(id => MenuBarFixedItemIds.Contains(id) || menuBarItems.Contains(id))];
+        double rawButton = o?["controlButtonSize"] is JsonValue bv && bv.TryGetValue(out double bx) && double.IsFinite(bx) ? bx : f.ControlButtonSize;
+        s.ControlButtonSize = (int)Math.Round(Math.Clamp(rawButton, 56, 70), MidpointRounding.AwayFromZero);
+        // The rows; before them, a list of modules two to a row (controlModules), read into rows.
+        if (o?.ContainsKey("controlRows") == true)
+            s.ControlRows = Settings.ControlRows.Normalize(ReadStringArray(o, "controlRows", f.ControlRows));
+        else if (o?.ContainsKey("controlModules") == true)
+            s.ControlRows = Settings.ControlRows.FromModules(ReadStringArray(o, "controlModules", ["stage"]));
+        else
+            s.ControlRows = Settings.ControlRows.Normalize(f.ControlRows);
         s.Pins = f.Pins == null ? null : [.. f.Pins];
         if (o?["pins"] is JsonArray arr) s.Pins = ReadPins(arr);
         if (s.Pins is { Count: > 64 }) s.Pins.RemoveRange(64, s.Pins.Count - 64);
@@ -458,6 +466,12 @@ internal sealed partial class BarSettings
         s.ShowLaunchpad = Flag("showLaunchpad", f.ShowLaunchpad);
         s.LaunchpadMaterial = Str("launchpadMaterial", f.LaunchpadMaterial) == "tint" ? "tint" : "bar";
         s.LaunchpadLayout = Str("launchpadLayout", f.LaunchpadLayout) == "fullscreen" ? "fullscreen" : "window";
+        s.LaunchpadShortcut = Str("launchpadShortcut", f.LaunchpadShortcut) switch
+        {
+            "alt+l" => "alt+l",
+            "off" => "off",
+            _ => "alt+backquote",
+        };
         s.LaunchpadHideLabels = Flag("launchpadHideLabels", f.LaunchpadHideLabels);
         s.Spotlight = Flag("spotlight", f.Spotlight);
         s.SpotlightShortcut = Str("spotlightShortcut", f.SpotlightShortcut) switch { "ctrl+space" => "ctrl+space", "off" => "off", _ => "alt+space" };

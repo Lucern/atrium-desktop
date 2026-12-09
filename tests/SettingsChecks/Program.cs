@@ -326,16 +326,22 @@ Require(new PinnedApp("Explorer", "", "", "Microsoft.Windows.Explorer").AllowsMu
     "The Explorer AUMID must default to allowing multiple windows.");
 {
     var modulesDefault = new BarSettings();
-    Require(modulesDefault.ControlModules.SequenceEqual(["stage"]), "Control centre modules must default to Stage Manager.");
+    Require(modulesDefault.ControlRows.SequenceEqual(["wide:stage"]), "Control centre rows must default to Stage Manager across a row.");
     var modules = BarSettings.FromJson(
-        JsonNode.Parse("""{"controlModules":[" darkmode ","wifi","stage","dnd","darkmode","","airplane","hotspot"]}""")!.AsObject(),
+        JsonNode.Parse("""{"controlRows":[" left : darkmode , wifi ,stage","bogus:dnd","four:dnd,darkmode,nightlight","pair","right:airplane,hotspot,x,extra"]}""")!.AsObject(),
         new());
-    Require(modules.ControlModules.SequenceEqual(["darkmode", "stage", "dnd", "airplane", "hotspot"]) &&
+    Require(modules.ControlRows.SequenceEqual(["left:darkmode,,stage", "four:dnd,,,", "pair:,", "right:airplane,hotspot,"]) &&
             BarSettings.FromJson(modules.ToJson(), new()).SameAs(modules) && !modules.SameAs(modulesDefault),
-        "Control centre modules must keep known ids once, in order, and survive a round trip.");
-    var nightLight = BarSettings.FromJson(JsonNode.Parse("""{"controlModules":["nightlight","stage","darkmode"]}""")!.AsObject(), new());
-    Require(nightLight.ControlModules.SequenceEqual(["darkmode", "stage"]),
-        "The night light module must become dark mode.");
+        "Control centre rows must keep known layouts with their places, known modules once, and survive a round trip.");
+    var oldModules = BarSettings.FromJson(JsonNode.Parse("""{"controlModules":["nightlight","stage","dnd","wifi","airplane","stage"]}""")!.AsObject(), new());
+    Require(oldModules.ControlRows.SequenceEqual(["pair:darkmode,stage", "pair:dnd,airplane"]) &&
+            BarSettings.FromJson(JsonNode.Parse("""{"controlModules":["stage","dnd","airplane"]}""")!.AsObject(), new()).ControlRows
+                .SequenceEqual(["pair:stage,dnd", "wide:airplane"]),
+        "The list of modules before rows must become rows of two tiles, one left alone wide.");
+    var placed = ControlRows.Place(["left:stage,darkmode,airplane", "four:,,,", "four:dnd,,hotspot,", "pair:,settings"], out int rowsDrawn);
+    Require(rowsDrawn == 3 && placed.Count == 6 && placed[2] == new ControlPlace("airplane", ModuleForm.Circle, 0, 3, 1) &&
+            placed[3] == new ControlPlace("dnd", ModuleForm.Tile, 1, 0, 2) && placed[5] == new ControlPlace("settings", ModuleForm.Wide, 2, 0, 4),
+        "Rows with places left empty must close up, and empty rows must not be drawn (as PlaceControlRows).");
     var stackFiles = BarSettings.FromJson(
         JsonNode.Parse("""{"folderStackFiles":[" C:\\Docs\\Plan.pdf ","c:/docs/plan.pdf","","D:\\Notes.txt"]}""")!.AsObject(), new());
     Require(stackFiles.FolderStackFiles.SequenceEqual([@"C:\Docs\Plan.pdf", @"D:\Notes.txt"]),
@@ -1476,38 +1482,22 @@ finally
             Require(fsfCap.Draft.FolderStackFiles.Count == 32, "FolderStackFiles 3-way merge must cap at 32 items.");
         }
 
-        // ControlModules 3-way merge (dedupe, max 4, filtered by ControlModuleIds)
+        // ControlRows 3-way merge: the rows are one value, the local edit wins over an older one
         {
-            var cm = new SettingsSession();
-            cm.ApplyInitialState(
-                new BarSettings { Height = 60, ControlModules = ["stage"] },
-                new BarSettings { Height = 60, ControlModules = ["stage"] },
+            var cr = new SettingsSession();
+            cr.ApplyInitialState(
+                new BarSettings { Height = 60, ControlRows = ["wide:stage"] },
+                new BarSettings { Height = 60, ControlRows = ["wide:stage"] },
                 "i1", 1);
-            cm.Draft.ControlModules = ["darkmode", "wifi", "stage", "darkmode"];
-            cm.ApplyConflict(new BarSettings { Height = 72, ControlModules = ["stage", "hotspot"] }, 2, "i1");
-            Require(cm.Draft.Height == 72 && cm.Draft.ControlModules.SequenceEqual(["darkmode", "stage", "hotspot"]),
-                "ControlModules 3-way merge must filter unknown ids, dedupe, and merge local + remote additions.");
-
-            var cmDrop = new SettingsSession();
-            cmDrop.ApplyInitialState(
-                new BarSettings { ControlModules = ["stage", "darkmode"] },
-                new BarSettings { ControlModules = ["stage", "darkmode"] },
-                "i1", 1);
-            cmDrop.Draft.ControlModules = ["darkmode"];
-            cmDrop.ApplyExternalChange(new BarSettings { ControlModules = ["stage", "nightlight", "energysaver"] }, 2);
-            Require(cmDrop.Draft.ControlModules.SequenceEqual(["darkmode", "energysaver"]),
-                "ControlModules 3-way merge must drop locally removed module and normalize nightlight.");
-
-            var cmAll = new SettingsSession();
-            cmAll.ApplyInitialState(
-                new BarSettings { ControlModules = ["stage", "darkmode"] },
-                new BarSettings { ControlModules = ["stage", "darkmode"] },
-                "i1", 1);
-            cmAll.Draft.ControlModules = ["darkmode", "stage", "energysaver", "dnd"];
-            cmAll.ApplyConflict(new BarSettings { ControlModules = ["stage", "darkmode", "hotspot", "airplane"] }, 2, "i1");
-            Require(cmAll.Draft.ControlModules.Count <= 6 &&
-                    cmAll.Draft.ControlModules.SequenceEqual(["darkmode", "stage", "energysaver", "dnd", "hotspot", "airplane"]),
-                "ControlModules 3-way merge must preserve reorder and cap at 6 known modules.");
+            cr.Draft.ControlRows = ["left:stage,darkmode,airplane"];
+            cr.ApplyConflict(new BarSettings { Height = 72, ControlRows = ["pair:stage,dnd"] }, 2, "i1");
+            Require(cr.Draft.Height == 72 && cr.Draft.ControlRows.SequenceEqual(["left:stage,darkmode,airplane"]),
+                "ControlRows 3-way merge must keep the local rows and take the other changes.");
+            var crRemote = new SettingsSession();
+            crRemote.ApplyInitialState(new BarSettings(), new BarSettings(), "i1", 1);
+            crRemote.ApplyExternalChange(new BarSettings { ControlRows = ["four:dnd,darkmode,,"] }, 2);
+            Require(crRemote.Draft.ControlRows.SequenceEqual(["four:dnd,darkmode,,"]),
+                "ControlRows 3-way merge must take the other side's rows when not edited here.");
         }
 
         // 7c. SettingsSession.Initialized & early-edit before ConnectAsync/GetAsync completes
