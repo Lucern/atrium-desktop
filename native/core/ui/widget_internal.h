@@ -3,6 +3,8 @@
 
 #include "ui/desktop_widgets.h"
 
+#include <oleidl.h>
+
 #include <string>
 #include <vector>
 
@@ -31,6 +33,9 @@ struct DesktopWidgets::Widget {
     float shownScroll = 0;       // an organizer's view, gliding to content.scroll
     double scrollMs = 0;         // its last frame while it glides
     std::vector<WidgetHit> hits; // of the last paint
+    winrt::com_ptr<IDropTarget> dropTarget;
+    std::wstring shelfDragPath;
+    bool shelfDragging = false;
     ULONGLONG photoAt = 0;       // when the photo was last changed
     unsigned photoGen = 0;       // the photo being read
 };
@@ -70,7 +75,17 @@ std::wstring LocalCity();
 inline const wchar_t* SizeName(WidgetSize s) { return s == WidgetSize::Small ? L"small" : s == WidgetSize::Medium ? L"medium" : L"large"; }
 inline WidgetSize ParseSize(const std::wstring& s) { return s == L"large" ? WidgetSize::Large : s == L"medium" ? WidgetSize::Medium : WidgetSize::Small; }
 inline bool Editable(WidgetKind k) { return k == WidgetKind::Notes || k == WidgetKind::Reminders; }
-inline bool Resizable(WidgetKind k) { return WidgetSupports(k, WidgetSize::Medium) || WidgetSupports(k, WidgetSize::Large); }
+inline bool Resizable(WidgetKind k)
+{
+    return (int(WidgetSupports(k, WidgetSize::Small)) + int(WidgetSupports(k, WidgetSize::Medium)) + int(WidgetSupports(k, WidgetSize::Large))) > 1;
+}
+inline WidgetSize DefaultWidgetSize(WidgetKind k)
+{
+    for (WidgetSize s : {WidgetSize::Medium, WidgetSize::Large, WidgetSize::Small})
+        if (WidgetSupports(k, s))
+            return s;
+    return WidgetSize::Small;
+}
 
 } // namespace widget_detail
 

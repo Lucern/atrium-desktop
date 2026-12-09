@@ -844,7 +844,7 @@ bool WidgetSupports(WidgetKind kind, WidgetSize size)
     switch (kind) {
     case WidgetKind::Battery: return size == WidgetSize::Small;
     case WidgetKind::Music: return size != WidgetSize::Large;
-    case WidgetKind::DeskFiles: return size == WidgetSize::Large; // a box of files wants the room: kinds to pick and rows
+    case WidgetKind::DeskFiles: return size != WidgetSize::Small; // a box of files wants room: medium or large only
     case WidgetKind::Bluetooth:
     case WidgetKind::Network:
     case WidgetKind::Clock:

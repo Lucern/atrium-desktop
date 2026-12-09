@@ -11,6 +11,7 @@
 
 #include "motion.h"
 #include "shell/audio_devices.h"
+#include "shell/monitor_brightness.h"
 #include "shell/projection.h"
 #include "shell/radios.h"
 #include "shell/system_status.h"
@@ -77,7 +78,7 @@ public:
 
 private:
     friend struct ControlCenterAudioProbe;
-    enum class Page { Main, Wifi, Bluetooth, Sound, Cast };
+    enum class Page { Main, Wifi, Bluetooth, Sound, Cast, Displays };
     struct Hit {
         D2D1_RECT_F rect;
         std::wstring id;
@@ -87,7 +88,7 @@ private:
     static constexpr float kSliderH = 68, kHeader = 58, kFooter = 46, kSection = 30, kAppRowH = 50, kModeH = 78;
     // Every page's list shows at most kListRows rows; more scroll within (PaintList).
     static constexpr int kListRows = 6;
-    enum class List { Wifi, Bluetooth, Outputs, Apps, Displays, Count };
+    enum class List { Wifi, Bluetooth, Outputs, Apps, Displays, BrightDisplays, Count };
     static constexpr double kPageMs = 320;
     struct Worker {
         void Post(std::wstring key, std::function<void()> task)
@@ -151,6 +152,9 @@ private:
     void PaintCast(Canvas& c, const Theme& t, D2D1_RECT_F card);
     void PaintCastDisplayRow(Canvas& c, const Theme& t, const WirelessDisplay& d, int idx, float w, float y);
     void PaintCastModes(Canvas& c, const Theme& t, float w, float y);
+    void PaintDisplays(Canvas& c, const Theme& t, D2D1_RECT_F card);
+    void PaintDisplayRow(Canvas& c, const Theme& t, const DisplayBrightness& d, int idx, float w, float y);
+    D2D1_RECT_F PaintThinSlider(Canvas& c, const Theme& t, const std::wstring& sid, float left, float right, float ty, int value, bool dim);
     // A page's list of n rows from y in at most `visible` of them, scrolled
     // within; `active` (or -1) is brought into view as the page opens. Returns the list's bottom.
     float PaintList(Canvas& c, const Theme& t, List list, float y, int n, float rowH, int visible, int active, const std::function<void(int, float)>& row);
@@ -185,14 +189,17 @@ private:
     static void OpenUri(const wchar_t* uri);
     void SetSliderAt(const std::wstring& id, float x);
     void SetBrightnessAsync(int percent);
+    void SetMonitorBrightnessAsync(size_t index, int percent);
     bool SetVolumeIf(int v, bool unmute);
     void WifiOp(WifiNetwork n, bool connect, UINT delayMs);
     void CastOp(std::wstring t);
     void OnProjected();
     void OnRadiosResult();
+    void OnMonitorBrightResult();
     void OnAudioResult();
     void OnWifiList();
     bool ActivateSubpage(const std::wstring& id);
+    bool ActivateUri(const std::wstring& id);
     bool OnAsync(UINT m, WPARAM w, LPARAM l);
     void StopTimers()
     {
@@ -302,6 +309,11 @@ private:
     float winH_ = 0;
     int brightPending_ = -1; // a brightness the worker has yet to set
     bool brightBusy_ = false;
+    std::vector<DisplayBrightness> brightDisplays_;
+    std::vector<D2D1_RECT_F> monTracks_;
+    std::unordered_set<std::wstring> monBusy_;
+    std::map<std::wstring, int> monPending_;
+    std::deque<std::pair<std::wstring, int>> monDone_;
     // Sound output page.
     std::vector<AudioOutput> outputs_;
     std::vector<AudioApp> apps_;

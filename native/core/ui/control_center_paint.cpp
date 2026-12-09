@@ -81,6 +81,8 @@ void ControlCenter::PaintPage(Canvas& c, const Theme& t, Page page)
         PaintBluetooth(c, t, card);
     else if (page == Page::Sound)
         PaintSound(c, t, card);
+    else if (page == Page::Displays)
+        PaintDisplays(c, t, card);
     else
         PaintCast(c, t, card);
 }
@@ -294,16 +296,19 @@ void ControlCenter::PaintSlider(Canvas& c, const Theme& t, D2D1_RECT_F card, con
         return;
     }
     c.Text(title, D2D1::RectF(card.left + kPad, card.top + 8, card.right - 130, card.top + 28), 12.5f, t.text, DWRITE_FONT_WEIGHT_SEMI_BOLD);
-    // The sound opens its page (the output device, each app) from the chevron or the title.
-    const bool more = id == L"slider";
+    // Sound opens its output/mixer page; Displays opens per-monitor brightness when > 1 adjustable display is present.
+    const std::wstring subpage = id == L"slider"                                 ? std::wstring(L"sound-page") :
+                                 (id == L"bright" && brightDisplays_.size() > 1) ? std::wstring(L"display-page") :
+                                                                                   std::wstring();
+    const bool more = !subpage.empty();
     c.Text(right, D2D1::RectF(card.right - 130, card.top + 8, card.right - kPad - (more ? 30 : 0), card.top + 28), 11.5f, t.subtext, DWRITE_FONT_WEIGHT_NORMAL,
            2);
     if (more) {
         const D2D1_RECT_F chev = D2D1::RectF(card.right - kPad - 24, card.top + 6, card.right - kPad, card.top + 30);
-        const float mh = Hover(c, L"sound-page", hover_ == L"sound-page");
-        c.Fill(chev, 12, pressed_ == L"sound-page" ? t.press : Alpha(t.text, 0.08f + 0.08f * mh));
+        const float mh = Hover(c, subpage, hover_ == subpage);
+        c.Fill(chev, 12, pressed_ == subpage ? t.press : Alpha(t.text, 0.08f + 0.08f * mh));
         c.Glyph(L"\uE76C", chev, 9.5f, t.text);
-        hits_.push_back({D2D1::RectF(card.left, card.top, card.right, card.top + 30), L"sound-page"});
+        hits_.push_back({D2D1::RectF(card.left, card.top, card.right, card.top + 30), subpage});
     }
     // A wide pill filled from the left, as on macOS, the symbol at its start.
     track = D2D1::RectF(card.left + kPad, card.top + 34, card.right - kPad, card.top + 58);
@@ -522,19 +527,64 @@ void ControlCenter::PaintSoundAppRow(Canvas& c, const Theme& t, const AudioApp& 
     c.Text(a.muted ? Tr(L"Muted") : std::to_wstring(a.volume) + L"%", D2D1::RectF(w - kPad - 60, cy - 21, w - kPad, cy - 3), 11, t.subtext,
            DWRITE_FONT_WEIGHT_NORMAL, 2);
     // A thin line with a knob, as on the Windows taskbar's mixer.
-    const float knob = 7, ty = cy + 9;
-    const D2D1_RECT_F track = D2D1::RectF(left + knob, ty - 2, w - kPad - knob, ty + 2);
+    appTracks_[size_t(idx)] = PaintThinSlider(c, t, sid, left, w - kPad, cy + 9, a.volume, a.muted);
+}
+
+D2D1_RECT_F ControlCenter::PaintThinSlider(Canvas& c, const Theme& t, const std::wstring& sid, float left, float right, float ty, int value, bool dim)
+{
+    const float knob = 7;
+    const D2D1_RECT_F track = D2D1::RectF(left + knob, ty - 2, right - knob, ty + 2);
     const float hv = Hover(c, sid, hover_ == sid || dragging_ == sid);
     c.Fill(track, 2, Alpha(t.text, 0.18f + 0.04f * hv));
-    const float k = float(std::clamp(a.volume, 0, 100)) / 100.f, kx = track.left + (track.right - track.left) * k;
-    c.Fill(D2D1::RectF(track.left, track.top, kx, track.bottom), 2, a.muted ? Alpha(t.text, 0.4f) : Alpha(t.text, 0.85f));
+    const float k = float(std::clamp(value, 0, 100)) / 100.f, kx = track.left + (track.right - track.left) * k;
+    c.Fill(D2D1::RectF(track.left, track.top, kx, track.bottom), 2, dim ? Alpha(t.text, 0.4f) : Alpha(t.text, 0.85f));
     const bool halo = c.halo;
     c.halo = false;
     c.Circle(kx, ty + 0.6f, knob + 0.5f + hv, D2D1::ColorF(0, 0, 0, 0.16f));
     c.Circle(kx, ty, knob + hv, D2D1::ColorF(1, 1, 1, 0.98f));
     c.halo = halo;
-    appTracks_[size_t(idx)] = track;
     hits_.push_back({D2D1::RectF(track.left - 4, track.top - 8, track.right + 4, track.bottom + 8), sid});
+    return track;
+}
+
+void ControlCenter::PaintDisplayRow(Canvas& c, const Theme& t, const DisplayBrightness& d, int idx, float w, float y)
+{
+    const std::wstring sid = L"mon:" + std::to_wstring(idx);
+    const float cy = y + kAppRowH / 2;
+    const D2D1_RECT_F icon = D2D1::RectF(kPad, cy - 13, kPad + 26, cy + 13);
+    c.Fill(icon, 8, Alpha(t.text, 0.12f));
+    c.Glyph(d.internal ? L"\uE770" : L"\uE7F4", icon, 13.5f, t.text);
+    const float left = icon.right + 12;
+    const std::wstring title = private_ ? TrFormat(L"Display %d", idx + 1) : d.name;
+    c.Text(title, D2D1::RectF(left, cy - 21, w - kPad - 44, cy - 3), 12.5f, t.text, d.primary ? DWRITE_FONT_WEIGHT_SEMI_BOLD : DWRITE_FONT_WEIGHT_NORMAL);
+    const int level = std::clamp(d.brightness, 0, 100);
+    c.Text(std::to_wstring(level) + L"%", D2D1::RectF(w - kPad - 60, cy - 21, w - kPad, cy - 3), 11, t.subtext, DWRITE_FONT_WEIGHT_NORMAL, 2);
+    monTracks_[size_t(idx)] = PaintThinSlider(c, t, sid, left, w - kPad, cy + 9, level, false);
+}
+
+void ControlCenter::PaintDisplays(Canvas& c, const Theme& t, D2D1_RECT_F card)
+{
+    const float w = card.right - card.left;
+    const float right = PaintHeader(c, t, card, Tr(L"Displays"), false, L"");
+    const D2D1_RECT_F rescan = D2D1::RectF(right - 30, card.top + kHeader / 2 - 15, right, card.top + kHeader / 2 + 15);
+    const float rh = Hover(c, L"disprefresh", hover_ == L"disprefresh");
+    if (rh > 0.001f)
+        c.Fill(rescan, 15, Alpha(t.hover, rh));
+    c.Glyph(!brightRead_ ? L"\uE895" : L"\uE72C", rescan, 12, t.subtext);
+    hits_.push_back({rescan, L"disprefresh"});
+
+    float y = card.top + kHeader;
+    monTracks_.assign(brightDisplays_.size(), D2D1_RECT_F{});
+    if (brightDisplays_.empty()) {
+        c.Text(brightRead_ ? Tr(L"No adjustable displays found") : Tr(L"Reading…"), D2D1::RectF(kPad, y, w - kPad, y + kAppRowH), 13, t.subtext,
+               DWRITE_FONT_WEIGHT_NORMAL, 1);
+        y += kAppRowH;
+    }
+    const int rows = std::clamp(int((card.bottom - y - kFooter - 6) / kAppRowH), 1, kListRows);
+    y = PaintList(c, t, List::BrightDisplays, y, int(brightDisplays_.size()), kAppRowH, rows, -1,
+                  [&](int i, float ry) { PaintDisplayRow(c, t, brightDisplays_[size_t(i)], i, w, ry); });
+    c.Line(kPad + 4, y + 2, w - kPad - 4, y + 2, t.divider);
+    Link(c, t, L"dispsettings", Tr(L"Display settings"), kPad - 4, w - kPad + 4, y, 0);
 }
 
 // The sound output, after the Windows taskbar's: the playback devices (a

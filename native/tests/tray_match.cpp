@@ -6,6 +6,9 @@
 
 #include <windows.h>
 
+#include <objbase.h>
+#include <wincodec.h>
+
 #include <algorithm>
 #include <chrono>
 #include <cstdint>
@@ -875,4 +878,82 @@ TEST(TrayMatchTest, ResolveRecordArtworkSafeFallbackInElevatedSplit)
     EXPECT_EQ(safeCalls, 1);
 }
 
+std::vector<BYTE> EncodeTestPng(UINT w, UINT h, uint8_t alpha)
+{
+    winrt::com_ptr<IWICImagingFactory> wic;
+    winrt::com_ptr<IStream> stream;
+    winrt::com_ptr<IWICBitmapEncoder> encoder;
+    winrt::com_ptr<IWICBitmapFrameEncode> frame;
+    if (FAILED(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(wic.put()))) ||
+        FAILED(CreateStreamOnHGlobal(nullptr, TRUE, stream.put())) || FAILED(wic->CreateEncoder(GUID_ContainerFormatPng, nullptr, encoder.put())) ||
+        FAILED(encoder->Initialize(stream.get(), WICBitmapEncoderNoCache)) || FAILED(encoder->CreateNewFrame(frame.put(), nullptr)) ||
+        FAILED(frame->Initialize(nullptr)) || FAILED(frame->SetSize(w, h)))
+        return {};
+    WICPixelFormatGUID fmt = GUID_WICPixelFormat32bppBGRA;
+    if (FAILED(frame->SetPixelFormat(&fmt)))
+        return {};
+    std::vector<BYTE> row(size_t(w) * 4, 0);
+    for (UINT x = 0; x < w; ++x) {
+        row[size_t(x) * 4 + 0] = 240;
+        row[size_t(x) * 4 + 1] = 128;
+        row[size_t(x) * 4 + 2] = 64;
+        row[size_t(x) * 4 + 3] = alpha;
+    }
+    for (UINT y = 0; y < h; ++y) {
+        if (FAILED(frame->WritePixels(1, UINT(row.size()), UINT(row.size()), row.data())))
+            return {};
+    }
+    if (FAILED(frame->Commit()) || FAILED(encoder->Commit()))
+        return {};
+    STATSTG stat{};
+    HGLOBAL mem = nullptr;
+    if (FAILED(stream->Stat(&stat, STATFLAG_NONAME)) || FAILED(GetHGlobalFromStream(stream.get(), &mem)) || !mem)
+        return {};
+    const size_t size = size_t(stat.cbSize.QuadPart);
+    const auto* ptr = static_cast<const BYTE*>(GlobalLock(mem));
+    if (!ptr)
+        return {};
+    std::vector<BYTE> out(ptr, ptr + size);
+    GlobalUnlock(mem);
+    return out;
+}
+
 } // namespace
+
+TEST(TrayMatchTest, DecodeIconSnapshotPngScalesOversizedAndRejectsInvalid)
+{
+    atrium::IconImage out;
+
+    const auto smallPng = EncodeTestPng(32, 32, 255);
+    ASSERT_FALSE(smallPng.empty());
+    EXPECT_TRUE(atrium::tray_detail::DecodeIconSnapshotPng(smallPng, out));
+    EXPECT_EQ(out.width, 32);
+    EXPECT_EQ(out.height, 32);
+    EXPECT_FALSE(out.Empty());
+
+    const auto squareOversized = EncodeTestPng(600, 600, 255);
+    ASSERT_FALSE(squareOversized.empty());
+    EXPECT_TRUE(atrium::tray_detail::DecodeIconSnapshotPng(squareOversized, out));
+    EXPECT_EQ(out.width, 256);
+    EXPECT_EQ(out.height, 256);
+    EXPECT_FALSE(out.Empty());
+
+    const auto rectOversized = EncodeTestPng(1000, 500, 255);
+    ASSERT_FALSE(rectOversized.empty());
+    EXPECT_TRUE(atrium::tray_detail::DecodeIconSnapshotPng(rectOversized, out));
+    EXPECT_EQ(out.width, 256);
+    EXPECT_EQ(out.height, 128);
+    EXPECT_FALSE(out.Empty());
+
+    const auto transparent = EncodeTestPng(32, 32, 0);
+    ASSERT_FALSE(transparent.empty());
+    EXPECT_FALSE(atrium::tray_detail::DecodeIconSnapshotPng(transparent, out));
+
+    const auto huge = EncodeTestPng(5000, 16, 255);
+    ASSERT_FALSE(huge.empty());
+    EXPECT_FALSE(atrium::tray_detail::DecodeIconSnapshotPng(huge, out));
+
+    EXPECT_FALSE(atrium::tray_detail::DecodeIconSnapshotPng({}, out));
+    const std::vector<BYTE> garbage = {0x89, 0x50, 0x4E, 0x47, 0x00, 0x01};
+    EXPECT_FALSE(atrium::tray_detail::DecodeIconSnapshotPng(garbage, out));
+}

@@ -41,6 +41,7 @@ add_executable(atrium_unit_tests
     list_scroll.cpp
     media_model.cpp
     messengers.cpp
+    monitor_brightness.cpp
     music_bars.cpp
     near_hover.cpp
     network_monitor.cpp

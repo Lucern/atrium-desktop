@@ -1241,6 +1241,11 @@
   "The global material is for every surface that uses it, and for the popups not listed here: notifications, the Control centre, the tray, the calendar and menus.": "Genel malzeme, onu kullanan her bölüm ve burada listelenmeyen açılır pencereler için geçerlidir: bildirimler, Denetim Merkezi, tepsi, takvim ve menüler.",
   "Keep desktop icons clear": "Masaüstü simgelerini uzak tut",
   "Keep desktop icons clear of the taskbar": "Masaüstü simgelerini görev çubuğundan uzak tut",
-  "Desktop icons where the taskbar may be move on to the next free places, still in order on the desktop's grid; the others stay where they are. Not while “Auto arrange icons” is on for the desktop.": "Görev çubuğunun gelebileceği yerdeki masaüstü simgeleri, sırasıyla ve masaüstü ızgarasına hizalı olarak sonraki boş yerlere geçer; diğerleri yerinde kalır. Masaüstünde “Simgeleri otomatik düzenle” açıkken çalışmaz."
+  "Desktop icons where the taskbar may be move on to the next free places, still in order on the desktop's grid; the others stay where they are. Not while “Auto arrange icons” is on for the desktop.": "Görev çubuğunun gelebileceği yerdeki masaüstü simgeleri, sırasıyla ve masaüstü ızgarasına hizalı olarak sonraki boş yerlere geçer; diğerleri yerinde kalır. Masaüstünde “Simgeleri otomatik düzenle” açıkken çalışmaz.",
+  "Choose apps for the taskbar": "Görev çubuğu için uygulamaları seçin",
+  "Built-in display": "Dahili ekran",
+  "Display %d": "Ekran %d",
+  "No adjustable displays found": "Parlaklığı ayarlanabilir ekran bulunamadı",
+  "Display settings": "Ekran ayarları"
  }
 }

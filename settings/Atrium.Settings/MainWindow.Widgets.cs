@@ -36,6 +36,7 @@ public sealed partial class MainWindow
         new("photos", "medium", Loc.T("Photos"), Loc.T("Changes every 10 minutes"), "Photos"),
         new("music", "small", Loc.T("Music"), Loc.T("The track and its controls"), "Music"),
         new("music", "medium", Loc.T("Music"), Loc.T("Progress and controls added"), "Music"),
+        new("deskfiles", "medium", Loc.T("Desktop Files"), Loc.T("The desktop's files in one box"), "Desktop"),
         new("deskfiles", "large", Loc.T("Desktop Files"), Loc.T("The desktop's files in one box, sorted by kind"), "Desktop"),
         new("deskapps", "small", Loc.T("Desktop Apps"), Loc.T("Nine shortcuts"), "Desktop"),
         new("deskapps", "medium", Loc.T("Desktop Apps"), Loc.T("The desktop's shortcuts in one box"), "Desktop"),

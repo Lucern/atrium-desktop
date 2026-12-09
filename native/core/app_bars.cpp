@@ -971,7 +971,9 @@ void UpdateDesktopMonitor(bool notify)
 void PickAppsForSettings(uint64_t id, PickPurpose purpose)
 {
     namespace json = winrt::Windows::Data::Json;
-    const wchar_t* title = purpose == PickPurpose::Stage ? Tr(L"Choose apps Stage Manager leaves alone") : Tr(L"Choose apps for the menu bar");
+    const wchar_t* title = purpose == PickPurpose::Stage ? Tr(L"Choose apps Stage Manager leaves alone") :
+                           purpose == PickPurpose::Dock  ? Tr(L"Choose apps for the taskbar") :
+                                                           Tr(L"Choose apps for the menu bar");
     g_app.extras->PickApps(title, {}, [id](const std::optional<std::vector<CatalogApp>>& picked) {
         json::JsonObject r;
         r.SetNamedValue(L"op", json::JsonValue::CreateStringValue(picked ? L"ok" : L"cancelled"));

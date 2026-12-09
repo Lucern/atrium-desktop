@@ -139,6 +139,11 @@ private:
     bool OnLButtonUpOrCapture(Widget& w, UINT m, LPARAM lp);
     void FinishResize(Widget& w);
     void FinishDrag(Widget& w);
+    void FinishShelfDrag(Widget& w);
+    void AttachDropTarget(Widget& w);
+    void DetachDropTarget(Widget& w);
+    void OnShelfDropHover(Widget* w, bool hovering);
+    void OnShelfDropFiles(Widget* w, const std::vector<std::wstring>& paths);
     void Menu(Widget& w);
     void Activate(Widget& w);
     void Paint(Widget& w, Canvas& c);
@@ -198,6 +203,7 @@ private:
     int stageSide_ = 0;
     BarEdge barEdge_ = BarEdge::Bottom;
     HMONITOR monitor_ = nullptr;
+    bool oleReady_ = false;
     std::vector<std::unique_ptr<Widget>> widgets_;
     WidgetWorld world_;
     WidgetLocationConfig location_;

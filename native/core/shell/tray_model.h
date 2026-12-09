@@ -100,6 +100,7 @@ std::vector<int> MatchButtons(std::vector<Found>& buttons, std::vector<Record>& 
                               ReadDiagnostics* diagnostics = nullptr);
 HWND OverflowWindow();
 bool ShowOverflow(IUIAutomation* uia, HANDLE stopEvent = nullptr);
+bool DecodeIconSnapshotPng(const std::vector<BYTE>& bytes, IconImage& out);
 
 inline bool AllowCoreRecordAppIconResolve(bool hasDesktopAgent, PrivilegeMode mode) { return !hasDesktopAgent && mode != PrivilegeMode::ElevatedSplit; }
 

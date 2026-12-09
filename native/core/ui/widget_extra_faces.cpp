@@ -57,23 +57,10 @@ bool InFilter(const ShelfItem& it, const std::wstring& filter)
     return true;
 }
 
-// A box's items: the desktop's of its kind, then what was added to this box (whatever it is).
+// A box's items: the desktop's of its kind (minus removed ones), plus pinned items in custom order.
 std::vector<size_t> ShelfShown(WidgetKind kind, const WidgetContent& content, const WidgetWorld& world)
 {
-    std::vector<size_t> out;
-    if (!world.shelf)
-        return out;
-    const bool apps = kind == WidgetKind::DeskApps;
-    for (size_t i = 0; i < world.shelf->size(); ++i) {
-        const ShelfItem& it = (*world.shelf)[i];
-        if (it.pinned) {
-            if (std::ranges::any_of(content.pins, [&](const ShelfPin& pin) { return pin.path == it.path; }) && (apps || InFilter(it, content.text)))
-                out.push_back(i);
-        } else if (apps ? it.kind == ShelfKind::App : it.kind != ShelfKind::App && InFilter(it, content.text)) {
-            out.push_back(i);
-        }
-    }
-    return out;
+    return world.shelf ? ShelfVisibleItems(kind, content, *world.shelf) : std::vector<size_t>{};
 }
 
 // The grid of a box: whole cells dividing what the header leaves inside the widgets' padding, so
@@ -93,14 +80,15 @@ ShelfGrid GridOf(WidgetKind kind, WidgetSize size, bool hideNames, float fw, flo
 {
     ShelfGrid g;
     const bool files = kind == WidgetKind::DeskFiles;
-    g.top = kPad + (files ? kHeaderH + kPillsH : 0.f);
+    const bool hasPills = files && size == WidgetSize::Large;
+    g.top = kPad + (files ? kHeaderH + (hasPills ? kPillsH : 0.f) : 0.f);
     const float room = fh - kPad - g.top;
     if (!files && size == WidgetSize::Small) {
         g.cols = g.rows = 3, g.icon = 36, g.names = false; // nine, as a folder's icon shows its apps
     } else {
         g.cols = files ? 5 : 4;
         g.names = !hideNames;
-        g.icon = files ? 40.f : (size == WidgetSize::Large ? 48.f : 40.f);
+        g.icon = files ? (size == WidgetSize::Large ? 40.f : 32.f) : (size == WidgetSize::Large ? 48.f : 40.f);
         g.rows = std::max(1, int(room / (g.icon + (g.names ? kNameH + 4 : 12))));
     }
     g.cellW = (fw - 2 * kPad) / float(g.cols);
@@ -210,11 +198,13 @@ void PaintAddCell(Canvas& c, const Pal& p, D2D1_RECT_F icon, bool lit)
     c.Glyph(L"\uE710", icon, (icon.right - icon.left) * 0.42f, p.sub); // Add
 }
 
-void PaintShelfHeader(Canvas& c, const WidgetContent& content, const Pal& p, float fw, size_t count, std::vector<WidgetHit>& hits)
+void PaintShelfHeader(Canvas& c, WidgetSize size, const WidgetContent& content, const Pal& p, float fw, size_t count, std::vector<WidgetHit>& hits)
 {
-    // The box's title and its count, then the kinds to pick from.
+    // The box's title and its count, then (in large) the kinds to pick from.
     c.Text(Tr(L"Desktop Files"), D2D1::RectF(kPad + 1, kPad - 2, fw - kPad - 40, kPad + 16), 13.5f, p.sub, DWRITE_FONT_WEIGHT_SEMI_BOLD);
     c.Text(std::to_wstring(count), D2D1::RectF(fw - kPad - 40, kPad - 1, fw - kPad - 1, kPad + 16), 11, p.sub, DWRITE_FONT_WEIGHT_NORMAL, 2);
+    if (size != WidgetSize::Large)
+        return;
     static constexpr std::array<std::pair<const wchar_t*, const wchar_t*>, 5> kFilters{
         {{L"", L"All"}, {L"doc", L"Documents"}, {L"pic", L"Pictures"}, {L"folder", L"Folders"}, {L"other", L"Others"}}};
     float x = kPad;
@@ -235,13 +225,24 @@ void PaintShelfFace(Canvas& c, WidgetKind kind, WidgetSize size, const WidgetCon
 {
     const std::vector<size_t> shown = ShelfShown(kind, content, world);
     if (kind == WidgetKind::DeskFiles)
-        PaintShelfHeader(c, content, p, fw, shown.size(), hits);
+        PaintShelfHeader(c, size, content, p, fw, shown.size(), hits);
     if (!world.shelf)
         return; // the desktop not read yet
     const ShelfGrid g = GridOf(kind, size, content.hideNames, fw, fh);
     const float bottom = g.Bottom();
     const std::wstring* tip = nullptr;
     D2D1_RECT_F tipCell{};
+    size_t fromIdx = SIZE_MAX;
+    const ShelfItem* draggedItem = nullptr;
+    if (!content.dragPath.empty()) {
+        for (size_t k = 0; k < shown.size(); ++k) {
+            if (ShelfPathEqual((*world.shelf)[shown[k]].path, content.dragPath)) {
+                fromIdx = k;
+                draggedItem = &(*world.shelf)[shown[k]];
+                break;
+            }
+        }
+    }
     c.Clip(D2D1::RectF(0, g.top, fw, bottom));
     for (size_t k = 0; k <= shown.size(); ++k) { // the last: the cell that adds
         const int col = int(k % size_t(g.cols)), row = int(k / size_t(g.cols));
@@ -253,7 +254,7 @@ void PaintShelfFace(Canvas& c, WidgetKind kind, WidgetSize size, const WidgetCon
         const D2D1_RECT_F icon = D2D1::RectF(cx - g.icon / 2, iy, cx + g.icon / 2, iy + g.icon);
         const D2D1_RECT_F cell = D2D1::RectF(x + 2, y + 2, x + g.cellW - 2, y + g.cellH - 2);
         const auto& at = content.pointer;
-        const bool lit = at && at->x >= cell.left && at->x < cell.right && at->y >= cell.top && at->y < cell.bottom && at->y >= g.top;
+        const bool lit = !draggedItem && at && at->x >= cell.left && at->x < cell.right && at->y >= cell.top && at->y < cell.bottom && at->y >= g.top;
         const D2D1_RECT_F hit = D2D1::RectF(x, std::max(y, g.top), x + g.cellW, std::min(y + g.cellH, bottom));
         if (k == shown.size()) {
             PaintAddCell(c, p, icon, lit);
@@ -261,18 +262,135 @@ void PaintShelfFace(Canvas& c, WidgetKind kind, WidgetSize size, const WidgetCon
             break;
         }
         const ShelfItem& it = (*world.shelf)[shown[k]];
+        const bool beingDragged = draggedItem && k == fromIdx;
         if (lit)
             c.Fill(cell, 12, WidgetAlpha(p.text, 0.10f));
+        if (beingDragged)
+            c.BeginGroup(0.35f, 1, cx, iy + g.icon / 2);
         PaintShelfIcon(c, p, it, icon);
         if (g.names)
             c.Text(it.name, D2D1::RectF(x + 2, icon.bottom + 3, x + g.cellW - 2, icon.bottom + kNameH), 11, p.text, DWRITE_FONT_WEIGHT_NORMAL, 1);
         else if (lit)
             tip = &it.name, tipCell = cell;
+        if (beingDragged)
+            c.EndGroup();
+        if (draggedItem && content.dragTarget >= 0 && k == size_t(content.dragTarget) && k != fromIdx) {
+            const float barX = (fromIdx != SIZE_MAX && k > fromIdx) ? cell.right : cell.left;
+            c.Fill(D2D1::RectF(barX - 1.5f, cell.top + 6, barX + 1.5f, cell.bottom - 6), 1.5f, p.blue);
+        }
         hits.push_back({hit, L"shelf:" + it.path});
     }
     c.Unclip();
+    if (draggedItem && content.dragAt) {
+        const D2D1_POINT_2F at = *content.dragAt;
+        const float half = g.icon / 2;
+        const D2D1_RECT_F iconRect = D2D1::RectF(at.x - half, at.y - half, at.x + half, at.y + half);
+        c.BeginGroup(0.88f, 1.08f, at.x, at.y);
+        PaintShelfIcon(c, p, *draggedItem, iconRect);
+        c.EndGroup();
+    }
+    if (content.dropHover)
+        c.Stroke(D2D1::RectF(2, 2, fw - 2, fh - 2), kWidgetRadius - 2, WidgetAlpha(p.blue, 0.78f), 2.5f);
     if (tip)
         PaintNameTip(c, *tip, tipCell, fw);
+}
+
+bool ShelfPathEqual(std::wstring_view a, std::wstring_view b)
+{
+    return !a.empty() && a.size() == b.size() && CompareStringOrdinal(a.data(), int(a.size()), b.data(), int(b.size()), TRUE) == CSTR_EQUAL;
+}
+
+std::vector<size_t> ShelfVisibleItems(WidgetKind kind, const WidgetContent& content, const std::vector<ShelfItem>& shelf)
+{
+    std::vector<size_t> out;
+    const bool apps = kind == WidgetKind::DeskApps;
+    for (size_t i = 0; i < shelf.size(); ++i) {
+        const ShelfItem& it = shelf[i];
+        if (std::ranges::any_of(content.hidden, [&](const std::wstring& h) { return ShelfPathEqual(h, it.path); }))
+            continue;
+        const bool pinnedHere = std::ranges::any_of(content.pins, [&](const ShelfPin& pin) { return ShelfPathEqual(pin.path, it.path); });
+        if (pinnedHere ? (apps || InFilter(it, content.text)) :
+                         (!it.pinned && (apps ? it.kind == ShelfKind::App : it.kind != ShelfKind::App && InFilter(it, content.text))))
+            out.push_back(i);
+    }
+    if (!content.order.empty()) {
+        auto rankOf = [&](const std::wstring& path) -> size_t {
+            for (size_t idx = 0; idx < content.order.size(); ++idx)
+                if (ShelfPathEqual(content.order[idx], path))
+                    return idx;
+            return SIZE_MAX;
+        };
+        std::ranges::stable_sort(out, [&](size_t a, size_t b) { return rankOf(shelf[a].path) < rankOf(shelf[b].path); });
+    }
+    return out;
+}
+
+int ShelfSlotAt(WidgetKind kind, WidgetSize size, const WidgetContent& content, size_t shownCount, D2D1_POINT_2F pt)
+{
+    if (shownCount == 0)
+        return -1;
+    const ShelfGrid g = GridOf(kind, size, content.hideNames, WidgetWidth(size), WidgetHeight(size));
+    const int col = std::clamp(int(std::floor((pt.x - kPad) / g.cellW)), 0, g.cols - 1);
+    const int row = std::max(0, int(std::floor((pt.y + content.scroll - g.top) / g.cellH)));
+    return std::clamp(row * g.cols + col, 0, int(shownCount) - 1);
+}
+
+void ShelfReorder(std::vector<std::wstring>& order, const std::vector<std::wstring>& visiblePaths, size_t fromIdx, size_t toIdx, size_t maxEntries)
+{
+    if (fromIdx >= visiblePaths.size() || toIdx >= visiblePaths.size() || fromIdx == toIdx)
+        return;
+    std::vector<std::wstring> reordered = visiblePaths;
+    std::wstring moved = std::move(reordered[fromIdx]);
+    reordered.erase(reordered.begin() + ptrdiff_t(fromIdx));
+    reordered.insert(reordered.begin() + ptrdiff_t(toIdx), std::move(moved));
+    std::vector<std::wstring> merged;
+    merged.reserve(std::min(maxEntries, reordered.size() + order.size()));
+    auto appendUnique = [&](const std::wstring& p) {
+        if (merged.size() < maxEntries && !p.empty() && std::ranges::none_of(merged, [&](const std::wstring& e) { return ShelfPathEqual(e, p); }))
+            merged.push_back(p);
+    };
+    for (const std::wstring& p : reordered)
+        appendUnique(p);
+    for (const std::wstring& p : order)
+        if (std::ranges::none_of(visiblePaths, [&](const std::wstring& v) { return ShelfPathEqual(v, p); }))
+            appendUnique(p);
+    order = std::move(merged);
+}
+
+void ShelfRemoveItem(WidgetContent& content, std::wstring_view path, bool isDesktopItem, size_t maxEntries)
+{
+    std::erase_if(content.pins, [&](const ShelfPin& pin) { return ShelfPathEqual(pin.path, path); });
+    std::erase_if(content.order, [&](const std::wstring& o) { return ShelfPathEqual(o, path); });
+    if (isDesktopItem && !path.empty() && content.hidden.size() < maxEntries &&
+        std::ranges::none_of(content.hidden, [&](const std::wstring& h) { return ShelfPathEqual(h, path); }))
+        content.hidden.emplace_back(path);
+}
+
+bool ShelfAddPaths(WidgetKind kind, WidgetContent& content, const std::vector<std::wstring>& paths, size_t maxEntries)
+{
+    bool changed = false;
+    for (const std::wstring& path : paths) {
+        if (path.empty() || path.size() >= 32768)
+            continue;
+        if (std::erase_if(content.hidden, [&](const std::wstring& h) { return ShelfPathEqual(h, path); }) > 0)
+            changed = true;
+        if (content.pins.size() < maxEntries && std::ranges::none_of(content.pins, [&](const ShelfPin& pin) { return ShelfPathEqual(pin.path, path); })) {
+            content.pins.push_back({path, {}});
+            changed = true;
+        }
+        if (kind == WidgetKind::DeskFiles && !content.text.empty()) {
+            const DWORD attrs = GetFileAttributesW(path.c_str());
+            const bool isDir = attrs != INVALID_FILE_ATTRIBUTES && (attrs & FILE_ATTRIBUTE_DIRECTORY) != 0;
+            const size_t slash = path.find_last_of(L"\\/");
+            const std::wstring file = slash == std::wstring::npos ? path : path.substr(slash + 1);
+            const ShelfItem tmp{L"", path, true, ShelfKindOf(file, isDir)};
+            if (!InFilter(tmp, content.text)) {
+                content.text.clear();
+                changed = true;
+            }
+        }
+    }
+    return changed;
 }
 
 float ShelfScrollMax(WidgetKind kind, WidgetSize size, const WidgetContent& content, const WidgetWorld& world)

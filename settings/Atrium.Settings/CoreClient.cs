@@ -561,7 +561,7 @@ internal sealed partial class CoreClient : IDisposable
         return r["op"]?.GetValue<string>() == "ok" ? null : r["message"]?.GetValue<string>() ?? "error";
     }
 
-    // Launchpad chooses apps for one of the settings' lists (pick-apps: "menubar" or "stage"); the choice
+    // Launchpad chooses apps for one of the settings' lists (pick-apps: "menubar", "stage", or "dock"); the choice
     // takes the user's time, so it is asked for until there is one. Null: cancelled, or the core is gone.
     internal async Task<List<PickedApp>?> PickAppsAsync(string purpose)
     {

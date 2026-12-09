@@ -298,7 +298,8 @@ std::optional<std::string> SettingsServer::HandlePick(const std::wstring& op, co
         // Launchpad opens to choose apps; the answer is asked for with pick-result (a pick takes the user's time).
         if (!host_)
             return Reply(L"error", L"no host window");
-        const PickPurpose purpose = o.GetNamedString(L"for", L"") == L"stage" ? PickPurpose::Stage : PickPurpose::MenuBar;
+        const std::wstring target(o.GetNamedString(L"for", L""));
+        const PickPurpose purpose = target == L"stage" ? PickPurpose::Stage : target == L"dock" ? PickPurpose::Dock : PickPurpose::MenuBar;
         uint64_t id = 0;
         {
             std::lock_guard g(pickLock_);

@@ -1241,6 +1241,11 @@
   "The global material is for every surface that uses it, and for the popups not listed here: notifications, the Control centre, the tray, the calendar and menus.": "Общий материал используют все части, где он выбран, и всплывающие окна, не перечисленные здесь: уведомления, Центр управления, трей, календарь и меню.",
   "Keep desktop icons clear": "Значки не под панелью",
   "Keep desktop icons clear of the taskbar": "Убирать значки рабочего стола из-под панели задач",
-  "Desktop icons where the taskbar may be move on to the next free places, still in order on the desktop's grid; the others stay where they are. Not while “Auto arrange icons” is on for the desktop.": "Значки рабочего стола там, где может быть панель задач, переходят на следующие свободные места, по порядку и по сетке рабочего стола; остальные остаются на месте. Не работает, пока для рабочего стола включено «Упорядочить значки автоматически»."
+  "Desktop icons where the taskbar may be move on to the next free places, still in order on the desktop's grid; the others stay where they are. Not while “Auto arrange icons” is on for the desktop.": "Значки рабочего стола там, где может быть панель задач, переходят на следующие свободные места, по порядку и по сетке рабочего стола; остальные остаются на месте. Не работает, пока для рабочего стола включено «Упорядочить значки автоматически».",
+  "Choose apps for the taskbar": "Выберите приложения для панели задач",
+  "Built-in display": "Встроенный дисплей",
+  "Display %d": "Дисплей %d",
+  "No adjustable displays found": "Дисплеи с регулировкой яркости не найдены",
+  "Display settings": "Параметры дисплея"
  }
 }

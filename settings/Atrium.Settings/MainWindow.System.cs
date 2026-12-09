@@ -328,10 +328,6 @@ public sealed partial class MainWindow
         finally { _dialog = null; }
     }
 
-    // An app (.exe or .lnk) the user picks; null when cancelled.
-    private Task<string?> PickProgramAsync() =>
-        Task.FromResult(NativeFileDialog.PickProgram(WinRT.Interop.WindowNative.GetWindowHandle(this), Loc.T("Apps"), App.LogCrash));
-
     // Follow the process exit event rather than polling the pipe while the settings window is idle.
     private void WatchCore()
     {

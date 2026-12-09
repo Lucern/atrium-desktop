@@ -261,19 +261,34 @@ public sealed partial class MainWindow
 
     private async void OnAddPin(object sender, RoutedEventArgs e)
     {
-        string? path = await PickProgramAsync();
-        if (path == null) return;
-        if (_pinVms.Count >= SettingsSession.MaxPins)
+        var button = (Button)sender;
+        button.IsEnabled = false;
+        List<PickedApp>? picked;
+        try { picked = await _client.PickAppsAsync("dock"); }
+        finally { if (!_updatesClosed && !_session.Closed) button.IsEnabled = true; }
+        if (_updatesClosed || _session.Closed) return;
+        PinVm? lastAdded = null;
+        bool limitHit = false;
+        foreach (var app in picked ?? [])
         {
-            ShowMessage(InfoBarSeverity.Warning, Loc.T("Pinned apps limit reached"), Loc.T("You can pin at most 64 apps."));
-            return;
+            var pin = app.Pin;
+            if (_pinVms.Any(vm => SamePinnedAppIdentity(vm.Pin, pin))) continue;
+            if (_pinVms.Count >= SettingsSession.MaxPins)
+            {
+                limitHit = true;
+                break;
+            }
+            var vm = new PinVm(this, pin);
+            _pinVms.Add(vm);
+            _ = LoadIconAsync(vm);
+            lastAdded = vm;
         }
-        var vm = new PinVm(this, new PinnedApp(Path.GetFileNameWithoutExtension(path), path, "", ""));
-        _pinVms.Add(vm);
-        _ = LoadIconAsync(vm);
+        if (limitHit)
+            ShowMessage(InfoBarSeverity.Warning, Loc.T("Pinned apps limit reached"), Loc.T("You can pin at most 64 apps."));
+        if (lastAdded == null) return;
         SyncPins();
-        FocusPinButton(vm, "remove");
-        MainDock.List.ScrollIntoView(vm);
+        FocusPinButton(lastAdded, "remove");
+        MainDock.List.ScrollIntoView(lastAdded);
         Changed();
     }
 

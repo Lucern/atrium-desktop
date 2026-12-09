@@ -1243,6 +1243,11 @@
   "The global material is for every surface that uses it, and for the popups not listed here: notifications, the Control centre, the tray, the calendar and menus.": "全局材质用于所有选择跟随全局的部分，以及这里没有单独列出的弹窗：通知、控制中心、托盘、日历和菜单。",
   "Keep desktop icons clear": "桌面图标避让任务栏",
   "Keep desktop icons clear of the taskbar": "桌面图标避让任务栏",
-  "Desktop icons where the taskbar may be move on to the next free places, still in order on the desktop's grid; the others stay where they are. Not while “Auto arrange icons” is on for the desktop.": "任务栏可能占到的位置上的桌面图标，按桌面顺序依次移到后面的空位，仍对齐桌面网格；其他图标不动。桌面开着“自动排列图标”时不起作用。"
+  "Desktop icons where the taskbar may be move on to the next free places, still in order on the desktop's grid; the others stay where they are. Not while “Auto arrange icons” is on for the desktop.": "任务栏可能占到的位置上的桌面图标，按桌面顺序依次移到后面的空位，仍对齐桌面网格；其他图标不动。桌面开着“自动排列图标”时不起作用。",
+  "Choose apps for the taskbar": "选择固定在任务栏上的应用",
+  "Built-in display": "内置显示器",
+  "Display %d": "显示器 %d",
+  "No adjustable displays found": "未找到支持调节亮度的显示器",
+  "Display settings": "显示设置"
  }
 }

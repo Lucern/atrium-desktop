@@ -10,6 +10,9 @@
 #include "shell/media_session.h"
 #include "ui/now_playing_card.h"
 
+#include <ole2.h>
+#include <shellapi.h>
+
 #include <algorithm>
 #include <cmath>
 #include <utility>
@@ -33,6 +36,87 @@ HWND CreateLayerHelper(HINSTANCE instance, DWORD exStyle, const wchar_t* title)
     return CreateWindowExW(exStyle, kClass, title, WS_POPUP, 0, 0, 0, 0, nullptr, nullptr, instance, nullptr);
 }
 
+bool HasDropFiles(IDataObject* data)
+{
+    FORMATETC fe{CF_HDROP, nullptr, DVASPECT_CONTENT, -1, TYMED_HGLOBAL};
+    return data && data->QueryGetData(&fe) == S_OK;
+}
+
+std::vector<std::wstring> ReadDropPaths(IDataObject* data)
+{
+    std::vector<std::wstring> paths;
+    if (!data)
+        return paths;
+    FORMATETC fe{CF_HDROP, nullptr, DVASPECT_CONTENT, -1, TYMED_HGLOBAL};
+    STGMEDIUM sm{};
+    if (FAILED(data->GetData(&fe, &sm)))
+        return paths;
+    if (auto* drop = static_cast<HDROP>(GlobalLock(sm.hGlobal))) {
+        const UINT count = DragQueryFileW(drop, 0xFFFFFFFF, nullptr, 0);
+        for (UINT i = 0; i < count && i < kMaxShelfPins; ++i) {
+            if (const UINT len = DragQueryFileW(drop, i, nullptr, 0); len > 0) {
+                std::wstring p(len + 1, L'\0');
+                if (const UINT copied = DragQueryFileW(drop, i, p.data(), UINT(p.size())); copied > 0) {
+                    p.resize(copied);
+                    paths.push_back(std::move(p));
+                }
+            }
+        }
+        GlobalUnlock(sm.hGlobal);
+    }
+    ReleaseStgMedium(&sm);
+    return paths;
+}
+
+struct ShelfDropTarget : winrt::implements<ShelfDropTarget, IDropTarget> {
+    bool hasFiles = false;
+    std::function<void(bool)> onHover;
+    std::function<void(const std::vector<std::wstring>&)> onDrop;
+
+    ShelfDropTarget(std::function<void(bool)> hoverFn, std::function<void(const std::vector<std::wstring>&)> dropFn)
+        : onHover(std::move(hoverFn)),
+          onDrop(std::move(dropFn))
+    {
+    }
+
+    HRESULT __stdcall DragEnter(IDataObject* data, DWORD, POINTL, DWORD* effect) override
+    {
+        hasFiles = HasDropFiles(data);
+        *effect = hasFiles ? DROPEFFECT_LINK : DROPEFFECT_NONE;
+        if (hasFiles && onHover)
+            onHover(true);
+        return S_OK;
+    }
+
+    HRESULT __stdcall DragOver(DWORD, POINTL, DWORD* effect) override
+    {
+        *effect = hasFiles ? DROPEFFECT_LINK : DROPEFFECT_NONE;
+        return S_OK;
+    }
+
+    HRESULT __stdcall DragLeave() override
+    {
+        hasFiles = false;
+        if (onHover)
+            onHover(false);
+        return S_OK;
+    }
+
+    HRESULT __stdcall Drop(IDataObject* data, DWORD, POINTL, DWORD* effect) override
+    {
+        const bool ok = hasFiles || HasDropFiles(data);
+        hasFiles = false;
+        if (onHover)
+            onHover(false);
+        *effect = ok ? DROPEFFECT_LINK : DROPEFFECT_NONE;
+        if (!ok || !onDrop)
+            return S_OK;
+        if (const std::vector<std::wstring> paths = ReadDropPaths(data); !paths.empty())
+            onDrop(paths);
+        return S_OK;
+    }
+};
+
 } // namespace
 
 DesktopWidgets::DesktopWidgets(HINSTANCE instance)
@@ -48,6 +132,7 @@ DesktopWidgets::DesktopWidgets(HINSTANCE instance)
       }()),
       zSentinel_(CreateLayerHelper(instance, WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, L"Atrium Z Sentinel")),
       topmostFloor_(CreateLayerHelper(instance, WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TOPMOST, L"Atrium Topmost Floor")),
+      oleReady_(SUCCEEDED(OleInitialize(nullptr))),
       weather_(std::make_unique<WeatherSource>(host_, WM_WIDGET_WEATHER)),
       bluetooth_(std::make_unique<BluetoothBatteries>(host_, WM_WIDGET_BLUETOOTH)),
       network_(std::make_unique<NetworkMonitor>()),
@@ -154,6 +239,8 @@ DesktopWidgets::~DesktopWidgets()
     if (host_)
         DestroyWindow(host_);
     g_widgets = nullptr;
+    if (oleReady_)
+        OleUninitialize();
 }
 
 void DesktopWidgets::SetEnabled(bool on)
@@ -289,6 +376,8 @@ void DesktopWidgets::Build()
         w.surface->SetGlassless(material_ == WidgetMaterial::Color); // its own face, no glass under it
         w.surface->paint = [this, &w](Canvas& c) { Paint(w, c); };
         w.surface->message = [this, &w](UINT m, WPARAM wp2, LPARAM lp, LRESULT& r) { return Message(w, m, wp2, lp, r); };
+        if (w.kind == WidgetKind::DeskFiles || w.kind == WidgetKind::DeskApps)
+            AttachDropTarget(w);
         Place(w, false);
         if (w.kind == WidgetKind::Photos && !w.overflowHidden)
             LoadPhoto(w, true);
@@ -299,10 +388,53 @@ void DesktopWidgets::Clear()
 {
     EndAnyEdit();
     DestroyEditHost();
-    for (auto& w : widgets_)
+    for (auto& w : widgets_) {
+        DetachDropTarget(*w);
         if (w->surface)
             w->surface->Hide(false);
+    }
     widgets_.clear();
+}
+
+void DesktopWidgets::AttachDropTarget(Widget& w)
+{
+    if (!oleReady_ || !w.surface || w.dropTarget)
+        return;
+    Widget* target = &w;
+    w.dropTarget = winrt::make<ShelfDropTarget>([this, target](bool hovering) { OnShelfDropHover(target, hovering); },
+                                                [this, target](const std::vector<std::wstring>& paths) { OnShelfDropFiles(target, paths); });
+    if (FAILED(RegisterDragDrop(w.surface->Hwnd(), w.dropTarget.get())))
+        w.dropTarget = nullptr;
+}
+
+void DesktopWidgets::DetachDropTarget(Widget& w)
+{
+    if (w.dropTarget && w.surface)
+        RevokeDragDrop(w.surface->Hwnd());
+    w.dropTarget = nullptr;
+}
+
+void DesktopWidgets::OnShelfDropHover(Widget* w, bool hovering)
+{
+    if (!Has(w) || !w->surface || w->content.dropHover == hovering)
+        return;
+    w->content.dropHover = hovering;
+    w->surface->Invalidate();
+}
+
+void DesktopWidgets::OnShelfDropFiles(Widget* w, const std::vector<std::wstring>& paths)
+{
+    if (!Has(w) || (w->kind != WidgetKind::DeskFiles && w->kind != WidgetKind::DeskApps))
+        return;
+    w->content.dropHover = false;
+    if (ShelfAddPaths(w->kind, w->content, paths, kMaxShelfPins)) {
+        w->content.scroll = 0;
+        Save();
+        UpdateSources();
+        Log(L"widgets: dropped %zu item(s) onto %s", paths.size(), NameOf(w->kind));
+    }
+    if (w->surface)
+        w->surface->Invalidate();
 }
 
 void DesktopWidgets::Place(Widget& w, bool glide)
@@ -393,7 +525,7 @@ void DesktopWidgets::Glide()
 bool DesktopWidgets::Add(WidgetKind kind, WidgetSize size)
 {
     if (!WidgetSupports(kind, size))
-        size = WidgetSize::Small;
+        size = DefaultWidgetSize(kind);
     int c = 0, r = 0;
     if (!FreeCellNear(0, 0, size, nullptr, c, r)) {
         Log(L"widgets: no room for another");
@@ -420,6 +552,7 @@ void DesktopWidgets::RemoveNow(Widget& w)
         editingWidget_ = nullptr;
     std::unique_ptr<Widget> gone = std::move(*it);
     widgets_.erase(it);
+    DetachDropTarget(*gone);
     if (gone->surface)
         gone->surface->Hide(false);
     Save();
@@ -439,6 +572,10 @@ void DesktopWidgets::Resize(Widget& w, WidgetSize size)
     w.savedCol = c;
     w.savedRow = r;
     w.overflowHidden = false;
+    if (w.kind == WidgetKind::DeskFiles && size != WidgetSize::Large) {
+        w.content.text.clear();
+        w.content.scroll = 0;
+    }
     Place(w, true);
     w.surface->Invalidate();
     if (w.kind == WidgetKind::Photos)

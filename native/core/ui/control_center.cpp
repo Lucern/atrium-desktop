@@ -27,6 +27,7 @@ constexpr UINT WM_CC_AUDIO = WM_APP + 0x54;    // lParam AudioRead*
 constexpr UINT WM_CC_DISPLAYS = WM_APP + 0x55; // the wireless displays in range changed
 constexpr UINT WM_CC_PROJECTED = WM_APP + 0x56; // wParam (gen << 1) | ok, lParam std::wstring* the display (null: stopped)
 constexpr UINT WM_CC_RADIO_SET = WM_APP + 0x57, WM_CC_OUTPUT_SET = WM_APP + 0x58, WM_CC_MODE = WM_APP + 0x59;
+constexpr UINT WM_CC_MON_BRIGHT = WM_APP + 0x5B; // a single display's brightness write completed
 } // namespace
 
 struct RadioRead {
@@ -34,6 +35,8 @@ struct RadioRead {
     RadioState radios;
     bool devicesRead = false;
     std::vector<BluetoothDevice> devices;
+    bool displaysRead = false;
+    std::vector<DisplayBrightness> brightDisplays;
     int brightness = -3; // -3: not read this time
 };
 
@@ -121,6 +124,8 @@ float ControlCenter::PageHeight(Page page) const
     }
     if (page == Page::Cast)
         return kHeader + float(std::clamp(int(displays_.size()), 1, kListRows)) * kRowH + kSection + kModeH + kFooter + 6;
+    if (page == Page::Displays)
+        return kHeader + float(std::clamp(int(brightDisplays_.size()), 1, kListRows)) * kAppRowH + kFooter + 6;
     size_t n = page == Page::Wifi ? networks_.size() : devices_.size();
     bool off = page == Page::Wifi ? radiosRead_ && !radios_.wifiOn : !radios_.btOn;
     int rows = off ? 1 : std::clamp(int(n), 1, kListRows);
@@ -302,8 +307,11 @@ void ControlCenter::ReadRadios(bool devices)
             r->devices = ListBluetooth();
             r->devicesRead = true;
         }
-        if (bright)
-            r->brightness = GetBrightness();
+        if (bright) {
+            r->brightDisplays = QueryDisplayBrightnesses();
+            r->brightness = AggregateBrightness(r->brightDisplays);
+            r->displaysRead = true;
+        }
         PostResult(WM_CC_RADIOS, [this, &r] { radioSlot_ = std::move(r); });
     });
 }
@@ -395,7 +403,7 @@ std::wstring ControlCenter::HitAt(POINT pt) const
     // Small controls first: they sit on larger rows.
     for (const Hit& h : hits_)
         if ((h.id.starts_with(L"disconnect:") || h.id == L"mute" || h.id == L"wifi" || h.id == L"bt" || h.id == L"rescan" || h.id == L"castoff" ||
-             h.id == L"castscan" || h.id.starts_with(L"amute:")) &&
+             h.id == L"castscan" || h.id == L"disprefresh" || h.id.starts_with(L"amute:")) &&
             In(h.rect, x, y))
             return h.id;
     for (const Hit& h : hits_)
@@ -422,6 +430,18 @@ void ControlCenter::SetSliderAt(const std::wstring& id, float x)
         surface_.Invalidate();
         return;
     }
+    if (id.starts_with(L"mon:")) {
+        const size_t i = size_t(std::stoul(id.substr(4)));
+        if (i >= brightDisplays_.size() || i >= monTracks_.size() || monTracks_[i].right <= monTracks_[i].left)
+            return;
+        const D2D1_RECT_F& tr = monTracks_[i];
+        const int v = int(std::lround(std::clamp((x - tr.left) / (tr.right - tr.left), 0.f, 1.f) * 100));
+        if (v == brightDisplays_[i].brightness)
+            return;
+        SetMonitorBrightnessAsync(i, v);
+        surface_.Invalidate();
+        return;
+    }
     const D2D1_RECT_F& tr = id == L"bright" ? brightTrack_ : volumeTrack_;
     if (tr.right <= tr.left)
         return;
@@ -440,19 +460,60 @@ void ControlCenter::SetBrightnessAsync(int percent)
 {
     int v = std::clamp(percent, 0, 100);
     brightness_ = brightPending_ = v;
+    for (DisplayBrightness& d : brightDisplays_) {
+        d.brightness = v;
+        monPending_.erase(d.id);
+    }
     if (!brightBusy_) {
         // Dragging and the wheel share one worker, which follows the latest value.
         brightBusy_ = true;
-        fastWorker_.Post(L"bright", [this, v] {
-            SetBrightness(v);
+        std::vector<DisplayBrightness> targets = brightDisplays_;
+        fastWorker_.Post(L"bright", [this, targets = std::move(targets), v] {
+            SetAllDisplaysBrightness(targets, v);
             PostResult(WM_CC_BRIGHT, [] {}, WPARAM(v));
         });
     }
 }
 
+void ControlCenter::SetMonitorBrightnessAsync(size_t index, int percent)
+{
+    if (index >= brightDisplays_.size())
+        return;
+    const int v = std::clamp(percent, 0, 100);
+    brightDisplays_[index].brightness = v;
+    brightness_ = AggregateBrightness(brightDisplays_);
+    const std::wstring id = brightDisplays_[index].id;
+    monPending_[id] = v;
+    if (!monBusy_.insert(id).second)
+        return;
+    DisplayBrightness target = brightDisplays_[index];
+    monPending_.erase(id);
+    fastWorker_.Post(L"mon:" + id, [this, target = std::move(target), v] {
+        SetDisplayBrightness(target, v);
+        PostResult(WM_CC_MON_BRIGHT, [this, id = target.id, v] { monDone_.emplace_back(id, v); });
+    });
+}
+
+bool ControlCenter::ActivateUri(const std::wstring& id)
+{
+    static constexpr std::pair<const wchar_t*, const wchar_t*> kUris[] = {
+        {L"castproject", L"ms-settings:project"},  {L"dispsettings", L"ms-settings:display"}, {L"soundsettings", L"ms-settings:sound"},
+        {L"mixer", L"ms-settings:apps-volume"},    {L"netsettings", L"ms-settings:network"},  {L"netlist", L"ms-availablenetworks:"},
+        {L"btsettings", L"ms-settings:bluetooth"},
+    };
+    for (const auto& [key, uri] : kUris)
+        if (id == key)
+            return Close(), OpenUri(uri), true;
+    if (id.starts_with(L"bt:"))
+        return Close(), OpenUri(L"ms-settings:bluetooth"), true;
+    if (id == L"battery")
+        return Close(), OpenUri(status_.battery ? L"ms-settings:batterysaver" : L"ms-settings:powersleep"), true;
+    return false;
+}
+
 void ControlCenter::Activate(const std::wstring& id)
 {
-    if (ActivateSubpage(id))
+    if (ActivateSubpage(id) || ActivateUri(id))
         return;
     if (id == L"wifi") {
         if (radios_.wifiPresent)
@@ -493,33 +554,18 @@ void ControlCenter::Activate(const std::wstring& id)
     } else if (id == L"castscan") {
         finder_.Start(surface_.Hwnd(), WM_CC_DISPLAYS);
         surface_.Invalidate();
-    } else if (id == L"castproject") {
-        Close();
-        OpenUri(L"ms-settings:project");
     } else if (id == L"castpanel") {
         Close();
         SendWinK();
     } else if (id == L"sound-page") {
         ShowPage(Page::Sound);
         ReadAudio(true);
-    } else if (id == L"soundsettings") {
-        Close();
-        OpenUri(L"ms-settings:sound");
-    } else if (id == L"mixer") {
-        Close();
-        OpenUri(L"ms-settings:apps-volume");
-    } else if (id == L"netsettings") {
-        Close();
-        OpenUri(L"ms-settings:network");
-    } else if (id == L"netlist") {
-        Close();
-        OpenUri(L"ms-availablenetworks:");
-    } else if (id == L"btsettings" || id.starts_with(L"bt:")) {
-        Close();
-        OpenUri(L"ms-settings:bluetooth");
-    } else if (id == L"battery") {
-        Close();
-        OpenUri(status_.battery ? L"ms-settings:batterysaver" : L"ms-settings:powersleep");
+    } else if (id == L"display-page") {
+        ShowPage(Page::Displays);
+    } else if (id == L"disprefresh") {
+        brightRead_ = false;
+        ReadRadios(false);
+        surface_.Invalidate();
     }
     Log(L"control: %s", id.starts_with(L"net:") ? L"connect" : id.starts_with(L"bt:") ? L"device" : id.starts_with(L"disp:") ? L"project" : id.c_str());
 }
@@ -536,13 +582,24 @@ void ControlCenter::SetStage(bool on, bool onRight)
 
 void ControlCenter::BrightnessChanged(int percent)
 {
-    // Not while the slider's own value is on its way, nor where WMI cannot set it.
-    if (dragging_ == L"bright" || brightBusy_ || percent == brightness_ || brightness_ == -1)
+    bool updatedInternal = false;
+    const bool lockAll = dragging_ == L"bright" || brightBusy_;
+    for (size_t i = 0; i < brightDisplays_.size(); ++i) {
+        DisplayBrightness& d = brightDisplays_[i];
+        if (d.transport != BrightnessTransport::Wmi)
+            continue;
+        const bool lockOne = lockAll || monBusy_.contains(d.id) || dragging_ == L"mon:" + std::to_wstring(i);
+        if (!lockOne && d.brightness != percent) {
+            d.brightness = percent;
+            updatedInternal = true;
+        }
+    }
+    const int agg = brightDisplays_.empty() ? percent : AggregateBrightness(brightDisplays_);
+    if (lockAll || (agg == brightness_ && !updatedInternal) || brightness_ == -1)
         return;
-    brightness_ = percent;
-    if (!surface_.Visible())
-        return;
-    surface_.Invalidate();
+    brightness_ = agg;
+    if (surface_.Visible())
+        surface_.Invalidate();
 }
 
 void ControlCenter::OnProjected()
@@ -577,7 +634,27 @@ void ControlCenter::OnRadiosResult()
         devices_ = std::move(r->devices);
         devicesRead_ = true;
     }
-    if (r->brightness != -3) {
+    if (r->displaysRead) {
+        brightRead_ = true;
+        std::wstring heldId;
+        if (dragging_.starts_with(L"mon:")) {
+            const size_t idx = size_t(std::stoul(dragging_.substr(4)));
+            if (idx < brightDisplays_.size())
+                heldId = brightDisplays_[idx].id;
+        }
+        std::map<std::wstring, int> keptLevels;
+        for (const DisplayBrightness& cur : brightDisplays_) {
+            if (dragging_ == L"bright" || brightBusy_ || monBusy_.contains(cur.id) || monPending_.contains(cur.id) || cur.id == heldId)
+                keptLevels[cur.id] = cur.brightness;
+        }
+        brightDisplays_ = std::move(r->brightDisplays);
+        for (DisplayBrightness& d : brightDisplays_) {
+            if (const auto it = keptLevels.find(d.id); it != keptLevels.end())
+                d.brightness = it->second;
+        }
+        if (dragging_ != L"bright" && !brightBusy_)
+            brightness_ = AggregateBrightness(brightDisplays_);
+    } else if (r->brightness != -3) {
         brightRead_ = true;
         if (dragging_ != L"bright" && !brightBusy_)
             brightness_ = r->brightness;
@@ -585,6 +662,27 @@ void ControlCenter::OnRadiosResult()
     surface_.Invalidate();
     if (radioPending_ && !radioWriteBusy_)
         ReadRadios(radioDevices_);
+}
+
+void ControlCenter::OnMonitorBrightResult()
+{
+    auto done = TakeResult(monDone_);
+    for (const auto& [id, lastWritten] : done) {
+        monBusy_.erase(id);
+        const auto pend = monPending_.find(id);
+        if (pend == monPending_.end())
+            continue;
+        const int pendingVal = pend->second;
+        monPending_.erase(pend);
+        if (pendingVal == lastWritten)
+            continue;
+        for (size_t i = 0; i < brightDisplays_.size(); ++i) {
+            if (brightDisplays_[i].id == id) {
+                SetMonitorBrightnessAsync(i, pendingVal);
+                break;
+            }
+        }
+    }
 }
 
 void ControlCenter::OnAudioResult()
@@ -671,6 +769,7 @@ bool ControlCenter::HandleWorkerMessage(UINT m, WPARAM w)
         else
             brightPending_ = -1;
         return true;
+    case WM_CC_MON_BRIGHT: OnMonitorBrightResult(); return true;
     case WM_WIFI_LIST: OnWifiList(); return true;
     default: return false;
     }
@@ -700,7 +799,8 @@ bool ControlCenter::HandleLeftDown(POINT pt)
     if (const float y = float(pt.y) / surface_.Scale(); y < cardTop_ || y >= cardTop_ + shownH_)
         return Close(), true;
     pressed_ = HitAt(pt);
-    if ((pressed_ == L"slider" && status_.audio) || (pressed_ == L"bright" && CanSetBrightness()) || pressed_.starts_with(L"app:"))
+    if ((pressed_ == L"slider" && status_.audio) || (pressed_ == L"bright" && CanSetBrightness()) || pressed_.starts_with(L"app:") ||
+        pressed_.starts_with(L"mon:"))
         dragging_ = pressed_, SetCapture(surface_.Hwnd()), SetSliderAt(dragging_, float(pt.x) / surface_.Scale());
     else if (pressed_ == L"mute")
         downX_ = pt.x, SetCapture(surface_.Hwnd());
@@ -726,6 +826,19 @@ bool ControlCenter::HandleLeftUp(POINT pt)
 bool ControlCenter::HandleMouseWheel(WPARAM w, POINT pt)
 {
     if (page_ != Page::Main) {
+        if (page_ == Page::Displays) {
+            const int notches = GET_WHEEL_DELTA_WPARAM(w) / WHEEL_DELTA;
+            const std::wstring hit = HitAt(surface_.ScreenToContent(pt));
+            if (notches && hit.starts_with(L"mon:")) {
+                const size_t i = size_t(std::stoul(hit.substr(4)));
+                if (i < brightDisplays_.size()) {
+                    const int v = std::clamp(brightDisplays_[i].brightness + 2 * notches, 0, 100);
+                    if (v != brightDisplays_[i].brightness)
+                        SetMonitorBrightnessAsync(i, v), surface_.Invalidate();
+                }
+                return true;
+            }
+        }
         ScrollListAt(pt, GET_WHEEL_DELTA_WPARAM(w));
         return true;
     }
@@ -917,7 +1030,11 @@ bool ControlCenter::ActivateSubpage(const std::wstring& id)
 
 ControlCenter::Page ControlCenter::PageOf(List list)
 {
-    return list == List::Wifi ? Page::Wifi : list == List::Bluetooth ? Page::Bluetooth : list == List::Displays ? Page::Cast : Page::Sound;
+    return list == List::Wifi           ? Page::Wifi :
+           list == List::Bluetooth      ? Page::Bluetooth :
+           list == List::Displays       ? Page::Cast :
+           list == List::BrightDisplays ? Page::Displays :
+                                          Page::Sound;
 }
 
 // The wheel over a list of the page showing scrolls it (only that one, as on macOS).
@@ -931,7 +1048,7 @@ bool ControlCenter::ScrollListAt(POINT screen, int delta)
         const List list = List(i);
         const D2D1_RECT_F& r = listRooms_[i];
         if (PageOf(list) == page_ && x >= r.left && x < r.right && y >= r.top && y < r.bottom)
-            return lists_[i].Wheel(delta, list == List::Apps ? kAppRowH : kRowH, ClockMs()) && (surface_.Invalidate(), true);
+            return lists_[i].Wheel(delta, (list == List::Apps || list == List::BrightDisplays) ? kAppRowH : kRowH, ClockMs()) && (surface_.Invalidate(), true);
     }
     return false;
 }

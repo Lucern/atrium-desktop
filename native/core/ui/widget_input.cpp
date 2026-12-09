@@ -57,10 +57,16 @@ void DesktopWidgets::DragSize(Widget& w, POINT screen)
     float height = float(screen.y - d.top) / s;
     const float half = kWidgetCell + (kWidgetGap + kWidgetCell) / 2; // between one cell and two
     WidgetSize size = height > half ? WidgetSize::Large : width > half ? WidgetSize::Medium : WidgetSize::Small;
-    if (size == WidgetSize::Large && !WidgetSupports(w.kind, size))
-        size = WidgetSize::Medium;
+    if (!WidgetSupports(w.kind, size)) {
+        if (size == WidgetSize::Large)
+            size = WidgetSupports(w.kind, WidgetSize::Medium) ? WidgetSize::Medium : WidgetSize::Small;
+        else if (size == WidgetSize::Small)
+            size = WidgetSupports(w.kind, WidgetSize::Medium) ? WidgetSize::Medium : WidgetSize::Large;
+        else
+            size = WidgetSupports(w.kind, WidgetSize::Small) ? WidgetSize::Small : WidgetSize::Large;
+    }
     if (!WidgetSupports(w.kind, size))
-        size = WidgetSize::Small;
+        return;
     // The column that keeps the fixed side where it was: within half a cell, or the widget stays
     // as it is.
     int col = -1;
@@ -79,6 +85,10 @@ void DesktopWidgets::DragSize(Widget& w, POINT screen)
         return;
     w.size = size;
     w.col = col;
+    if (w.kind == WidgetKind::DeskFiles && size != WidgetSize::Large) {
+        w.content.text.clear();
+        w.content.scroll = 0;
+    }
     Place(w, true);
     w.surface->Invalidate();
 }
@@ -176,6 +186,8 @@ bool DesktopWidgets::OnLButtonDown(Widget& w)
     EndAnyEdit(&w);
     w.down = true;
     w.dragging = false;
+    w.shelfDragPath.clear();
+    w.shelfDragging = false;
     GetCursorPos(&w.downAt);
     w.downRect = w.surface->Rect();
     int grip = GripAt(w, w.downAt);
@@ -187,6 +199,14 @@ bool DesktopWidgets::OnLButtonDown(Widget& w)
         EndEdit(w);
         w.surface->ReserveResize(D2D1::SizeF(WidgetWidth(WidgetSupports(w.kind, WidgetSize::Medium) ? WidgetSize::Medium : WidgetSize::Small),
                                              WidgetHeight(WidgetSupports(w.kind, WidgetSize::Large) ? WidgetSize::Large : WidgetSize::Small)));
+    } else if (w.kind == WidgetKind::DeskFiles || w.kind == WidgetKind::DeskApps) {
+        const POINT c = w.surface->ScreenToContent(w.downAt);
+        const float s = w.surface->Scale(), x = float(c.x) / s, y = float(c.y) / s;
+        for (const WidgetHit& h : w.hits)
+            if (h.id.starts_with(L"shelf:") && x >= h.rect.left && x < h.rect.right && y >= h.rect.top && y < h.rect.bottom) {
+                w.shelfDragPath = h.id.substr(6);
+                break;
+            }
     } else if (w.kind == WidgetKind::Reminders && w.content.editing) {
         const POINT c = w.surface->ScreenToContent(w.downAt);
         const D2D1_POINT_2F p = D2D1::Point2F(float(c.x) / w.surface->Scale(), float(c.y) / w.surface->Scale());
@@ -234,6 +254,20 @@ bool DesktopWidgets::OnMouseMove(Widget& w)
         return true;
     }
     int dx = p.x - w.downAt.x, dy = p.y - w.downAt.y;
+    if (!w.shelfDragPath.empty()) {
+        if (!w.shelfDragging && std::abs(dx) + std::abs(dy) > int(6 * Scale()))
+            w.shelfDragging = true;
+        if (w.shelfDragging) {
+            const POINT c = w.surface->ScreenToContent(p);
+            const D2D1_POINT_2F pt = D2D1::Point2F(float(c.x) / Scale(), float(c.y) / Scale());
+            const auto shown = world_.shelf ? ShelfVisibleItems(w.kind, w.content, *world_.shelf) : std::vector<size_t>{};
+            w.content.dragPath = w.shelfDragPath;
+            w.content.dragAt = pt;
+            w.content.dragTarget = ShelfSlotAt(w.kind, w.size, w.content, shown.size(), pt);
+            w.surface->Invalidate();
+        }
+        return true;
+    }
     if (!w.dragging && std::abs(dx) + std::abs(dy) > int(6 * Scale())) {
         w.dragging = true;
         w.glideMs = 0;
@@ -283,13 +317,41 @@ void DesktopWidgets::FinishDrag(Widget& w)
     Log(L"widgets: %s moved to %d,%d", NameOf(w.kind), w.col, w.row);
 }
 
+void DesktopWidgets::FinishShelfDrag(Widget& w)
+{
+    const std::wstring dragPath = std::move(w.shelfDragPath);
+    const int targetIdx = w.content.dragTarget;
+    w.shelfDragPath.clear();
+    w.content.dragPath.clear();
+    w.content.dragAt.reset();
+    w.content.dragTarget = -1;
+    if (world_.shelf && targetIdx >= 0 && !dragPath.empty()) {
+        const auto shown = ShelfVisibleItems(w.kind, w.content, *world_.shelf);
+        std::vector<std::wstring> visiblePaths;
+        visiblePaths.reserve(shown.size());
+        size_t fromIdx = SIZE_MAX;
+        for (size_t i = 0; i < shown.size(); ++i) {
+            const std::wstring& path = (*world_.shelf)[shown[i]].path;
+            if (ShelfPathEqual(path, dragPath))
+                fromIdx = i;
+            visiblePaths.push_back(path);
+        }
+        if (fromIdx != SIZE_MAX && size_t(targetIdx) != fromIdx) {
+            ShelfReorder(w.content.order, visiblePaths, fromIdx, size_t(targetIdx), kMaxShelfPins * 2);
+            Save();
+        }
+    }
+    if (w.surface)
+        w.surface->Invalidate();
+}
+
 bool DesktopWidgets::OnLButtonUpOrCapture(Widget& w, UINT m, LPARAM lp)
 {
     if (!w.down)
         return m == WM_LBUTTONUP;
     w.down = false;
-    bool dragged = w.dragging, resized = w.resizing, selected = w.selecting;
-    w.dragging = w.resizing = w.selecting = false;
+    bool dragged = w.dragging, resized = w.resizing, selected = w.selecting, shelfDragged = w.shelfDragging;
+    w.dragging = w.resizing = w.selecting = w.shelfDragging = false;
     if (m == WM_LBUTTONUP && GetCapture() == w.surface->Hwnd())
         ReleaseCapture();
     POINT at;
@@ -298,6 +360,19 @@ bool DesktopWidgets::OnLButtonUpOrCapture(Widget& w, UINT m, LPARAM lp)
         w.hover = false; // let go outside it (its WM_MOUSELEAVE came while it was held)
         w.surface->Invalidate();
     }
+    if (shelfDragged) {
+        if (m == WM_LBUTTONUP)
+            FinishShelfDrag(w);
+        else {
+            w.shelfDragPath.clear();
+            w.content.dragPath.clear();
+            w.content.dragAt.reset();
+            w.content.dragTarget = -1;
+            w.surface->Invalidate();
+        }
+        return true;
+    }
+    w.shelfDragPath.clear();
     if (resized)
         FinishResize(w);
     else if (dragged)
@@ -1052,11 +1127,9 @@ void DesktopWidgets::ShelfMenu(Widget& w, std::vector<MenuEntry>& entries, std::
     const float s = w.surface->Scale(), x = float(c.x) / s, y = float(c.y) / s;
     for (const WidgetHit& h : w.hits)
         if (h.id.starts_with(L"shelf:") && x >= h.rect.left && x < h.rect.right && y >= h.rect.top && y < h.rect.bottom) {
-            const std::wstring path = h.id.substr(6);
-            if (std::ranges::any_of(w.content.pins, [&](const ShelfPin& pin) { return pin.path == path; })) {
-                unpin = path;
-                entries.push_back({Tr(L"Remove from this box"), kShelfUnpin});
-            }
+            unpin = h.id.substr(6);
+            entries.push_back({Tr(L"Remove from this box"), kShelfUnpin});
+            break;
         }
     entries.push_back({});
 }
@@ -1069,7 +1142,12 @@ bool DesktopWidgets::ShelfCommand(Widget& w, int cmd, const std::wstring& unpin)
         w.content.hideNames = !w.content.hideNames;
         w.content.scroll = 0;
         break;
-    case kShelfUnpin: std::erase_if(w.content.pins, [&](const ShelfPin& pin) { return pin.path == unpin; }); break;
+    case kShelfUnpin: {
+        const bool isDesktop =
+            world_.shelf && std::ranges::any_of(*world_.shelf, [&](const ShelfItem& it) { return !it.pinned && ShelfPathEqual(it.path, unpin); });
+        ShelfRemoveItem(w.content, unpin, isDesktop, kMaxShelfPins);
+        break;
+    }
     default: return false;
     }
     Save();
@@ -1096,9 +1174,12 @@ void DesktopWidgets::AddToShelf(Widget& w)
         if (!Has(target))
             return;
         target->content.pins.clear();
-        for (const CatalogApp& app : picked)
+        for (const CatalogApp& app : picked) {
+            const std::wstring p = PinPath(app);
+            std::erase_if(target->content.hidden, [&](const std::wstring& h) { return ShelfPathEqual(h, p); });
             if (target->content.pins.size() < kMaxShelfPins)
-                target->content.pins.push_back({PinPath(app), app.name});
+                target->content.pins.push_back({p, app.name});
+        }
         Save();
         UpdateSources();
         target->surface->Invalidate();
@@ -1121,19 +1202,22 @@ void DesktopWidgets::PickShelfFiles(Widget& w)
         return;
     DWORD n = 0;
     items->GetCount(&n);
-    for (DWORD i = 0; i < n && wp->content.pins.size() < kMaxShelfPins; ++i) {
+    std::vector<std::wstring> pickedPaths;
+    pickedPaths.reserve(n);
+    for (DWORD i = 0; i < n; ++i) {
         winrt::com_ptr<IShellItem> item;
         PWSTR path = nullptr;
         if (FAILED(items->GetItemAt(i, item.put())) || FAILED(item->GetDisplayName(SIGDN_FILESYSPATH, &path)))
             continue;
-        const std::wstring p = path;
+        pickedPaths.emplace_back(path);
         CoTaskMemFree(path);
-        if (std::ranges::none_of(wp->content.pins, [&](const ShelfPin& pin) { return pin.path == p; }))
-            wp->content.pins.push_back({p, {}});
     }
-    Save();
-    UpdateSources();
-    wp->surface->Invalidate();
+    if (ShelfAddPaths(WidgetKind::DeskFiles, wp->content, pickedPaths, kMaxShelfPins)) {
+        wp->content.scroll = 0;
+        Save();
+        UpdateSources();
+        wp->surface->Invalidate();
+    }
 }
 
 } // namespace atrium

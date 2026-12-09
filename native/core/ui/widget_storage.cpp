@@ -131,6 +131,21 @@ WidgetContent ParseWidgetContent(const json::JsonObject& e)
             if (!pin.path.empty() && pin.path.size() < 32768)
                 content.pins.push_back(std::move(pin));
         }
+    auto parseStrings = [&](const wchar_t* key, std::vector<std::wstring>& dst, size_t maxCount) {
+        if (!e.HasKey(key) || e.GetNamedValue(key).ValueType() != json::JsonValueType::Array)
+            return;
+        for (const auto& sv : e.GetNamedArray(key)) {
+            if (dst.size() >= maxCount)
+                break;
+            if (sv.ValueType() != json::JsonValueType::String)
+                continue;
+            std::wstring s(sv.GetString());
+            if (!s.empty() && s.size() < 32768)
+                dst.push_back(std::move(s));
+        }
+    };
+    parseStrings(L"hidden", content.hidden, kMaxShelfPins);
+    parseStrings(L"order", content.order, kMaxShelfPins * 2);
     return content;
 }
 
@@ -167,6 +182,16 @@ json::JsonObject SerializeWidget(WidgetKind kind, WidgetSize size, int col, int 
         }
         if (pins.Size() > 0)
             e.SetNamedValue(L"pins", pins);
+        auto writeStrings = [&](const wchar_t* key, const std::vector<std::wstring>& src) {
+            if (src.empty())
+                return;
+            json::JsonArray arr;
+            for (const std::wstring& s : src)
+                arr.Append(json::JsonValue::CreateStringValue(s));
+            e.SetNamedValue(key, arr);
+        };
+        writeStrings(L"hidden", c.hidden);
+        writeStrings(L"order", c.order);
     }
     if (kind == WidgetKind::Photos && !c.folder.empty())
         e.SetNamedValue(L"folder", json::JsonValue::CreateStringValue(c.folder));
@@ -372,6 +397,8 @@ bool DesktopWidgets::AddLoadedWidget(WidgetKind kind, WidgetSize size, int col, 
     w.savedRow = row;
     w.overflowHidden = false;
     w.content = content;
+    if (kind == WidgetKind::DeskFiles && size != WidgetSize::Large)
+        w.content.text.clear();
     return true;
 }
 

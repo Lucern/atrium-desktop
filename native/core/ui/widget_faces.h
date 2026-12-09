@@ -175,8 +175,14 @@ struct WidgetContent {
     bool caretOn = true; // blinking
     float scroll = 0;   // reminders, the organizers: viewport offset, not saved
     std::vector<ShelfPin> pins; // the organizers: what was added to them (saved)
+    std::vector<std::wstring> hidden; // the organizers: desktop items removed from this box (saved)
+    std::vector<std::wstring> order;  // the organizers: custom item order by path (saved)
     bool hideNames = false;     // the organizers: the icons without their names (saved)
     std::optional<D2D1_POINT_2F> pointer; // the organizers: the pointer over the widget (content DIP), its item lit
+    bool dropHover = false;               // the organizers: external files hovering over the widget
+    std::wstring dragPath;                // the organizers: path of the icon being reordered
+    std::optional<D2D1_POINT_2F> dragAt;  // the organizers: floating drag position (content DIP)
+    int dragTarget = -1;                  // the organizers: target slot index while dragging an icon
 };
 
 // What every widget may show.
@@ -213,6 +219,12 @@ float ReminderScrollMax(const WidgetContent& content, WidgetSize size);
 // A desktop organizer's scrolling: how far its grid goes past the widget.
 float ShelfScrollMax(WidgetKind kind, WidgetSize size, const WidgetContent& content, const WidgetWorld& world);
 float ShelfRowHeight(WidgetKind kind, WidgetSize size, bool hideNames); // a wheel notch scrolls one row
+bool ShelfPathEqual(std::wstring_view a, std::wstring_view b);
+std::vector<size_t> ShelfVisibleItems(WidgetKind kind, const WidgetContent& content, const std::vector<ShelfItem>& shelf);
+int ShelfSlotAt(WidgetKind kind, WidgetSize size, const WidgetContent& content, size_t shownCount, D2D1_POINT_2F pt);
+void ShelfReorder(std::vector<std::wstring>& order, const std::vector<std::wstring>& visiblePaths, size_t fromIdx, size_t toIdx, size_t maxEntries);
+void ShelfRemoveItem(WidgetContent& content, std::wstring_view path, bool isDesktopItem, size_t maxEntries);
+bool ShelfAddPaths(WidgetKind kind, WidgetContent& content, const std::vector<std::wstring>& paths, size_t maxEntries);
 
 bool ResolveWidgetTimeZone(const std::wstring& zoneKey, SYSTEMTIME& out);
 SYSTEMTIME ApplyUtcOffsetSeconds(const SYSTEMTIME& utc, int offsetSeconds);

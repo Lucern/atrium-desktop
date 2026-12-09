@@ -29,7 +29,7 @@ constexpr UINT WM_ATRIUM_AGENT_DROP_FILES = WM_APP + 25;
 // Posted by the pipe thread (pick-apps): Launchpad chooses apps for the settings app. wParam: the pick's
 // id (SettingsServer::FinishPick), lParam: for what (PickPurpose).
 constexpr UINT WM_ATRIUM_PICK_APPS = WM_APP + 26;
-enum class PickPurpose { MenuBar, Stage };
+enum class PickPurpose { MenuBar, Stage, Dock };
 constexpr UINT WM_LISTENER_ACCESS = WM_APP + 27; // wParam 1: NotificationListener access is Allowed
 constexpr UINT WM_GAME_WATCH = WM_APP + 28;      // watched game process exited while paused/suppressed
 

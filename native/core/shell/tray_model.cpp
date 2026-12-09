@@ -20,6 +20,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cmath>
 #include <limits>
 #include <map>
 #include <set>
@@ -64,30 +65,6 @@ std::wstring ResolveKnownFolder(const std::wstring& path)
         return path;
     std::wstring out = SUCCEEDED(SHGetKnownFolderPath(id, KF_FLAG_DEFAULT, nullptr, &base)) ? std::wstring(base) + path.substr(38) : path;
     return CoTaskMemFree(base), out;
-}
-
-bool DecodePng(const std::vector<BYTE>& bytes, IconImage& out)
-{
-    winrt::com_ptr<IWICImagingFactory> wic;
-    winrt::com_ptr<IWICBitmapDecoder> decoder;
-    winrt::com_ptr<IWICBitmapFrameDecode> frame;
-    winrt::com_ptr<IWICFormatConverter> conv;
-    winrt::com_ptr<IStream> stream;
-    stream.attach(SHCreateMemStream(bytes.data(), UINT(bytes.size())));
-    if (!stream || FAILED(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(wic.put()))) ||
-        FAILED(wic->CreateDecoderFromStream(stream.get(), nullptr, WICDecodeMetadataCacheOnLoad, decoder.put())) || FAILED(decoder->GetFrame(0, frame.put())) ||
-        FAILED(wic->CreateFormatConverter(conv.put())) ||
-        FAILED(conv->Initialize(frame.get(), GUID_WICPixelFormat32bppPBGRA, WICBitmapDitherTypeNone, nullptr, 0, WICBitmapPaletteTypeCustom)))
-        return false;
-    UINT w = 0, h = 0;
-    conv->GetSize(&w, &h);
-    std::vector<uint8_t> px(w && h && w <= 512 && h <= 512 ? size_t(w) * h * 4 : 0);
-    if (px.empty() || FAILED(conv->CopyPixels(nullptr, w * 4, UINT(px.size()), px.data())))
-        return false;
-    for (size_t i = 3; i < px.size(); i += 4)
-        if (px[i])
-            return (out = IconImage::FromBgra(int(w), int(h), std::move(px))), true;
-    return false;
 }
 
 std::vector<tray_detail::Record> ReadRecords(bool& ordered)
@@ -327,7 +304,7 @@ void ResolveRecordPicture(const tray_detail::Record& r, const std::wstring& reco
         return;
     IconImage img;
     const auto art = tray_detail::ResolveRecordArtworkForPrivilege(
-        allowAppIconResolve, [&] { return !r.png.empty() && DecodePng(r.png, img); }, [&] { return ResolveRecordAppIcon(r, recordId, img); },
+        allowAppIconResolve, [&] { return tray_detail::DecodeIconSnapshotPng(r.png, img); }, [&] { return ResolveRecordAppIcon(r, recordId, img); },
         [&] { return !tray::IsShellExplorerExe(r.exe) && LoadEmbeddedExeIconSafe(r.exe, kIconPx, img); });
     if (art == tray::Artwork::Missing)
         img = {};
@@ -532,6 +509,52 @@ std::vector<int> MatchButtons(std::vector<Found>& buttons, std::vector<Record>& 
         }
     }
     return match;
+}
+
+bool DecodeIconSnapshotPng(const std::vector<BYTE>& bytes, IconImage& out)
+{
+    constexpr UINT kMaxPngInputDim = 4096;
+    constexpr UINT kMaxPngDirectDim = 512;
+    constexpr UINT kDownscalePngDim = 256;
+    if (bytes.empty() || bytes.size() > (1u << 20))
+        return false;
+    winrt::com_ptr<IWICImagingFactory> wic;
+    winrt::com_ptr<IWICBitmapDecoder> decoder;
+    winrt::com_ptr<IWICBitmapFrameDecode> frame;
+    winrt::com_ptr<IWICFormatConverter> conv;
+    winrt::com_ptr<IStream> stream;
+    stream.attach(SHCreateMemStream(bytes.data(), UINT(bytes.size())));
+    if (!stream || FAILED(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(wic.put()))) ||
+        FAILED(wic->CreateDecoderFromStream(stream.get(), nullptr, WICDecodeMetadataCacheOnLoad, decoder.put())) || FAILED(decoder->GetFrame(0, frame.put())))
+        return false;
+    UINT w = 0, h = 0;
+    if (FAILED(frame->GetSize(&w, &h)) || !w || !h || w > kMaxPngInputDim || h > kMaxPngInputDim)
+        return false;
+    winrt::com_ptr<IWICBitmapSource> source = frame;
+    if (w > kMaxPngDirectDim || h > kMaxPngDirectDim) {
+        const double scale = double(kDownscalePngDim) / double((std::max)(w, h));
+        const UINT outW = (std::max)(1u, UINT(std::lround(double(w) * scale)));
+        const UINT outH = (std::max)(1u, UINT(std::lround(double(h) * scale)));
+        winrt::com_ptr<IWICBitmapScaler> scaler;
+        if (FAILED(wic->CreateBitmapScaler(scaler.put())) || FAILED(scaler->Initialize(source.get(), outW, outH, WICBitmapInterpolationModeHighQualityCubic)))
+            return false;
+        source = scaler;
+        w = outW;
+        h = outH;
+    }
+    if (FAILED(wic->CreateFormatConverter(conv.put())) ||
+        FAILED(conv->Initialize(source.get(), GUID_WICPixelFormat32bppPBGRA, WICBitmapDitherTypeNone, nullptr, 0, WICBitmapPaletteTypeCustom)))
+        return false;
+    std::vector<uint8_t> px(size_t(w) * h * 4);
+    if (px.empty() || FAILED(conv->CopyPixels(nullptr, w * 4, UINT(px.size()), px.data())))
+        return false;
+    for (size_t i = 3; i < px.size(); i += 4) {
+        if (px[i]) {
+            out = IconImage::FromBgra(int(w), int(h), std::move(px));
+            return true;
+        }
+    }
+    return false;
 }
 
 } // namespace tray_detail

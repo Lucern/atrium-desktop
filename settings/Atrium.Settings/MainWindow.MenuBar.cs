@@ -139,7 +139,7 @@ public sealed partial class MainWindow
         SyncMenuBarApps();
     }
 
-    private static bool SameMenuBarAppIdentity(PinnedApp a, PinnedApp b) =>
+    internal static bool SamePinnedAppIdentity(PinnedApp a, PinnedApp b) =>
         string.Equals(a.Path, b.Path, StringComparison.OrdinalIgnoreCase) &&
         string.Equals(a.Aumid, b.Aumid, StringComparison.OrdinalIgnoreCase) &&
         string.Equals(a.Args, b.Args, StringComparison.OrdinalIgnoreCase);
@@ -158,7 +158,7 @@ public sealed partial class MainWindow
         {
             if (_menuBarApps.Count >= BarSettings.MaxMenuBarApps) break;
             var pin = app.Pin;
-            if (_menuBarApps.Any(vm => SameMenuBarAppIdentity(vm.App, pin))) continue;
+            if (_menuBarApps.Any(vm => SamePinnedAppIdentity(vm.App, pin))) continue;
             var vm = new MenuBarAppVm(this, pin);
             _menuBarApps.Add(vm);
             _ = LoadMenuBarIconAsync(vm);
