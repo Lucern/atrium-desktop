@@ -356,17 +356,31 @@ void CollectDdcForMonitor(const MonitorEnumEntry& m, const std::vector<CcdTarget
         return;
 
     PhysicalMonitorsGuard guard;
-    if (!guard.Acquire(m.monitor))
+    if (!guard.Acquire(m.monitor)) {
+        // No physical monitor to ask (a virtual or remote display): listed, but nothing to set.
+        const CcdTarget* target = devTargets.empty() ? nullptr : devTargets[0];
+        if (target && target->internal)
+            return; // a built-in screen is WMI's to set
+        ++displayNum;
+        DisplayBrightness item;
+        item.deviceName = m.info.szDevice;
+        item.primary = (m.info.dwFlags & MONITORINFOF_PRIMARY) != 0;
+        item.internal = target && target->internal;
+        item.id = (target && !target->devicePath.empty() ? target->devicePath : std::wstring(L"ddc|") + m.info.szDevice) + L"#0";
+        item.name = ResolveDisplayFriendlyName(target, L"", displayNum);
+        out.push_back(std::move(item));
         return;
+    }
     const auto& physList = guard.Items();
     for (DWORD i = 0; i < DWORD(physList.size()); ++i) {
         const CcdTarget* target = i < devTargets.size() ? devTargets[i] : (devTargets.size() == 1 ? devTargets[0] : nullptr);
         if (target && target->coveredByWmi)
             continue;
+        // A monitor without DDC/CI (or with it off in its own menu) stays on the list at -1: shown, not adjustable.
         int pct = -1;
         uint32_t rawMin = 0, rawMax = 100;
-        if (!ReadDdcBrightness(physList[i].hPhysicalMonitor, pct, rawMin, rawMax))
-            continue;
+        if (!ReadDdcBrightness(physList[i].hPhysicalMonitor, pct, rawMin, rawMax) && target && target->internal)
+            continue; // a built-in screen is WMI's to set
 
         ++displayNum;
         DisplayBrightness item;
@@ -522,12 +536,15 @@ std::vector<DisplayBrightness> QueryDisplayBrightnesses()
             return a.deviceName < b.deviceName;
         return a.physicalIndex < b.physicalIndex;
     });
+    NumberSameNames(out);
     return out;
 }
 
 bool SetDisplayBrightness(const DisplayBrightness& display, int percent)
 {
     const int clamped = std::clamp(percent, 0, 100);
+    if (display.brightness < 0 && display.transport == BrightnessTransport::DdcCi)
+        return false; // not adjustable (DisplayBrightness::brightness)
     if (display.transport == BrightnessTransport::Wmi)
         return WriteWmiBrightness(display.id, clamped);
 
@@ -549,8 +566,25 @@ bool SetAllDisplaysBrightness(const std::vector<DisplayBrightness>& displays, in
 {
     bool any = false;
     for (const DisplayBrightness& d : displays)
-        any = SetDisplayBrightness(d, percent) || any;
+        if (d.brightness >= 0)
+            any = SetDisplayBrightness(d, percent) || any;
     return any;
+}
+
+void NumberSameNames(std::vector<DisplayBrightness>& displays)
+{
+    for (size_t i = 0; i < displays.size(); ++i) {
+        const std::wstring name = displays[i].name;
+        int count = 0;
+        for (const DisplayBrightness& d : displays)
+            count += d.name == name ? 1 : 0;
+        if (count < 2)
+            continue;
+        int n = 0;
+        for (DisplayBrightness& d : displays)
+            if (d.name == name)
+                d.name += L" " + std::to_wstring(++n);
+    }
 }
 
 } // namespace atrium

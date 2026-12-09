@@ -18,7 +18,7 @@ struct DisplayBrightness {
     bool primary = false;
     bool internal = false;
     BrightnessTransport transport = BrightnessTransport::DdcCi;
-    int brightness = -1; // 0..100, or -1 if unreadable
+    int brightness = -1; // 0..100, or -1: not adjustable (no DDC/CI, or it is off in the monitor's menu)
     uint32_t rawMin = 0;
     uint32_t rawMax = 100;
     uint32_t physicalIndex = 0;
@@ -32,8 +32,10 @@ uint32_t DenormalizeBrightness(int percent, uint32_t minVal, uint32_t maxVal);
 bool WmiInstanceMatchesDevicePath(std::wstring_view wmiInstance, std::wstring_view devicePath);
 bool IsGenericMonitorName(std::wstring_view name);
 int AggregateBrightness(const std::vector<DisplayBrightness>& displays);
+// Displays of one name (two of the same monitor) told apart: "DELL U2720Q 1", "DELL U2720Q 2".
+void NumberSameNames(std::vector<DisplayBrightness>& displays);
 
-// Queries every active adjustable display (WMI built-in + DDC/CI external), sorted consistently.
+// Queries every active display (WMI built-in + DDC/CI external; those neither can set at -1), sorted consistently.
 std::vector<DisplayBrightness> QueryDisplayBrightnesses();
 bool SetDisplayBrightness(const DisplayBrightness& display, int percent);
 bool SetAllDisplaysBrightness(const std::vector<DisplayBrightness>& displays, int percent);

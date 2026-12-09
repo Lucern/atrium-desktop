@@ -1,6 +1,7 @@
 #include "shell/radios.h"
 
 #include "log.h"
+#include "shell/bluetooth_audio.h"
 #include "shell/monitor_brightness.h"
 #include "shell/wifi.h"
 
@@ -19,19 +20,48 @@ using namespace winrt::Windows::Devices;
 
 namespace {
 
+constexpr wchar_t kContainerProperty[] = L"System.Devices.Aep.ContainerId";
+
+BluetoothKind KindOf(const Bluetooth::BluetoothDevice& dev) { return BluetoothKindOfClass(dev.ClassOfDevice().RawValue()); }
+BluetoothKind KindOf(const Bluetooth::BluetoothLEDevice& dev) { return BluetoothKindOfAppearance(dev.Appearance().RawValue()); }
+
 template<typename DeviceT> void CollectBluetoothDevices(bool lowEnergy, std::vector<BluetoothDevice>& raw)
 {
-    for (const auto& d : Enumeration::DeviceInformation::FindAllAsync(DeviceT::GetDeviceSelectorFromPairingState(true)).get()) {
+    const auto properties = winrt::single_threaded_vector<winrt::hstring>({kContainerProperty});
+    for (const auto& d : Enumeration::DeviceInformation::FindAllAsync(DeviceT::GetDeviceSelectorFromPairingState(true), properties).get()) {
         BluetoothDevice b;
         b.name = std::wstring(d.Name());
         b.lowEnergy = lowEnergy;
+        const winrt::Windows::Foundation::IInspectable read = d.Properties().TryLookup(kContainerProperty);
+        const auto container = read.try_as<winrt::Windows::Foundation::IReference<winrt::guid>>();
+        if (container) {
+            const winrt::guid value = container.Value();
+            b.container = BluetoothContainerText(reinterpret_cast<const GUID&>(value));
+        }
         try {
-            if (auto dev = DeviceT::FromIdAsync(d.Id()).get())
+            if (auto dev = DeviceT::FromIdAsync(d.Id()).get()) {
                 b.connected = dev.ConnectionStatus() == Bluetooth::BluetoothConnectionStatus::Connected;
+                b.kind = KindOf(dev);
+            }
         } catch (const winrt::hresult_error& error) {
             Log(L"radios: reading %s Bluetooth device state failed (0x%08X)", lowEnergy ? L"LE" : L"classic", unsigned(error.code()));
         }
         raw.push_back(std::move(b));
+    }
+}
+
+// Which devices have audio endpoints, and the batteries of the connected ones.
+void AddAudioAndBatteries(std::vector<BluetoothDevice>& devices)
+{
+    const std::vector<BluetoothAudioEndpoint> audio = ListBluetoothAudio();
+    const std::vector<BluetoothBattery> batteries = ReadBluetoothBatteries();
+    for (BluetoothDevice& d : devices) {
+        d.audio = std::ranges::any_of(audio, [&](const BluetoothAudioEndpoint& e) { return BluetoothAudioMatches(e, d.container, d.name); });
+        if (d.audio && d.kind == BluetoothKind::Other)
+            d.kind = BluetoothKind::Headset;
+        const auto battery = std::ranges::find_if(batteries, [&](const BluetoothBattery& b) { return b.name == d.name; });
+        if (d.connected && battery != batteries.end())
+            d.battery = battery->percent;
     }
 }
 
@@ -107,13 +137,61 @@ std::vector<BluetoothDevice> ListBluetooth()
         if (b.name.empty())
             continue;
         auto it = std::ranges::find_if(out, [&](const BluetoothDevice& existing) { return existing.name == b.name; });
-        if (it != out.end())
-            it->connected |= b.connected;
-        else
+        if (it == out.end()) {
             out.push_back(b);
+            continue;
+        }
+        it->connected |= b.connected;
+        if (it->container.empty())
+            it->container = b.container;
+        if (it->kind == BluetoothKind::Other)
+            it->kind = b.kind;
+    }
+    try {
+        AddAudioAndBatteries(out);
+    } catch (const winrt::hresult_error& error) {
+        Log(L"radios: reading Bluetooth audio failed (0x%08X)", unsigned(error.code()));
     }
     std::ranges::stable_sort(out, [](const BluetoothDevice& a, const BluetoothDevice& b) { return a.connected > b.connected; });
     return out;
+}
+
+BluetoothKind BluetoothKindOfClass(uint32_t classOfDevice)
+{
+    const uint32_t major = (classOfDevice >> 8) & 0x1F, minor = (classOfDevice >> 2) & 0x3F;
+    switch (major) {
+    case 2: return BluetoothKind::Phone;
+    case 4: return BluetoothKind::Headset; // audio / video
+    case 5: { // peripheral: keyboard or pointing device in the minor class's top bits, a gamepad in the rest
+        const uint32_t input = minor >> 4, type = minor & 0x0F;
+        if (input == 2)
+            return BluetoothKind::Mouse;
+        if (input != 0)
+            return BluetoothKind::Keyboard;
+        if (type == 1 || type == 2)
+            return BluetoothKind::Gamepad;
+        return type == 5 ? BluetoothKind::Pen : BluetoothKind::Other; // digitizer tablet
+    }
+    default: return BluetoothKind::Other;
+    }
+}
+
+BluetoothKind BluetoothKindOfAppearance(uint16_t appearance)
+{
+    const uint16_t category = appearance >> 6, sub = appearance & 0x3F;
+    if (category == 0x01)
+        return BluetoothKind::Phone;
+    if (category == 0x0F) { // human interface device
+        switch (sub) {
+        case 1: return BluetoothKind::Keyboard;
+        case 2: return BluetoothKind::Mouse;
+        case 3:
+        case 4: return BluetoothKind::Gamepad;
+        case 7: return BluetoothKind::Pen;
+        default: return BluetoothKind::Other;
+        }
+    }
+    return category == 0x21 || category == 0x25 ? BluetoothKind::Headset : BluetoothKind::Other; // audio sink, wearable audio
 }
 
 int GetBrightness() { return AggregateBrightness(QueryDisplayBrightnesses()); }

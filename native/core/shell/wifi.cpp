@@ -9,8 +9,10 @@
 #include <atomic>
 #include <cstdint>
 #include <iterator>
+#include <cwctype>
 #include <map>
 #include <memory>
+#include <optional>
 
 namespace atrium {
 
@@ -76,9 +78,11 @@ private:
     WLAN_INTERFACE_INFO_LIST* list_ = nullptr;
 };
 
+std::string SsidBytes(const DOT11_SSID& s) { return {reinterpret_cast<const char*>(s.ucSSID), std::min<ULONG>(s.uSSIDLength, DOT11_SSID_MAX_LENGTH)}; }
+
 std::wstring Ssid(const DOT11_SSID& s)
 {
-    std::string bytes(reinterpret_cast<const char*>(s.ucSSID), std::min<ULONG>(s.uSSIDLength, DOT11_SSID_MAX_LENGTH));
+    const std::string bytes = SsidBytes(s);
     // SSIDs are bytes; nearly always UTF-8.
     int n = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, bytes.data(), int(bytes.size()), nullptr, 0);
     UINT cp = n > 0 ? CP_UTF8 : CP_ACP;
@@ -218,14 +222,22 @@ std::vector<WifiNetwork> MergeWifiNetworks(std::vector<WifiNetwork> networks)
         if (inserted)
             continue;
         WifiNetwork& m = it->second;
-        int sig = std::max(m.signal, n.signal);
-        if (n.connected && !m.connected)
+        const int sig = std::max(m.signal, n.signal);
+        const int auth = m.auth ? m.auth : n.auth, cipher = m.auth ? m.cipher : n.cipher;
+        std::string bytes = m.ssidBytes.empty() ? n.ssidBytes : m.ssidBytes;
+        if (n.connected && !m.connected) {
             m = std::move(n);
-        else if (n.connected == m.connected && m.profile.empty() && !n.profile.empty())
-            m = {m.ssid, std::move(n.profile), sig, n.secured, m.connected, n.interfaceGuid};
-        else
+        } else if (n.connected == m.connected && m.profile.empty() && !n.profile.empty()) {
+            n.ssid = m.ssid;
+            m = std::move(n);
+        } else {
             m.secured |= n.secured;
+        }
         m.signal = sig;
+        if (!m.auth)
+            m.auth = auth, m.cipher = cipher;
+        if (m.ssidBytes.empty())
+            m.ssidBytes = std::move(bytes);
     }
     std::vector<WifiNetwork> out;
     out.reserve(bySsid.size());
@@ -299,12 +311,12 @@ void WINAPI WifiScanNotifyCallback(PWLAN_NOTIFICATION_DATA data, PVOID ctx)
 
 class WlanNotifyGuard {
 public:
-    WlanNotifyGuard(HANDLE wlan, ScanWaitState* state) : wlan_(wlan)
+    WlanNotifyGuard(HANDLE wlan, WLAN_NOTIFICATION_CALLBACK callback, void* context) : wlan_(wlan)
     {
-        if (!wlan_ || !state || !state->doneEvent)
+        if (!wlan_ || !context)
             return;
         DWORD prev = 0;
-        const DWORD r = WlanRegisterNotification(wlan_, WLAN_NOTIFICATION_SOURCE_ACM, TRUE, WifiScanNotifyCallback, state, nullptr, &prev);
+        const DWORD r = WlanRegisterNotification(wlan_, WLAN_NOTIFICATION_SOURCE_ACM, TRUE, callback, context, nullptr, &prev);
         registered_ = (r == ERROR_SUCCESS);
     }
     ~WlanNotifyGuard()
@@ -329,7 +341,7 @@ bool WaitForScanCompletion(HANDLE wlan, const std::vector<GUID>& itfs, HANDLE st
     waitState.done = std::make_unique<std::atomic<uint8_t>[]>(itfs.size());
     for (size_t i = 0; i < itfs.size(); ++i)
         waitState.done[i].store(0, std::memory_order_relaxed);
-    WlanNotifyGuard notifyGuard(wlan, &waitState);
+    WlanNotifyGuard notifyGuard(wlan, WifiScanNotifyCallback, waitState.doneEvent ? &waitState : nullptr);
 
     bool anyScanOk = false;
     for (size_t i = 0; i < itfs.size(); ++i) {
@@ -385,7 +397,8 @@ void ReadInterface(HANDLE h, const GUID& guid, std::vector<WifiNetwork>& raw, In
             if (!ssid.empty()) {
                 flags.anyConnOk = true;
                 raw.push_back({std::move(ssid), conn->strProfileName, int(conn->wlanAssociationAttributes.wlanSignalQuality),
-                               conn->wlanSecurityAttributes.bSecurityEnabled != FALSE, true, guid});
+                               conn->wlanSecurityAttributes.bSecurityEnabled != FALSE, true, guid, int(conn->wlanSecurityAttributes.dot11AuthAlgorithm),
+                               int(conn->wlanSecurityAttributes.dot11CipherAlgorithm), SsidBytes(conn->wlanAssociationAttributes.dot11Ssid)});
             }
         }
         WlanFreeMemory(conn);
@@ -401,7 +414,8 @@ void ReadInterface(HANDLE h, const GUID& guid, std::vector<WifiNetwork>& raw, In
             const bool hasProfile = (a.dwFlags & WLAN_AVAILABLE_NETWORK_HAS_PROFILE) != 0;
             if (std::wstring ssid = ResolveWifiSsid(Ssid(a.dot11Ssid), hasProfile, a.strProfileName); !ssid.empty())
                 raw.push_back({std::move(ssid), hasProfile ? a.strProfileName : L"", int(a.wlanSignalQuality), a.bSecurityEnabled != FALSE,
-                               (a.dwFlags & WLAN_AVAILABLE_NETWORK_CONNECTED) != 0, guid});
+                               (a.dwFlags & WLAN_AVAILABLE_NETWORK_CONNECTED) != 0, guid, int(a.dot11DefaultAuthAlgorithm), int(a.dot11DefaultCipherAlgorithm),
+                               SsidBytes(a.dot11Ssid)});
         }
         WlanFreeMemory(list);
     } else {
@@ -466,6 +480,221 @@ bool DisconnectWifi(const GUID* interfaceGuid)
     const GUID* itf = interfaceGuid && !IsEqualGUID(*interfaceGuid, GUID{}) ? interfaceGuid : w.Interface();
     DWORD r = itf ? WlanDisconnect(w.Handle(), itf, nullptr) : ERROR_NOT_FOUND;
     Log(L"wifi: disconnect: %lu", r);
+    return r == ERROR_SUCCESS;
+}
+
+namespace {
+
+// What a profile says of a network's security; none for what Atrium does not write (802.1X and the like).
+struct AuthSpec {
+    const wchar_t* authentication;
+    const wchar_t* encryption;
+    bool key; // a password to enter
+    bool wep;
+};
+
+constexpr int kAuthWpa3Sae = 9, kAuthOwe = 10; // DOT11_AUTH_ALGO_WPA3_SAE, DOT11_AUTH_ALGO_OWE (newer SDKs only)
+
+std::optional<AuthSpec> AuthOf(const WifiNetwork& n)
+{
+    const bool tkip = n.cipher == DOT11_CIPHER_ALGO_TKIP;
+    const bool wep = n.cipher == DOT11_CIPHER_ALGO_WEP || n.cipher == DOT11_CIPHER_ALGO_WEP40 || n.cipher == DOT11_CIPHER_ALGO_WEP104;
+    switch (n.auth) {
+    case DOT11_AUTH_ALGO_80211_OPEN: return wep ? AuthSpec{L"open", L"WEP", true, true} : AuthSpec{L"open", L"none", false, false};
+    case DOT11_AUTH_ALGO_80211_SHARED_KEY: return AuthSpec{L"shared", L"WEP", true, true};
+    case DOT11_AUTH_ALGO_WPA_PSK: return AuthSpec{L"WPAPSK", tkip ? L"TKIP" : L"AES", true, false};
+    case DOT11_AUTH_ALGO_RSNA_PSK: return AuthSpec{L"WPA2PSK", tkip ? L"TKIP" : L"AES", true, false};
+    case kAuthWpa3Sae: return AuthSpec{L"WPA3SAE", L"AES", true, false};
+    case kAuthOwe: return AuthSpec{L"OWE", L"AES", false, false};
+    default: return std::nullopt;
+    }
+}
+
+bool AllHex(const std::wstring& s)
+{
+    return std::ranges::all_of(s, [](wchar_t ch) { return std::iswxdigit(ch) != 0; });
+}
+bool Printable(const std::wstring& s)
+{
+    return std::ranges::all_of(s, [](wchar_t ch) { return ch >= 0x20 && ch < 0x7F; });
+}
+
+std::wstring XmlText(const std::wstring& s)
+{
+    std::wstring out;
+    out.reserve(s.size());
+    for (wchar_t ch : s) {
+        switch (ch) {
+        case L'&': out += L"&amp;"; break;
+        case L'<': out += L"&lt;"; break;
+        case L'>': out += L"&gt;"; break;
+        case L'"': out += L"&quot;"; break;
+        case L'\'': out += L"&apos;"; break;
+        default: out += ch; break;
+        }
+    }
+    return out;
+}
+
+// Waiting for Windows' answer to one connection (the profile's).
+struct JoinWait {
+    HANDLE done = nullptr;
+    std::wstring profile;
+    std::atomic<DWORD> reason{0};
+    std::atomic<bool> connected{false};
+    JoinWait() = default;
+    JoinWait(const JoinWait&) = delete;
+    JoinWait& operator=(const JoinWait&) = delete;
+    ~JoinWait()
+    {
+        if (done)
+            CloseHandle(done);
+    }
+};
+
+void WINAPI JoinNotifyCallback(PWLAN_NOTIFICATION_DATA data, PVOID ctx)
+{
+    if (!data || !ctx || data->NotificationSource != WLAN_NOTIFICATION_SOURCE_ACM)
+        return;
+    const DWORD code = data->NotificationCode;
+    if ((code != wlan_notification_acm_connection_complete && code != wlan_notification_acm_connection_attempt_fail) || !data->pData ||
+        data->dwDataSize < sizeof(WLAN_CONNECTION_NOTIFICATION_DATA))
+        return;
+    const auto* c = static_cast<const WLAN_CONNECTION_NOTIFICATION_DATA*>(data->pData);
+    auto* wait = static_cast<JoinWait*>(ctx);
+    if (_wcsicmp(c->strProfileName, wait->profile.c_str()) != 0)
+        return;
+    wait->reason.store(c->wlanReasonCode);
+    wait->connected.store(code == wlan_notification_acm_connection_complete && c->wlanReasonCode == WLAN_REASON_CODE_SUCCESS);
+    SetEvent(wait->done);
+}
+
+// Without notifications: whether the network is the one connected a few seconds on.
+WifiJoinResult PollJoin(const std::wstring& ssid, HANDLE stopEvent)
+{
+    for (int i = 0; i < 20; ++i) {
+        HANDLE pause = stopEvent ? stopEvent : GetCurrentProcess(); // the process: never signalled while it runs
+        if (WaitForSingleObject(pause, 1000) == WAIT_OBJECT_0)
+            return WifiJoinResult::Canceled;
+        const std::vector<WifiConnection> now = QueryConnectedWifi();
+        if (std::ranges::any_of(now, [&](const WifiConnection& c) { return c.ssid == ssid; }))
+            return WifiJoinResult::Connected;
+    }
+    return WifiJoinResult::Failed;
+}
+
+WifiJoinResult WaitForJoin(JoinWait& wait, HANDLE stopEvent, bool needsKey)
+{
+    HANDLE handles[2] = {wait.done, stopEvent};
+    const DWORD r = WaitForMultipleObjects(stopEvent ? 2u : 1u, handles, FALSE, 25000);
+    if (stopEvent && r == WAIT_OBJECT_0 + 1)
+        return WifiJoinResult::Canceled;
+    if (r != WAIT_OBJECT_0) {
+        Log(L"wifi: join timed out");
+        return WifiJoinResult::Failed;
+    }
+    if (wait.connected.load())
+        return WifiJoinResult::Connected;
+    const DWORD reason = wait.reason.load();
+    Log(L"wifi: join failed, reason 0x%lX", reason);
+    // The security's own failures (the 4-way handshake, a key refused): the password is wrong.
+    return needsKey && reason >= WLAN_REASON_CODE_MSMSEC_BASE && reason <= WLAN_REASON_CODE_MSMSEC_END ? WifiJoinResult::BadKey : WifiJoinResult::Failed;
+}
+
+} // namespace
+
+WifiJoin WifiJoinKind(const WifiNetwork& n)
+{
+    if (!n.profile.empty())
+        return WifiJoin::Saved;
+    const std::optional<AuthSpec> spec = AuthOf(n);
+    if (!spec || n.ssidBytes.empty())
+        return WifiJoin::System;
+    return spec->key ? WifiJoin::Password : WifiJoin::Open;
+}
+
+bool WifiKeyValid(const WifiNetwork& n, const std::wstring& key)
+{
+    const std::optional<AuthSpec> spec = AuthOf(n);
+    if (!spec || !spec->key)
+        return key.empty();
+    if (spec->wep)
+        return ((key.size() == 5 || key.size() == 13) && Printable(key)) || ((key.size() == 10 || key.size() == 26) && AllHex(key));
+    return (key.size() >= 8 && key.size() <= 63 && Printable(key)) || (key.size() == 64 && AllHex(key));
+}
+
+std::wstring WifiProfileXml(const WifiNetwork& n, const std::wstring& name, const std::wstring& key, bool autoConnect)
+{
+    const std::optional<AuthSpec> spec = AuthOf(n);
+    if (!spec || n.ssidBytes.empty() || name.empty() || (spec->key && !WifiKeyValid(n, key)))
+        return {};
+    std::wstring hex;
+    for (const unsigned char ch : n.ssidBytes) {
+        constexpr wchar_t kDigits[] = L"0123456789ABCDEF";
+        hex += kDigits[ch >> 4];
+        hex += kDigits[ch & 15];
+    }
+    std::wstring x = L"<?xml version=\"1.0\"?>\r\n<WLANProfile xmlns=\"http://www.microsoft.com/networking/WLAN/profile/v1\"><name>" + XmlText(name) +
+                     L"</name><SSIDConfig><SSID><hex>" + hex + L"</hex><name>" + XmlText(n.ssid) +
+                     L"</name></SSID></SSIDConfig><connectionType>ESS</connectionType><connectionMode>" + (autoConnect ? L"auto" : L"manual") +
+                     L"</connectionMode><MSM><security><authEncryption><authentication>" + spec->authentication + L"</authentication><encryption>" +
+                     spec->encryption + L"</encryption><useOneX>false</useOneX></authEncryption>";
+    if (spec->key) {
+        const bool raw = spec->wep || key.size() == 64;
+        x += L"<sharedKey><keyType>" + std::wstring(raw ? L"networkKey" : L"passPhrase") + L"</keyType><protected>false</protected><keyMaterial>" +
+             XmlText(key) + L"</keyMaterial></sharedKey>";
+        if (spec->wep)
+            x += L"<keyIndex>0</keyIndex>";
+    }
+    return x + L"</security></MSM></WLANProfile>";
+}
+
+WifiJoinResult JoinWifi(const WifiNetwork& n, const std::wstring& key, bool autoConnect, HANDLE stopEvent)
+{
+    Wlan w;
+    const GUID* itf = !IsEqualGUID(n.interfaceGuid, GUID{}) ? &n.interfaceGuid : w.Interface();
+    if (!itf)
+        return WifiJoinResult::Failed;
+    const bool fresh = n.profile.empty();
+    const std::wstring profile = fresh ? n.ssid : n.profile;
+    if (fresh || !key.empty()) { // a new network, or a saved one's password changed
+        const std::wstring xml = WifiProfileXml(n, profile, key, autoConnect);
+        DWORD reason = 0;
+        const DWORD r = xml.empty() ? DWORD(ERROR_NOT_SUPPORTED) : WlanSetProfile(w.Handle(), itf, 0, xml.c_str(), nullptr, TRUE, nullptr, &reason);
+        if (r != ERROR_SUCCESS) {
+            Log(L"wifi: writing a profile failed: %lu (reason 0x%lX)", r, reason);
+            return WifiJoinResult::Failed;
+        }
+    }
+    JoinWait wait;
+    wait.done = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+    wait.profile = profile;
+    const std::optional<AuthSpec> spec = AuthOf(n);
+    WifiJoinResult result = WifiJoinResult::Failed;
+    {
+        WlanNotifyGuard guard(w.Handle(), JoinNotifyCallback, wait.done ? &wait : nullptr);
+        WLAN_CONNECTION_PARAMETERS p{};
+        p.wlanConnectionMode = wlan_connection_mode_profile;
+        p.strProfile = profile.c_str();
+        p.dot11BssType = dot11_BSS_type_any;
+        const DWORD r = WlanConnect(w.Handle(), itf, &p, nullptr);
+        Log(L"wifi: join (%s profile): %lu", fresh ? L"a new" : L"the saved", r);
+        if (r == ERROR_SUCCESS)
+            result = guard.Registered() ? WaitForJoin(wait, stopEvent, spec && spec->key) : PollJoin(n.ssid, stopEvent);
+    }
+    if (fresh && result != WifiJoinResult::Connected)
+        WlanDeleteProfile(w.Handle(), itf, profile.c_str(), nullptr);
+    return result;
+}
+
+bool ForgetWifi(const WifiNetwork& n)
+{
+    if (n.profile.empty())
+        return false;
+    Wlan w;
+    const GUID* itf = !IsEqualGUID(n.interfaceGuid, GUID{}) ? &n.interfaceGuid : w.Interface();
+    const DWORD r = itf ? WlanDeleteProfile(w.Handle(), itf, n.profile.c_str(), nullptr) : DWORD(ERROR_NOT_FOUND);
+    Log(L"wifi: forget a saved network: %lu", r);
     return r == ERROR_SUCCESS;
 }
 

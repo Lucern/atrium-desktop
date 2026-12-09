@@ -55,3 +55,15 @@ TEST(MonitorBrightnessTest, AggregatesPrimaryFirstThenFirstValid)
     };
     EXPECT_EQ(AggregateBrightness(fallbackFirst), 42);
 }
+
+TEST(MonitorBrightnessTest, NumbersDisplaysOfOneName)
+{
+    std::vector<DisplayBrightness> d(3);
+    d[0].name = L"DELL U2720Q";
+    d[1].name = L"Built-in display";
+    d[2].name = L"DELL U2720Q";
+    NumberSameNames(d);
+    EXPECT_EQ(d[0].name, L"DELL U2720Q 1");
+    EXPECT_EQ(d[1].name, L"Built-in display");
+    EXPECT_EQ(d[2].name, L"DELL U2720Q 2");
+}

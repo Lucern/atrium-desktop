@@ -2,19 +2,25 @@
 // pieces of the bar's glass. Top left the connections (Wi-Fi and Bluetooth,
 // each a round switch and its state); top right the battery and screen
 // casting; below, sliders for the screen's brightness and the sound. The
-// connections open their own page in place: the Wi-Fi networks in range
-// (connecting to saved ones) or the paired Bluetooth devices; so do the sound
-// (the output device and each app's volume, as on the Windows taskbar) and
-// casting (wireless displays and the projection modes of Win+P). Drawn by
-// Atrium; only the system's dialogs and settings pages are left to Windows.
+// connections open their own page in place: the Wi-Fi networks in range (a
+// network's row opens, as on Windows' quick settings, to join it with its
+// password, disconnect or forget it) or the paired Bluetooth devices (audio
+// devices connected and disconnected there); so do the sound (the output
+// device and each app's volume, as on the Windows taskbar), the displays (each
+// one's brightness) and casting (wireless displays and the projection modes of
+// Win+P). The menu bar opens the Wi-Fi and Bluetooth pages alone, and the
+// weather's (now, the next hours and days). Drawn by Atrium; only the system's
+// dialogs and settings pages are left to Windows.
 #pragma once
 
+#include "control_rows.h"
 #include "motion.h"
 #include "shell/audio_devices.h"
 #include "shell/monitor_brightness.h"
 #include "shell/projection.h"
 #include "shell/radios.h"
 #include "shell/system_status.h"
+#include "shell/weather.h"
 #include "shell/wifi.h"
 #include "ui/list_scroll.h"
 #include "ui/surface.h"
@@ -45,9 +51,9 @@ public:
     ControlCenter(const ControlCenter&) = delete;
     ControlCenter& operator=(const ControlCenter&) = delete;
 
-    // What opens: the whole centre, or one of its pages alone (the menu bar's Wi-Fi and Bluetooth
-    // entries), which then has no way back to the rest: Esc and its header close it.
-    enum class Panel { All, Wifi, Bluetooth };
+    // What opens: the whole centre, or one of its pages alone (the menu bar's Wi-Fi, Bluetooth and
+    // weather entries), which then has no way back to the rest: Esc and its header close it.
+    enum class Panel { All, Wifi, Bluetooth, Weather };
     // anchor: the status ring on screen; bar: the bar's glass shape.
     void Open(RECT anchor, RECT bar, Panel panel = Panel::All);
     void Close();
@@ -60,6 +66,8 @@ public:
     }
     void SetBarHeight(float dip) { barH_ = dip; }
     void SetStatus(const SystemStatus& status);
+    // The weather the menu bar shows, for the weather page.
+    void SetWeather(const Weather& weather);
     // Windows reported the built-in screen's brightness (keys, quick settings).
     void BrightnessChanged(int percent);
     // An app session changed outside this panel (for example a taskbar gesture).
@@ -67,9 +75,11 @@ public:
     // Stage Manager's state, for its switch.
     void SetStage(bool on, bool onRight);
     void SetDoNotDisturb(bool on);
-    // The optional modules under the connections (controlModules): Stage Manager's switch and the
-    // system's (energy saver, dark mode, mobile hotspot, Do Not Disturb, airplane mode), two to a row.
-    void SetModules(std::vector<std::wstring> ids);
+    // The optional modules under the connections, in their rows (controlRows, control_rows.h): Stage
+    // Manager's switch, the system's (energy saver, dark mode, mobile hotspot, Do Not Disturb, airplane
+    // mode, the desktop's icons) and the actions (a screenshot, a recording, the calculator, Settings).
+    // buttonSize: a round module's diameter (controlButtonSize).
+    void SetModules(std::vector<std::wstring> rows, int buttonSize);
 
     std::function<void()> onChanged; // volume, mute or the network changed: the bar's icon updates
     std::function<void(bool)> onStage; // Stage Manager's switch was pressed: on or off
@@ -78,14 +88,19 @@ public:
 
 private:
     friend struct ControlCenterAudioProbe;
-    enum class Page { Main, Wifi, Bluetooth, Sound, Cast, Displays };
+    enum class Page { Main, Wifi, Bluetooth, Sound, Cast, Displays, Weather };
     struct Hit {
         D2D1_RECT_F rect;
         std::wstring id;
     };
-    static constexpr UINT_PTR kStatusTimer = 1, kRadioRefreshTimer = 2, kWifiAgainTimer = 3, kAudioRefreshTimer = 4;
+    static constexpr UINT_PTR kStatusTimer = 1, kRadioRefreshTimer = 2, kWifiAgainTimer = 3, kAudioRefreshTimer = 4, kCaretTimer = 5;
     static constexpr UINT WM_CC_MODULES = WM_APP + 0x5A; // the system's switches were read (moduleSlot_)
-    static constexpr float kSliderH = 68, kHeader = 58, kFooter = 46, kSection = 30, kAppRowH = 50, kModeH = 78;
+    static constexpr UINT WM_CC_JOINED = WM_APP + 0x5C;  // a Wi-Fi network was joined, or not (joinSlot_)
+    static constexpr UINT WM_CC_BT_DONE = WM_APP + 0x5D; // a Bluetooth device was asked to connect or go (wParam: it answered)
+    static constexpr float kSliderH = 70, kHeader = 58, kFooter = 46, kSection = 30, kAppRowH = 50, kModeH = 78;
+    // The weather page: the temperature now, the next hours, a row a day.
+    static constexpr float kNowH = 84, kHoursH = 74, kDayH = 32;
+    static constexpr int kDays = 5;
     // Every page's list shows at most kListRows rows; more scroll within (PaintList).
     static constexpr int kListRows = 6;
     enum class List { Wifi, Bluetooth, Outputs, Apps, Displays, BrightDisplays, Count };
@@ -142,10 +157,19 @@ private:
     void PaintMainCast(Canvas& c, const Theme& t, D2D1_RECT_F cast, float modR);
     void PaintWifi(Canvas& c, const Theme& t, D2D1_RECT_F card);
     void PaintWifiRow(Canvas& c, const Theme& t, const WifiNetwork& n, int idx, float w, float y);
+    // The open row's part under it: the password, the switch to join automatically, the buttons.
+    void PaintWifiOpen(Canvas& c, const Theme& t, const WifiNetwork& n, D2D1_RECT_F room);
+    void PaintWifiKey(Canvas& c, const Theme& t, D2D1_RECT_F field);
+    float Button(Canvas& c, const Theme& t, const std::wstring& id, const std::wstring& label, float right, float cy, bool primary, bool enabled = true);
+    void Check(Canvas& c, const Theme& t, const std::wstring& id, const std::wstring& label, float left, float cy, bool on);
     void PaintWifiEmpty(Canvas& c, const Theme& t, float w, float& y);
     void PaintWifiLocationPrompt(Canvas& c, const Theme& t, float w, float& y);
     void PaintBluetooth(Canvas& c, const Theme& t, D2D1_RECT_F card);
     void PaintBluetoothRow(Canvas& c, const Theme& t, const BluetoothDevice& d, int i, float w, float y);
+    void PaintWeather(Canvas& c, const Theme& t, D2D1_RECT_F card);
+    void PaintWeatherNow(Canvas& c, const Theme& t, float y);
+    void PaintWeatherHours(Canvas& c, const Theme& t, float y);
+    void PaintWeatherDays(Canvas& c, const Theme& t, float y);
     void PaintSound(Canvas& c, const Theme& t, D2D1_RECT_F card);
     void PaintSoundOutputRow(Canvas& c, const Theme& t, const AudioOutput& o, int idx, float w, float y);
     void PaintSoundAppRow(Canvas& c, const Theme& t, const AudioApp& a, int idx, float w, float y);
@@ -157,7 +181,9 @@ private:
     D2D1_RECT_F PaintThinSlider(Canvas& c, const Theme& t, const std::wstring& sid, float left, float right, float ty, int value, bool dim);
     // A page's list of n rows from y in at most `visible` of them, scrolled
     // within; `active` (or -1) is brought into view as the page opens. Returns the list's bottom.
-    float PaintList(Canvas& c, const Theme& t, List list, float y, int n, float rowH, int visible, int active, const std::function<void(int, float)>& row);
+    // `grown` (or -1) is a row `grownH` taller than the rest (Wi-Fi's open row).
+    float PaintList(Canvas& c, const Theme& t, List list, float y, int n, float rowH, int visible, int active, const std::function<void(int, float)>& row,
+                    int grown = -1, float grownH = 0);
     bool ScrollListAt(POINT screen, int delta);
     void ResetLists(Page page);
     static Page PageOf(List list);
@@ -173,6 +199,7 @@ private:
     bool HandleLeftDown(POINT pt);
     bool HandleLeftUp(POINT pt);
     bool HandleMouseWheel(WPARAM w, POINT pt);
+    bool HandleKey(UINT m, WPARAM w);
     bool ReleasePointer(bool releaseCapture = true);
     std::wstring HitAt(POINT pt) const;
     void Activate(const std::wstring& id);
@@ -192,6 +219,20 @@ private:
     void SetMonitorBrightnessAsync(size_t index, int percent);
     bool SetVolumeIf(int v, bool unmute);
     void WifiOp(WifiNetwork n, bool connect, UINT delayMs);
+    // Wi-Fi's open row (wifiOpen_): its network, how it is joined, the height it adds.
+    const WifiNetwork* OpenNetwork() const;
+    bool WifiNeedsKey(const WifiNetwork& n) const;
+    float WifiOpenH() const;
+    void OpenWifiRow(const std::wstring& ssid);
+    void Join();
+    void OnJoined();
+    bool ActivateWifi(const std::wstring& id);
+    bool WantsKeys() const; // the open row asks for a password
+    void Typing(bool on);   // the password field takes the keys (no input method), its caret blinks
+    void PasteKey();
+    void ToggleBluetooth(size_t index);
+    void OnBluetoothDone();
+    void SettleBluetooth(); // devices read: those on their way that got there (or gave up) are done
     void CastOp(std::wstring t);
     void OnProjected();
     void OnRadiosResult();
@@ -204,7 +245,7 @@ private:
     void StopTimers()
     {
         if (HWND h = surface_.Hwnd())
-            for (UINT_PTR t : {kStatusTimer, kRadioRefreshTimer, kWifiAgainTimer, kAudioRefreshTimer})
+            for (UINT_PTR t : {kStatusTimer, kRadioRefreshTimer, kWifiAgainTimer, kAudioRefreshTimer, kCaretTimer})
                 KillTimer(h, t);
     }
     float WinH(float s) const { return surface_.Rect().bottom > surface_.Rect().top ? float(surface_.Rect().bottom - surface_.Rect().top) / s : Size().height; }
@@ -241,8 +282,13 @@ private:
     std::vector<ShapeDip> MainShapes() const; // the main page's pieces of glass, from its top
     // The modules (control_modules.cpp): their rows' height, their tiles (DIP, from the main page's top).
     float ModulesHeight() const;
-    std::vector<D2D1_RECT_F> ModuleRects() const;
+    std::vector<ShapeDip> ModuleShapes() const; // a piece of glass each, in places_' order
     void PaintModules(Canvas& c, const Theme& t);
+    void PaintModule(Canvas& c, const Theme& t, const ControlPlace& place, const ShapeDip& shape);
+    void PaintModuleTip(Canvas& c, const Theme& t); // a round button's name and state while hovered
+    std::optional<bool> ModuleOn(const std::wstring& id, bool& known) const;
+    void RunAction(const std::wstring& id);
+    void FlipDnd();
     void ReadModules();                      // the system's switches, on the slow worker
     void FlipModule(const std::wstring& id); // a press on a system switch
     void TakeModules();                      // WM_CC_MODULES
@@ -295,7 +341,10 @@ private:
     float radius_ = 30, barH_ = 60;
     bool stageOn_ = false, stageRight_ = false;
     bool dndOn_ = false;
-    std::vector<std::wstring> modules_{L"stage"};
+    std::vector<std::wstring> moduleRowsText_; // controlRows as set
+    std::vector<ControlPlace> places_;         // where each module is drawn
+    int moduleRows_ = 0;
+    float buttonSize_ = 60;
     std::map<std::wstring, std::optional<bool>> moduleOn_; // the system's switches as last read (none: unavailable)
     std::unordered_set<std::wstring> moduleBusy_;          // switches on their way
     std::optional<std::map<std::wstring, std::optional<bool>>> moduleSlot_;
@@ -334,6 +383,16 @@ private:
     std::optional<std::pair<unsigned, WifiListResult>> wifiListSlot_;
     std::optional<std::pair<WPARAM, std::wstring>> castSlot_;
     HANDLE stopEvent_ = nullptr;
+    // Wi-Fi's open row: the network (by SSID; the list changes under it), the password typed, its
+    // switches, the network being joined and why the last try did not.
+    std::wstring wifiOpen_, wifiKey_, wifiJoining_, wifiError_;
+    bool wifiKeyShown_ = false, wifiAuto_ = true, wifiAskKey_ = false, typing_ = false, caretOn_ = true;
+    std::optional<std::pair<std::wstring, WifiJoinResult>> joinSlot_;
+    // Bluetooth devices on their way (by name): connecting (true) or not, since when; one that did not.
+    std::map<std::wstring, std::pair<bool, ULONGLONG>> btBusy_;
+    std::wstring btFailed_;
+    std::vector<std::pair<std::wstring, bool>> btDone_; // WM_CC_BT_DONE: each device asked, and whether its driver answered
+    Weather weather_;
     Worker fastWorker_, slowWorker_, wifiWorker_, audioWorker_;
 };
 

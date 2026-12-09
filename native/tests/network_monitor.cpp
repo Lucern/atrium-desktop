@@ -1,5 +1,6 @@
 #include "render/wifi_glyph.h"
 #include "shell/network_monitor.h"
+#include "shell/radios.h"
 #include "shell/system_status.h"
 #include "shell/wifi.h"
 #include "ui/control_center.h"
@@ -140,6 +141,66 @@ TEST(NetworkMonitorTest, PrimaryLinkAndTooltips)
     EXPECT_EQ(WifiTileSubtitle(wifiOnly, false, false, false, false), L"Home5G") << "tooltip and control centre subtitles";
     EXPECT_EQ(WifiTileSubtitle(wiredOnly, true, false, false, false), L"Ethernet") << "tooltip and control centre subtitles";
     EXPECT_EQ(WifiTileSubtitle(wiredOnly, true, true, true, false), L"Ethernet") << "tooltip and control centre subtitles";
+}
+
+// A network in range as ReadInterface makes it: DOT11 auth 7 RSNA-PSK, 1 open, 6 RSNA (802.1X); cipher 4 CCMP, 2 TKIP, 0x101 WEP.
+WifiNetwork InRange(const wchar_t* ssid, int auth, int cipher, const wchar_t* profile = L"")
+{
+    WifiNetwork n;
+    n.ssid = ssid;
+    n.profile = profile;
+    n.secured = auth != 1 || cipher != 0;
+    n.auth = auth;
+    n.cipher = cipher;
+    for (const wchar_t* c = ssid; *c; ++c)
+        n.ssidBytes += char(*c);
+    return n;
+}
+
+TEST(NetworkMonitorTest, JoinsNetworksWithTheirOwnProfiles)
+{
+    EXPECT_EQ(WifiJoinKind(InRange(L"Home", 7, 4)), WifiJoin::Password);
+    EXPECT_EQ(WifiJoinKind(InRange(L"Cafe", 1, 0)), WifiJoin::Open);
+    EXPECT_EQ(WifiJoinKind(InRange(L"Corp", 6, 4)), WifiJoin::System) << "802.1X is Windows' to sign in";
+    EXPECT_EQ(WifiJoinKind(InRange(L"Home", 7, 4, L"Home")), WifiJoin::Saved);
+
+    const WifiNetwork home = InRange(L"Home & <Co>", 7, 4);
+    EXPECT_FALSE(WifiKeyValid(home, L"short"));
+    EXPECT_TRUE(WifiKeyValid(home, L"long enough"));
+    EXPECT_TRUE(WifiKeyValid(home, std::wstring(64, L'a'))) << "64 hex digits are the key itself";
+    EXPECT_FALSE(WifiKeyValid(home, std::wstring(64, L'z')));
+    EXPECT_TRUE(WifiKeyValid(InRange(L"Old", 1, 0x101), L"12345")) << "WEP: 5 characters";
+    EXPECT_TRUE(WifiKeyValid(InRange(L"Cafe", 1, 0), L"")) << "an open network takes no key";
+
+    const std::wstring xml = WifiProfileXml(home, home.ssid, L"p<a&ss>word", true);
+    EXPECT_NE(xml.find(L"<name>Home &amp; &lt;Co&gt;</name>"), std::wstring::npos) << xml;
+    EXPECT_NE(xml.find(L"<hex>486F6D652026203C436F3E</hex>"), std::wstring::npos) << xml;
+    EXPECT_NE(xml.find(L"<authentication>WPA2PSK</authentication><encryption>AES</encryption>"), std::wstring::npos) << xml;
+    EXPECT_NE(xml.find(L"<keyType>passPhrase</keyType>"), std::wstring::npos) << xml;
+    EXPECT_NE(xml.find(L"<keyMaterial>p&lt;a&amp;ss&gt;word</keyMaterial>"), std::wstring::npos) << xml;
+    EXPECT_NE(xml.find(L"<connectionMode>auto</connectionMode>"), std::wstring::npos) << xml;
+    const std::wstring open = WifiProfileXml(InRange(L"Cafe", 1, 0), L"Cafe", L"", false);
+    EXPECT_NE(open.find(L"<authentication>open</authentication><encryption>none</encryption>"), std::wstring::npos) << open;
+    EXPECT_EQ(open.find(L"sharedKey"), std::wstring::npos) << open;
+    EXPECT_NE(open.find(L"<connectionMode>manual</connectionMode>"), std::wstring::npos) << open;
+    EXPECT_TRUE(WifiProfileXml(home, home.ssid, L"short", true).empty()) << "no profile with a key the network cannot take";
+    EXPECT_TRUE(WifiProfileXml(InRange(L"Corp", 6, 4), L"Corp", L"", true).empty());
+    EXPECT_NE(WifiProfileXml(InRange(L"Shop", 7, 2), L"Shop", L"long enough", true).find(L"<encryption>TKIP</encryption>"), std::wstring::npos);
+}
+
+TEST(NetworkMonitorTest, BluetoothKindsFromClassAndAppearance)
+{
+    EXPECT_EQ(BluetoothKindOfClass(0x240404), BluetoothKind::Headset) << "audio/video: wearable headset";
+    EXPECT_EQ(BluetoothKindOfClass(0x002540), BluetoothKind::Keyboard) << "peripheral, keyboard";
+    EXPECT_EQ(BluetoothKindOfClass(0x002580), BluetoothKind::Mouse) << "peripheral, pointing device";
+    EXPECT_EQ(BluetoothKindOfClass(0x002508), BluetoothKind::Gamepad) << "peripheral, gamepad";
+    EXPECT_EQ(BluetoothKindOfClass(0x5A020C), BluetoothKind::Phone) << "phone, smartphone";
+    EXPECT_EQ(BluetoothKindOfClass(0x000104), BluetoothKind::Other) << "computer";
+    EXPECT_EQ(BluetoothKindOfAppearance(0x03C1), BluetoothKind::Keyboard);
+    EXPECT_EQ(BluetoothKindOfAppearance(0x03C2), BluetoothKind::Mouse);
+    EXPECT_EQ(BluetoothKindOfAppearance(0x03C4), BluetoothKind::Gamepad);
+    EXPECT_EQ(BluetoothKindOfAppearance(0x0941), BluetoothKind::Headset) << "wearable audio device, earbud";
+    EXPECT_EQ(BluetoothKindOfAppearance(0x0040), BluetoothKind::Phone);
 }
 
 } // namespace

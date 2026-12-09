@@ -232,6 +232,11 @@ SYSTEMTIME ApplyUtcOffsetSeconds(const SYSTEMTIME& utc, int offsetSeconds);
 // Paints the content over the widget's glass (the face and the ink of `material` included).
 // A weather symbol (WMO `code`) of `size` DIP centred on (cx, cy), in the one colour `ink` (the menu bar's).
 void PaintWeatherSymbol(Canvas& c, int code, bool day, float cx, float cy, float size, D2D1_COLOR_F ink);
+// The same in macOS's colours (a yellow sun, white or grey clouds, blue rain) over glass whose ink is
+// dark or light; event: 1 a sunrise, 2 a sunset.
+void PaintWeatherIcon(Canvas& c, int code, bool day, float cx, float cy, float size, int event, bool darkInk);
+// A temperature's colour on a day's span: blue when cold, through green and yellow, to red.
+D2D1_COLOR_F WeatherTempColor(float celsius);
 void PaintWidget(Canvas& c, WidgetKind kind, WidgetSize size, WidgetMaterial material, WidgetContent& content, const WidgetWorld& world,
                  std::vector<WidgetHit>& hits);
 

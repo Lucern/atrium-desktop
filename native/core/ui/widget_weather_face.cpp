@@ -205,6 +205,13 @@ void PaintWeatherDaily(Canvas& c, const Weather& w, const WidgetPal& p, float fw
 
 } // namespace
 
+void PaintWeatherIcon(Canvas& c, int code, bool day, float cx, float cy, float size, int event, bool darkInk)
+{
+    WeatherIcon(c, code, day, cx, cy, size, event, darkInk ? WidgetInk::Dark : WidgetInk::Light);
+}
+
+D2D1_COLOR_F WeatherTempColor(float celsius) { return TempColor(celsius); }
+
 void PaintWeatherSymbol(Canvas& c, int code, bool day, float cx, float cy, float size, D2D1_COLOR_F ink)
 {
     // As the dimmed widgets' white symbols (WidgetInk::Mono), in `ink`: the sun a little lighter, so a cloud shows over it.

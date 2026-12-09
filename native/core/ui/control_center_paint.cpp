@@ -83,6 +83,8 @@ void ControlCenter::PaintPage(Canvas& c, const Theme& t, Page page)
         PaintSound(c, t, card);
     else if (page == Page::Displays)
         PaintDisplays(c, t, card);
+    else if (page == Page::Weather)
+        PaintWeather(c, t, card);
     else
         PaintCast(c, t, card);
 }
@@ -219,7 +221,8 @@ void ControlCenter::PaintMainBattery(Canvas& c, const Theme& t, D2D1_RECT_F batt
     const float bh = Hover(c, L"battery", hover_ == L"battery");
     if (bh > 0.001f || pressed_ == L"battery")
         c.Fill(batt, modR, pressed_ == L"battery" ? t.press : Alpha(t.hover, bh));
-    const float cx = batt.left + 32, cy = (batt.top + batt.bottom) / 2;
+    // The level's ring keeps its size (a reading, not a symbol); the power symbol is as large as the modules'.
+    const float cx = batt.left + (status_.battery ? 32.f : 30.f), cy = (batt.top + batt.bottom) / 2;
     if (status_.battery) {
         const int pct = std::clamp(status_.batteryPercent, 0, 100);
         const D2D1_COLOR_F level = status_.charging ? D2D1::ColorF(0x30D158) : pct <= 20 ? D2D1::ColorF(0xFF453A) : t.text;
@@ -234,8 +237,7 @@ void ControlCenter::PaintMainBattery(Canvas& c, const Theme& t, D2D1_RECT_F batt
         c.Text(std::to_wstring(pct) + L"%", D2D1::RectF(cx + 24, cy - 18, batt.right - 8, cy + 1), 15, t.text, DWRITE_FONT_WEIGHT_SEMI_BOLD);
         c.Text(state, D2D1::RectF(cx + 24, cy + 1, batt.right - 8, cy + 18), 11.5f, t.subtext);
     } else {
-        c.Circle(cx, cy, 16, Alpha(t.text, 0.16f));
-        c.Glyph(L"\uE945", D2D1::RectF(cx - 14, cy - 14, cx + 14, cy + 14), 13, t.text);
+        c.Glyph(L"\uE945", D2D1::RectF(cx - 24, cy - 24, cx + 24, cy + 24), 24, t.text);
         c.Text(Tr(L"Power"), D2D1::RectF(cx + 24, cy - 18, batt.right - 8, cy + 1), 13.5f, t.text, DWRITE_FONT_WEIGHT_SEMI_BOLD);
         c.Text(Tr(L"Plugged in"), D2D1::RectF(cx + 24, cy + 1, batt.right - 8, cy + 18), 11.5f, t.subtext);
     }
@@ -247,9 +249,8 @@ void ControlCenter::PaintMainCast(Canvas& c, const Theme& t, D2D1_RECT_F cast, f
     const float ch = Hover(c, L"cast", hover_ == L"cast");
     if (ch > 0.001f || pressed_ == L"cast")
         c.Fill(cast, modR, pressed_ == L"cast" ? t.press : Alpha(t.hover, ch));
-    const float cx = cast.left + 32, cy = (cast.top + cast.bottom) / 2;
-    c.Circle(cx, cy, 16, Alpha(t.text, 0.16f));
-    c.Glyph(L"\uE7F4", D2D1::RectF(cx - 14, cy - 14, cx + 14, cy + 14), 13, t.text);
+    const float cx = cast.left + 30, cy = (cast.top + cast.bottom) / 2;
+    c.Glyph(L"\uE7F4", D2D1::RectF(cx - 24, cy - 24, cx + 24, cy + 24), 24, t.text);
     c.Text(Tr(L"Cast"), D2D1::RectF(cx + 24, cy - 18, cast.right - 8, cy + 1), 13.5f, t.text, DWRITE_FONT_WEIGHT_SEMI_BOLD);
     c.Text(projecting_.empty() ? Tr(L"Wireless display") : Tr(L"Connected"), D2D1::RectF(cx + 24, cy + 1, cast.right - 8, cy + 18), 11.5f,
            projecting_.empty() ? t.subtext : t.accent);
@@ -281,37 +282,38 @@ void ControlCenter::PaintMain(Canvas& c, const Theme& t)
     const std::wstring level = !status_.audio ? Tr(L"No output device") : status_.muted ? Tr(L"Muted") : std::to_wstring(status_.volume) + L"%";
     const wchar_t* g = !status_.audio || status_.muted ? L"\uE74F" : status_.volume < 34 ? L"\uE993" : status_.volume < 67 ? L"\uE994" : L"\uE995";
     PaintSlider(c, t, sound, L"slider", Tr(L"Sound"), g, status_.audio ? status_.volume : 0, status_.muted, level, volumeTrack_);
+    PaintModuleTip(c, t); // over the rest
 }
 
 void ControlCenter::PaintSlider(Canvas& c, const Theme& t, D2D1_RECT_F card, const std::wstring& id, const std::wstring& title, const std::wstring& glyph,
                                 int value, bool dim, const std::wstring& right, D2D1_RECT_F& track, bool enabled)
 {
     if (!enabled) { // greyed out: the title and the empty track faint, the symbol at its start, nothing to press
-        c.Text(title, D2D1::RectF(card.left + kPad, card.top + 8, card.right - 130, card.top + 28), 12.5f, Alpha(t.text, 0.4f), DWRITE_FONT_WEIGHT_SEMI_BOLD);
-        c.Text(right, D2D1::RectF(card.right - 130, card.top + 8, card.right - kPad, card.top + 28), 11.5f, Alpha(t.text, 0.4f), DWRITE_FONT_WEIGHT_NORMAL, 2);
-        track = D2D1::RectF(card.left + kPad, card.top + 34, card.right - kPad, card.top + 58);
+        c.Text(title, D2D1::RectF(card.left + kPad, card.top + 9, card.right - 130, card.top + 29), 12.5f, Alpha(t.text, 0.4f), DWRITE_FONT_WEIGHT_SEMI_BOLD);
+        c.Text(right, D2D1::RectF(card.right - 130, card.top + 9, card.right - kPad, card.top + 29), 11.5f, Alpha(t.text, 0.4f), DWRITE_FONT_WEIGHT_NORMAL, 2);
+        track = D2D1::RectF(card.left + kPad, card.top + 35, card.right - kPad, card.top + 59);
         const float th = track.bottom - track.top;
         c.Fill(track, th / 2, Alpha(t.text, 0.08f));
         c.Glyph(glyph, D2D1::RectF(track.left + 2, track.top, track.left + th + 2, track.bottom), 11, Alpha(t.text, 0.35f));
         return;
     }
-    c.Text(title, D2D1::RectF(card.left + kPad, card.top + 8, card.right - 130, card.top + 28), 12.5f, t.text, DWRITE_FONT_WEIGHT_SEMI_BOLD);
+    c.Text(title, D2D1::RectF(card.left + kPad, card.top + 9, card.right - 130, card.top + 29), 12.5f, t.text, DWRITE_FONT_WEIGHT_SEMI_BOLD);
     // Sound opens its output/mixer page; Displays opens per-monitor brightness when > 1 adjustable display is present.
     const std::wstring subpage = id == L"slider"                                 ? std::wstring(L"sound-page") :
                                  (id == L"bright" && brightDisplays_.size() > 1) ? std::wstring(L"display-page") :
                                                                                    std::wstring();
     const bool more = !subpage.empty();
-    c.Text(right, D2D1::RectF(card.right - 130, card.top + 8, card.right - kPad - (more ? 30 : 0), card.top + 28), 11.5f, t.subtext, DWRITE_FONT_WEIGHT_NORMAL,
+    c.Text(right, D2D1::RectF(card.right - 130, card.top + 9, card.right - kPad - (more ? 30 : 0), card.top + 29), 11.5f, t.subtext, DWRITE_FONT_WEIGHT_NORMAL,
            2);
     if (more) {
-        const D2D1_RECT_F chev = D2D1::RectF(card.right - kPad - 24, card.top + 6, card.right - kPad, card.top + 30);
+        const D2D1_RECT_F chev = D2D1::RectF(card.right - kPad - 24, card.top + 7, card.right - kPad, card.top + 31);
         const float mh = Hover(c, subpage, hover_ == subpage);
         c.Fill(chev, 12, pressed_ == subpage ? t.press : Alpha(t.text, 0.08f + 0.08f * mh));
         c.Glyph(L"\uE76C", chev, 9.5f, t.text);
-        hits_.push_back({D2D1::RectF(card.left, card.top, card.right, card.top + 30), subpage});
+        hits_.push_back({D2D1::RectF(card.left, card.top, card.right, card.top + 31), subpage});
     }
     // A wide pill filled from the left, as on macOS, the symbol at its start.
-    track = D2D1::RectF(card.left + kPad, card.top + 34, card.right - kPad, card.top + 58);
+    track = D2D1::RectF(card.left + kPad, card.top + 35, card.right - kPad, card.top + 59);
     const float th = track.bottom - track.top, r = th / 2;
     const float hv = Hover(c, id, hover_ == id || dragging_ == id);
     c.Fill(track, r, Alpha(t.text, 0.14f + 0.04f * hv));
@@ -356,8 +358,12 @@ float ControlCenter::PaintHeader(Canvas& c, const Theme& t, D2D1_RECT_F card, co
 void ControlCenter::PaintWifiRow(Canvas& c, const Theme& t, const WifiNetwork& n, int idx, float w, float y)
 {
     const D2D1_RECT_F row = D2D1::RectF(kPad - 4, y + 2, w - kPad + 4, y + kRowH - 2);
-    const std::wstring id = L"net:" + std::to_wstring(idx), disId = L"disconnect:" + std::to_wstring(idx);
-    const float hv = Hover(c, id, hover_ == id || (hover_ == disId && n.connected));
+    const std::wstring id = L"net:" + std::to_wstring(idx);
+    const bool open = n.ssid == wifiOpen_, joining = n.ssid == wifiJoining_;
+    const float openH = open ? WifiOpenH() : 0;
+    if (open) // the row and what opened under it on one plate
+        c.Fill(D2D1::RectF(row.left, row.top, row.right, y + kRowH + openH - 2), 16, Alpha(t.text, 0.06f));
+    const float hv = Hover(c, id, hover_ == id);
     if (hv > 0.001f)
         c.Fill(row, (row.bottom - row.top) / 2, Alpha(pressed_ == id ? t.press : t.hover, hv));
     const float cy = (row.top + row.bottom) / 2;
@@ -368,22 +374,115 @@ void ControlCenter::PaintWifiRow(Canvas& c, const Theme& t, const WifiNetwork& n
     const float right = row.right - 12;
     if (n.secured)
         c.Glyph(L"\uE72E", D2D1::RectF(row.right - 112, row.top, row.right - 92, row.bottom), 11, t.faint);
-    if (n.connected && hv > 0.05f) {
-        const std::wstring label = Tr(L"Disconnect");
-        const float bw = c.TextWidth(label, 12) + 24;
-        const D2D1_RECT_F b = D2D1::RectF(right - bw, cy - 14, right, cy + 14);
-        c.BeginGroup(hv, 1, (b.left + b.right) / 2, cy);
-        c.Fill(b, 14, Alpha(hover_ == disId ? t.press : t.hover, 1.4f));
-        c.Text(label, b, 12, t.text, DWRITE_FONT_WEIGHT_NORMAL, 1);
-        c.EndGroup();
-        hits_.push_back({b, disId});
-    } else if (n.connected) {
+    if (joining)
+        c.Text(Tr(L"Connecting…"), D2D1::RectF(right - 90, row.top, right, row.bottom), 12, t.subtext, DWRITE_FONT_WEIGHT_NORMAL, 2);
+    else if (n.connected)
         c.Text(Tr(L"Connected"), D2D1::RectF(right - 80, row.top, right, row.bottom), 12, t.accent, DWRITE_FONT_WEIGHT_SEMI_BOLD, 2);
-    } else if (hv > 0.05f) {
-        c.Text(n.profile.empty() && n.secured ? Tr(L"Enter password…") : Tr(L"Connect"), D2D1::RectF(right - 90, row.top, right, row.bottom), 12,
+    else if (!open && hv > 0.05f)
+        c.Text(WifiJoinKind(n) == WifiJoin::Password ? Tr(L"Enter password…") : Tr(L"Connect"), D2D1::RectF(right - 90, row.top, right, row.bottom), 12,
                Alpha(t.subtext, hv), DWRITE_FONT_WEIGHT_NORMAL, 2);
-    }
     hits_.push_back({row, id});
+    if (open)
+        PaintWifiOpen(c, t, n, D2D1::RectF(row.left, y + kRowH - 2, row.right, y + kRowH - 2 + openH));
+}
+
+// A button on the open row, its right edge at `right`; returns its left edge.
+float ControlCenter::Button(Canvas& c, const Theme& t, const std::wstring& id, const std::wstring& label, float right, float cy, bool primary, bool enabled)
+{
+    const float bw = c.TextWidth(label, 12.5f) + 28;
+    const D2D1_RECT_F b = D2D1::RectF(right - bw, cy - 15, right, cy + 15);
+    const float hv = enabled ? Hover(c, id, hover_ == id) : 0.f;
+    const bool down = enabled && pressed_ == id;
+    const D2D1_COLOR_F fill = primary ? Alpha(t.accent, !enabled ? 0.4f : down ? 0.78f : 1.f - 0.1f * hv) : down ? t.press : Alpha(t.text, 0.1f + 0.06f * hv);
+    c.Fill(b, 15, fill);
+    const bool halo = c.halo;
+    c.halo = c.halo && !primary;
+    c.Text(label, b, 12.5f, primary ? t.accentText : t.text, primary ? DWRITE_FONT_WEIGHT_SEMI_BOLD : DWRITE_FONT_WEIGHT_NORMAL, 1);
+    c.halo = halo;
+    if (enabled)
+        hits_.push_back({b, id});
+    return b.left;
+}
+
+void ControlCenter::Check(Canvas& c, const Theme& t, const std::wstring& id, const std::wstring& label, float left, float cy, bool on)
+{
+    const D2D1_RECT_F box = D2D1::RectF(left, cy - 9, left + 18, cy + 9);
+    const float hv = Hover(c, id, hover_ == id);
+    c.Fill(box, 5, on ? t.accent : Alpha(t.text, 0.14f + 0.08f * hv));
+    if (on) {
+        const bool halo = c.halo;
+        c.halo = false;
+        c.Glyph(L"\uE73E", box, 10, D2D1::ColorF(1, 1, 1, 0.98f));
+        c.halo = halo;
+    }
+    const float tw = c.TextWidth(label, 12.5f);
+    c.Text(label, D2D1::RectF(box.right + 8, cy - 10, box.right + 12 + tw, cy + 10), 12.5f, t.text);
+    hits_.push_back({D2D1::RectF(left - 4, cy - 14, box.right + 12 + tw, cy + 14), id});
+}
+
+void ControlCenter::PaintWifiKey(Canvas& c, const Theme& t, D2D1_RECT_F field)
+{
+    c.Fill(field, 10, Alpha(t.text, 0.08f));
+    if (typing_)
+        c.Stroke(field, 10, t.accent, 1.5f);
+    const D2D1_RECT_F eye = D2D1::RectF(field.right - 36, field.top + 3, field.right - 4, field.bottom - 3);
+    if (const float eh = Hover(c, L"w:show", hover_ == L"w:show"); eh > 0.001f)
+        c.Fill(eye, 8, Alpha(t.hover, eh));
+    c.Glyph(wifiKeyShown_ ? L"\uED1A" : L"\uE890", eye, 13, t.subtext);
+    hits_.push_back({eye, L"w:show"});
+    const D2D1_RECT_F text = D2D1::RectF(field.left + 12, field.top, eye.left - 4, field.bottom);
+    const float cy = (field.top + field.bottom) / 2, room = text.right - text.left;
+    float caret = text.left;
+    if (wifiKey_.empty()) {
+        c.Text(Tr(L"Enter the network security key"), text, 12.5f, t.faint);
+    } else {
+        // Longer than the field: its end stays in view.
+        const std::wstring shown = wifiKeyShown_ ? wifiKey_ : std::wstring(wifiKey_.size(), L'\u2022');
+        const float tw = c.TextWidth(shown, 13), x0 = tw > room ? text.right - tw : text.left;
+        c.Clip(text);
+        c.Text(shown, D2D1::RectF(x0, text.top, x0 + tw + 4, text.bottom), 13, t.text);
+        c.Unclip();
+        caret = x0 + tw;
+    }
+    if (typing_ && caretOn_)
+        c.Fill(D2D1::RectF(caret + 1, cy - 9, caret + 2.5f, cy + 9), 0.75f, t.accent);
+    hits_.push_back({field, L"w:field"});
+}
+
+// Under the open row, as Windows' quick settings: the password and the switch to join automatically
+// for a new network, then Connect (and Cancel or Forget); Disconnect and Forget for the one in use;
+// Windows' own list for a network that signs in with an account.
+void ControlCenter::PaintWifiOpen(Canvas& c, const Theme& t, const WifiNetwork& n, D2D1_RECT_F room)
+{
+    float y = room.top;
+    const bool key = WifiNeedsKey(n), joining = n.ssid == wifiJoining_;
+    const WifiJoin kind = WifiJoinKind(n);
+    if (key) {
+        PaintWifiKey(c, t, D2D1::RectF(room.left + 12, y + 4, room.right - 12, y + kRowH - 4));
+        y += kRowH;
+    }
+    if (!wifiError_.empty()) {
+        c.Text(wifiError_, D2D1::RectF(room.left + 14, y - 2, room.right - 12, y + 18), 11.5f, D2D1::ColorF(0xFF453A), DWRITE_FONT_WEIGHT_SEMI_BOLD);
+        y += 20;
+    }
+    const float cy = y + kRowH / 2, right = room.right - 12;
+    if (joining) {
+        c.Text(Tr(L"Connecting…"), D2D1::RectF(room.left + 14, y, right, y + kRowH), 12.5f, t.subtext, DWRITE_FONT_WEIGHT_NORMAL, 2);
+    } else if (n.connected) {
+        Button(c, t, L"w:forget", Tr(L"Forget"), Button(c, t, L"w:disconnect", Tr(L"Disconnect"), right, cy, true) - 8, cy, false);
+    } else if (kind == WifiJoin::System) {
+        c.Text(Tr(L"Signs in with an account"), D2D1::RectF(room.left + 14, y, right - 150, y + kRowH), 12, t.subtext);
+        Button(c, t, L"w:system", Tr(L"Continue in Windows"), right, cy, true);
+    } else {
+        const float join = Button(c, t, L"w:join", Tr(L"Connect"), right, cy, true, !key || WifiKeyValid(n, wifiKey_));
+        if (key)
+            Button(c, t, L"w:cancel", Tr(L"Cancel"), join - 8, cy, false);
+        else if (kind == WifiJoin::Saved)
+            Button(c, t, L"w:forget", Tr(L"Forget"), join - 8, cy, false);
+        if (kind != WifiJoin::Saved)
+            Check(c, t, L"w:auto", Tr(L"Connect automatically"), room.left + 14, cy, wifiAuto_);
+    }
+    hits_.push_back({room, L"w:panel"}); // the rest of the part: a press there does nothing
 }
 
 void ControlCenter::PaintWifi(Canvas& c, const Theme& t, D2D1_RECT_F card)
@@ -403,11 +502,14 @@ void ControlCenter::PaintWifi(Canvas& c, const Theme& t, D2D1_RECT_F card)
     if (!on || networks_.empty())
         PaintWifiEmpty(c, t, w, y);
     const bool showLocPrompt = on && scanned_ && wifiListAccessDenied_ && !networks_.empty();
-    const float promptH = showLocPrompt ? 2 * kRowH : 0.f;
-    const int rows = std::clamp(int((card.bottom - y - promptH - kFooter - 6) / kRowH), 1, kListRows);
+    const float promptH = showLocPrompt ? 2 * kRowH : 0.f, openH = on ? WifiOpenH() : 0.f;
+    const int rows = std::clamp(int((card.bottom - y - promptH - openH - kFooter - 6) / kRowH), 1, kListRows);
     const auto connected = std::ranges::find_if(networks_, [](const WifiNetwork& n) { return n.connected; });
-    y = PaintList(c, t, List::Wifi, y, on ? int(networks_.size()) : 0, kRowH, rows, connected == networks_.end() ? -1 : int(connected - networks_.begin()),
-                  [&](int i, float ry) { PaintWifiRow(c, t, networks_[size_t(i)], i, w, ry); });
+    const auto open = std::ranges::find_if(networks_, [&](const WifiNetwork& n) { return n.ssid == wifiOpen_; });
+    const int grown = open == networks_.end() || openH <= 0 ? -1 : int(open - networks_.begin());
+    y = PaintList(
+        c, t, List::Wifi, y, on ? int(networks_.size()) : 0, kRowH, rows, connected == networks_.end() ? -1 : int(connected - networks_.begin()),
+        [&](int i, float ry) { PaintWifiRow(c, t, networks_[size_t(i)], i, w, ry); }, grown, openH);
     if (showLocPrompt)
         PaintWifiLocationPrompt(c, t, w, y);
     c.Line(kPad + 4, y + 2, w - kPad - 4, y + 2, t.divider);
@@ -425,15 +527,35 @@ void ControlCenter::PaintBluetoothRow(Canvas& c, const Theme& t, const Bluetooth
     const float cy = (row.top + row.bottom) / 2;
     const D2D1_RECT_F disc = D2D1::RectF(row.left + 8, cy - 14, row.left + 36, cy + 14);
     c.Circle((disc.left + disc.right) / 2, cy, 14, d.connected ? t.accent : Alpha(t.text, 0.14f));
+    static constexpr std::pair<BluetoothKind, const wchar_t*> kGlyphs[] = {
+        {BluetoothKind::Headset, L"\uE7F6"}, {BluetoothKind::Keyboard, L"\uE765"}, {BluetoothKind::Mouse, L"\uE962"},
+        {BluetoothKind::Gamepad, L"\uE7FC"}, {BluetoothKind::Phone, L"\uE8EA"},    {BluetoothKind::Pen, L"\uEDC6"},
+    };
+    const auto* glyph = std::ranges::find_if(kGlyphs, [&](const auto& g) { return g.first == d.kind; });
     const bool halo = c.halo;
     c.halo = false;
-    c.Glyph(L"\uE702", disc, 12, d.connected ? D2D1::ColorF(1, 1, 1, 0.98f) : t.text);
+    c.Glyph(glyph == std::end(kGlyphs) ? L"\uE702" : glyph->second, disc, 12, d.connected ? D2D1::ColorF(1, 1, 1, 0.98f) : t.text);
     c.halo = halo;
     const std::wstring name = private_ ? TrFormat(L"Bluetooth device %d", i + 1) : d.name;
-    c.Text(name, D2D1::RectF(disc.right + 10, row.top, row.right - 80, row.bottom), 13.5f, t.text,
-           d.connected ? DWRITE_FONT_WEIGHT_SEMI_BOLD : DWRITE_FONT_WEIGHT_NORMAL);
-    c.Text(d.connected ? Tr(L"Connected") : Tr(L"Not connected"), D2D1::RectF(row.right - 80, row.top, row.right - 12, row.bottom), 12,
-           d.connected ? t.accent : t.faint, d.connected ? DWRITE_FONT_WEIGHT_SEMI_BOLD : DWRITE_FONT_WEIGHT_NORMAL, 2);
+    const float right = row.right - 12;
+    c.Text(name, D2D1::RectF(disc.right + 10, cy - 17, right - 90, cy + 1), 13, t.text, d.connected ? DWRITE_FONT_WEIGHT_SEMI_BOLD : DWRITE_FONT_WEIGHT_NORMAL);
+    const auto busy = btBusy_.find(d.name);
+    const std::wstring state = busy != btBusy_.end() ? (busy->second.first ? Tr(L"Connecting…") : Tr(L"Disconnecting…")) :
+                               btFailed_ == d.name   ? Tr(L"Couldn't connect") :
+                               !d.connected          ? Tr(L"Not connected") :
+                               d.battery >= 0        ? TrFormat(L"Connected · %d%%", d.battery) :
+                                                       Tr(L"Connected");
+    c.Text(state, D2D1::RectF(disc.right + 10, cy, right - 90, cy + 16), 11, d.connected && busy == btBusy_.end() ? t.accent : t.subtext);
+    // Audio devices connect and disconnect here; the rest show Settings' page for them.
+    if (hv > 0.05f && busy == btBusy_.end()) {
+        const std::wstring action = !d.audio ? Tr(L"Settings…") : d.connected ? Tr(L"Disconnect") : Tr(L"Connect");
+        const float bw = c.TextWidth(action, 12) + 24;
+        const D2D1_RECT_F b = D2D1::RectF(right - bw, cy - 14, right, cy + 14);
+        c.BeginGroup(hv, 1, (b.left + b.right) / 2, cy);
+        c.Fill(b, 14, Alpha(t.hover, 1.4f));
+        c.Text(action, b, 12, t.text, DWRITE_FONT_WEIGHT_NORMAL, 1);
+        c.EndGroup();
+    }
     hits_.push_back({row, id});
 }
 
@@ -458,7 +580,8 @@ void ControlCenter::PaintBluetooth(Canvas& c, const Theme& t, D2D1_RECT_F card)
                   connected == devices_.end() ? -1 : int(connected - devices_.begin()),
                   [&](int i, float ry) { PaintBluetoothRow(c, t, devices_[size_t(i)], i, w, ry); });
     c.Line(kPad + 4, y + 2, w - kPad - 4, y + 2, t.divider);
-    Link(c, t, L"btsettings", Tr(L"Bluetooth & devices settings"), kPad - 4, w / 2 + 40, y, 0);
+    Link(c, t, L"btadd", Tr(L"Add device"), kPad - 4, w / 2 - 30, y, 0);
+    Link(c, t, L"btsettings", Tr(L"Bluetooth & devices settings"), w / 2 - 22, w - kPad + 4, y, 2);
 }
 
 void ControlCenter::Link(Canvas& c, const Theme& t, const std::wstring& id, const std::wstring& label, float left, float right, float y, int align)
@@ -556,6 +679,13 @@ void ControlCenter::PaintDisplayRow(Canvas& c, const Theme& t, const DisplayBrig
     c.Glyph(d.internal ? L"\uE770" : L"\uE7F4", icon, 13.5f, t.text);
     const float left = icon.right + 12;
     const std::wstring title = private_ ? TrFormat(L"Display %d", idx + 1) : d.name;
+    if (d.brightness < 0) { // listed so it is not missed, with why it cannot be set
+        c.Text(title, D2D1::RectF(left, cy - 21, w - kPad - 90, cy - 3), 12.5f, Alpha(t.text, 0.6f),
+               d.primary ? DWRITE_FONT_WEIGHT_SEMI_BOLD : DWRITE_FONT_WEIGHT_NORMAL);
+        c.Text(Tr(L"Not adjustable"), D2D1::RectF(w - kPad - 90, cy - 21, w - kPad, cy - 3), 11, t.faint, DWRITE_FONT_WEIGHT_NORMAL, 2);
+        c.Text(Tr(L"DDC/CI is off in the monitor's menu, or not supported"), D2D1::RectF(left, cy + 1, w - kPad, cy + 17), 11, t.faint);
+        return;
+    }
     c.Text(title, D2D1::RectF(left, cy - 21, w - kPad - 44, cy - 3), 12.5f, t.text, d.primary ? DWRITE_FONT_WEIGHT_SEMI_BOLD : DWRITE_FONT_WEIGHT_NORMAL);
     const int level = std::clamp(d.brightness, 0, 100);
     c.Text(std::to_wstring(level) + L"%", D2D1::RectF(w - kPad - 60, cy - 21, w - kPad, cy - 3), 11, t.subtext, DWRITE_FONT_WEIGHT_NORMAL, 2);
@@ -769,17 +899,19 @@ void ControlCenter::PaintWifiEmpty(Canvas& c, const Theme& t, float w, float& y)
 }
 
 float ControlCenter::PaintList(Canvas& c, const Theme& t, List list, float y, int n, float rowH, int visible, int active,
-                               const std::function<void(int, float)>& row)
+                               const std::function<void(int, float)>& row, int grown, float grownH)
 {
     ListScroll& s = lists_[size_t(list)];
-    const float viewH = float(std::clamp(n, 0, visible)) * rowH, bottom = y + viewH;
-    s.Fit(float(std::max(n, 0)) * rowH, viewH);
+    if (grown < 0 || grown >= n)
+        grown = -1, grownH = 0;
+    const float viewH = float(std::clamp(n, 0, visible)) * rowH + grownH, bottom = y + viewH, contentH = float(std::max(n, 0)) * rowH + grownH;
+    s.Fit(contentH, viewH);
     listRooms_[size_t(list)] = D2D1::RectF(0, y, kW, bottom);
     if (n <= 0)
         return y;
     if (std::exchange(listReveal_[size_t(list)], false)) {
-        if (active >= 0)
-            s.Reveal(float(active) * rowH, float(active + 1) * rowH);
+        if (const int shown = grown >= 0 ? grown : active; shown >= 0)
+            s.Reveal(float(shown) * rowH, float(shown + 1) * rowH + (shown == grown ? grownH : 0));
         s.Flash(c.now); // more than it shows: say so as the page opens
     }
     if (s.Step(c.now))
@@ -796,9 +928,11 @@ float ControlCenter::PaintList(Canvas& c, const Theme& t, List list, float y, in
                                                           {1, D2D1::ColorF(0, 0, 0, end > 0 ? 0.f : 1.f)}}};
         c.BeginFade(D2D1::Point2F(0, y), D2D1::Point2F(0, bottom), stops, D2D1::RectF(0, y, kW, bottom));
     }
-    for (int i = 0; i < n; ++i)
-        if (const float ry = y + float(i) * rowH - s.Offset(); ry + rowH > y && ry < bottom)
+    for (int i = 0; i < n; ++i) {
+        const float top = float(i) * rowH + (grown >= 0 && i > grown ? grownH : 0), h = rowH + (i == grown ? grownH : 0);
+        if (const float ry = y + top - s.Offset(); ry + h > y && ry < bottom)
             row(i, ry);
+    }
     if (scrolls)
         c.EndFade();
     // A row scrolled half out is clickable only where it shows.
@@ -810,7 +944,7 @@ float ControlCenter::PaintList(Canvas& c, const Theme& t, List list, float y, in
 
     if (const float a = s.ScrollerAlpha(c.now); a > 0.001f) {
         c.Continue(); // until it has faded
-        const float track = viewH - 2 * kScrollerInset, th = std::max(kScrollerMinH, track * viewH / (float(n) * rowH));
+        const float track = viewH - 2 * kScrollerInset, th = std::max(kScrollerMinH, track * viewH / contentH);
         const float ty = y + kScrollerInset + (track - th) * (s.Max() > 0 ? s.Offset() / s.Max() : 0);
         const bool halo = c.halo;
         c.halo = false;

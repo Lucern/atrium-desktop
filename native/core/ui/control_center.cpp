@@ -1,10 +1,13 @@
 #include "ui/control_center.h"
 
 #include "clock.h"
+#include "localization.h"
 #include "log.h"
+#include "shell/bluetooth_audio.h"
 #include "shell/shell_launch.h"
 #include "ui/control_layout.h"
 
+#include <imm.h>
 #include <windowsx.h>
 
 #include <algorithm>
@@ -118,6 +121,12 @@ float ControlCenter::MainHeight() const { return kTopH + kGap + ModulesHeight() 
 
 float ControlCenter::PageHeight(Page page) const
 {
+    if (page == Page::Weather) {
+        if (!weather_.ok)
+            return kHeader + kRowH + kFooter + 6;
+        const int days = std::min(int(weather_.days.size()), kDays);
+        return kHeader + kNowH + (weather_.hours.empty() ? 0 : kSection + kHoursH) + (days ? kSection + float(days) * kDayH : 0) + kFooter + 6;
+    }
     if (page == Page::Sound) {
         int outs = std::clamp(int(outputs_.size()), 1, kListRows), apps = std::clamp(int(apps_.size()), 1, kListRows);
         return kHeader + float(outs) * kRowH + kSection + float(apps) * kAppRowH + kFooter + 6;
@@ -135,13 +144,15 @@ float ControlCenter::PageHeight(Page page) const
         else if (!networks_.empty() && wifiListAccessDenied_)
             rows = std::min(int(n), kListRows) + 2; // the location prompt under the list
     }
-    return kHeader + float(rows) * kRowH + kFooter + 6;
+    return kHeader + float(rows) * kRowH + (page == Page::Wifi && !off ? WifiOpenH() : 0) + kFooter + 6;
 }
 
 float ControlCenter::MaxHeight() const
 {
-    return std::max({MainHeight(), kHeader + float(kListRows + 2) * kRowH + kFooter + 6,
-                     kHeader + float(kListRows) * kRowH + kSection + float(kListRows) * kAppRowH + kFooter + 6,
+    constexpr float kWifiOpenMax = 2 * kRowH + 20; // the password, the reason it failed, the buttons (WifiOpenH)
+    constexpr float kWeatherMax = kHeader + kNowH + kSection + kHoursH + kSection + float(kDays) * kDayH + kFooter + 6;
+    return std::max({MainHeight(), kHeader + float(kListRows + 2) * kRowH + kFooter + 6, kHeader + float(kListRows) * kRowH + kWifiOpenMax + kFooter + 6,
+                     kWeatherMax, kHeader + float(kListRows) * kRowH + kSection + float(kListRows) * kAppRowH + kFooter + 6,
                      kHeader + float(kListRows) * kRowH + kSection + kModeH + kFooter + 6});
 }
 
@@ -154,8 +165,8 @@ std::vector<ShapeDip> ControlCenter::MainShapes() const
     s.push_back({D2D1::RectF(0, 0, colW, kTopH), modR});
     s.push_back({D2D1::RectF(colW + kGap, 0, kW, (kTopH - kGap) / 2), modR});
     s.push_back({D2D1::RectF(colW + kGap, (kTopH - kGap) / 2 + kGap, kW, kTopH), modR});
-    for (const D2D1_RECT_F& r : ModuleRects())
-        s.push_back({r, modR});
+    for (const ShapeDip& m : ModuleShapes())
+        s.push_back(m);
     float y = kTopH + kGap + ModulesHeight();
     s.push_back({D2D1::RectF(0, y, kW, y + kSliderH), modR});
     y += kSliderH + kGap;
@@ -183,7 +194,9 @@ void ControlCenter::Open(RECT anchor, RECT bar, Panel panel)
     hoverAnim_.clear();
     ResetLists(Page::Main);
     alone_ = panel != Panel::All;
-    page_ = fromPage_ = panel == Panel::Wifi ? Page::Wifi : panel == Panel::Bluetooth ? Page::Bluetooth : Page::Main;
+    page_ = fromPage_ = panel == Panel::Wifi ? Page::Wifi : panel == Panel::Bluetooth ? Page::Bluetooth : panel == Panel::Weather ? Page::Weather : Page::Main;
+    wifiOpen_.clear(), wifiKey_.clear(), wifiError_.clear();
+    btFailed_.clear();
     pageMs_ = ClockMs();
     pageDir_ = 0;
     shownH_ = fromH_ = toH_ = alone_ ? PageHeight(page_) : MainHeight();
@@ -195,11 +208,13 @@ void ControlCenter::Open(RECT anchor, RECT bar, Panel panel)
     if (onChanged)
         onChanged();
     Place();
-    ReadRadios(true);
-    ReadModules();
-    ReadAudio(true); // ready for the sound's page
-    Scan(panel == Panel::Wifi); // what the adapter already knows, ready for the Wi-Fi page (asked anew when it is all there is)
-    SetTimer(surface_.Hwnd(), kStatusTimer, 1500, nullptr);
+    if (panel != Panel::Weather) {
+        ReadRadios(true);
+        ReadModules();
+        ReadAudio(true);            // ready for the sound's page
+        Scan(panel == Panel::Wifi); // what the adapter already knows, ready for the Wi-Fi page (asked anew when it is all there is)
+        SetTimer(surface_.Hwnd(), kStatusTimer, 1500, nullptr);
+    }
     Log(alone_ ? L"control: opened on one page" : L"control: opened");
 }
 
@@ -219,12 +234,21 @@ void ControlCenter::Close()
     if (!surface_.Visible())
         return;
     StopTimers();
+    Typing(false);
+    wifiKey_.clear(); // a password typed and not used is not kept
     BumpGenerations();
     radioPending_ = audioPending_ = scanPending_ = false;
     radioDevices_ = audioIcons_ = scanRescan_ = false;
     finder_.Stop();
     surface_.Hide();
     lastClosed_ = GetTickCount64();
+}
+
+void ControlCenter::SetWeather(const Weather& weather)
+{
+    weather_ = weather;
+    if (surface_.Visible() && page_ == Page::Weather)
+        surface_.Invalidate();
 }
 
 void ControlCenter::SetStatus(const SystemStatus& status)
@@ -259,6 +283,8 @@ void ControlCenter::ShowPage(Page page)
     pageMs_ = ClockMs();
     if (page != Page::Main)
         ResetLists(page); // a page opens at its top, with its current row in view
+    if (page != Page::Wifi)
+        wifiOpen_.clear(), wifiKey_.clear(), wifiError_.clear(), Typing(false);
     // The sound page follows the apps' volumes closely (a taskbar wheel, another mixer) while it shows.
     if (page == Page::Sound)
         SetTimer(surface_.Hwnd(), kAudioRefreshTimer, 500, nullptr);
@@ -402,8 +428,8 @@ std::wstring ControlCenter::HitAt(POINT pt) const
     float s = surface_.Scale(), x = float(pt.x) / s, y = float(pt.y) / s - cardTop_;
     // Small controls first: they sit on larger rows.
     for (const Hit& h : hits_)
-        if ((h.id.starts_with(L"disconnect:") || h.id == L"mute" || h.id == L"wifi" || h.id == L"bt" || h.id == L"rescan" || h.id == L"castoff" ||
-             h.id == L"castscan" || h.id == L"disprefresh" || h.id.starts_with(L"amute:")) &&
+        if ((h.id.starts_with(L"w:") || h.id == L"mute" || h.id == L"wifi" || h.id == L"bt" || h.id == L"rescan" || h.id == L"castoff" || h.id == L"castscan" ||
+             h.id == L"disprefresh" || h.id.starts_with(L"amute:")) &&
             In(h.rect, x, y))
             return h.id;
     for (const Hit& h : hits_)
@@ -461,6 +487,8 @@ void ControlCenter::SetBrightnessAsync(int percent)
     int v = std::clamp(percent, 0, 100);
     brightness_ = brightPending_ = v;
     for (DisplayBrightness& d : brightDisplays_) {
+        if (d.brightness < 0)
+            continue; // not adjustable
         d.brightness = v;
         monPending_.erase(d.id);
     }
@@ -477,7 +505,7 @@ void ControlCenter::SetBrightnessAsync(int percent)
 
 void ControlCenter::SetMonitorBrightnessAsync(size_t index, int percent)
 {
-    if (index >= brightDisplays_.size())
+    if (index >= brightDisplays_.size() || brightDisplays_[index].brightness < 0)
         return;
     const int v = std::clamp(percent, 0, 100);
     brightDisplays_[index].brightness = v;
@@ -497,9 +525,11 @@ void ControlCenter::SetMonitorBrightnessAsync(size_t index, int percent)
 bool ControlCenter::ActivateUri(const std::wstring& id)
 {
     static constexpr std::pair<const wchar_t*, const wchar_t*> kUris[] = {
-        {L"castproject", L"ms-settings:project"},  {L"dispsettings", L"ms-settings:display"}, {L"soundsettings", L"ms-settings:sound"},
-        {L"mixer", L"ms-settings:apps-volume"},    {L"netsettings", L"ms-settings:network"},  {L"netlist", L"ms-availablenetworks:"},
-        {L"btsettings", L"ms-settings:bluetooth"},
+        {L"castproject", L"ms-settings:project"},  {L"dispsettings", L"ms-settings:display"},
+        {L"soundsettings", L"ms-settings:sound"},  {L"mixer", L"ms-settings:apps-volume"},
+        {L"netsettings", L"ms-settings:network"},  {L"netlist", L"ms-availablenetworks:"},
+        {L"btsettings", L"ms-settings:bluetooth"}, {L"btadd", L"ms-settings-connectabledevices:devicediscovery"},
+        {L"weatherapp", L"bingweather:"},
     };
     for (const auto& [key, uri] : kUris)
         if (id == key)
@@ -513,7 +543,14 @@ bool ControlCenter::ActivateUri(const std::wstring& id)
 
 void ControlCenter::Activate(const std::wstring& id)
 {
-    if (ActivateSubpage(id) || ActivateUri(id))
+    if (id.starts_with(L"bt:")) { // an audio device connects or goes here; the rest are Settings'
+        const size_t i = size_t(std::stoul(id.substr(3)));
+        if (i < devices_.size() && devices_[i].audio) {
+            ToggleBluetooth(i);
+            return;
+        }
+    }
+    if (ActivateWifi(id) || ActivateSubpage(id) || ActivateUri(id))
         return;
     if (id == L"wifi") {
         if (radios_.wifiPresent)
@@ -567,7 +604,7 @@ void ControlCenter::Activate(const std::wstring& id)
         ReadRadios(false);
         surface_.Invalidate();
     }
-    Log(L"control: %s", id.starts_with(L"net:") ? L"connect" : id.starts_with(L"bt:") ? L"device" : id.starts_with(L"disp:") ? L"project" : id.c_str());
+    Log(L"control: %s", id.starts_with(L"net:") ? L"network" : id.starts_with(L"bt:") ? L"device" : id.starts_with(L"disp:") ? L"project" : id.c_str());
 }
 
 void ControlCenter::SetStage(bool on, bool onRight)
@@ -659,6 +696,8 @@ void ControlCenter::OnRadiosResult()
         if (dragging_ != L"bright" && !brightBusy_)
             brightness_ = r->brightness;
     }
+    if (r->devicesRead)
+        SettleBluetooth();
     surface_.Invalidate();
     if (radioPending_ && !radioWriteBusy_)
         ReadRadios(radioDevices_);
@@ -770,6 +809,8 @@ bool ControlCenter::HandleWorkerMessage(UINT m, WPARAM w)
             brightPending_ = -1;
         return true;
     case WM_CC_MON_BRIGHT: OnMonitorBrightResult(); return true;
+    case WM_CC_JOINED: OnJoined(); return true;
+    case WM_CC_BT_DONE: OnBluetoothDone(); return true;
     case WM_WIFI_LIST: OnWifiList(); return true;
     default: return false;
     }
@@ -869,6 +910,11 @@ bool ControlCenter::Message(UINT m, WPARAM w, LPARAM l, LRESULT& /*result*/)
             Close();
         return false;
     case WM_TIMER:
+        if (w == kCaretTimer) {
+            caretOn_ = !caretOn_;
+            surface_.Invalidate();
+            return true;
+        }
         if (w == kAudioRefreshTimer) {
             if (surface_.Visible() && page_ == Page::Sound && dragging_.empty())
                 ReadAudio(false);
@@ -897,9 +943,7 @@ bool ControlCenter::Message(UINT m, WPARAM w, LPARAM l, LRESULT& /*result*/)
     case WM_LBUTTONUP: return HandleLeftUp(pt);
     case WM_MOUSEWHEEL: return HandleMouseWheel(w, pt);
     case WM_KEYDOWN:
-        if (w == VK_ESCAPE || (w == VK_BACK && page_ != Page::Main))
-            return (page_ != Page::Main && !alone_ ? ShowPage(Page::Main) : Close()), true;
-        return false;
+    case WM_CHAR: return HandleKey(m, w);
     default: return OnAsync(m, w, l);
     }
 }
@@ -1002,27 +1046,6 @@ bool ControlCenter::ActivateSubpage(const std::wstring& id)
     if (id == L"locsettings") {
         Close();
         OpenUri(L"ms-settings:privacy-location");
-        return true;
-    }
-    if (id.starts_with(L"disconnect:")) {
-        size_t i = size_t(std::stoul(id.substr(11)));
-        if (i < networks_.size() && networks_[i].connected)
-            WifiOp(networks_[i], false, 1500);
-        return true;
-    }
-    if (id.starts_with(L"net:")) {
-        size_t i = size_t(std::stoul(id.substr(4)));
-        if (i >= networks_.size() || networks_[i].connected)
-            return true;
-        WifiNetwork n = networks_[i];
-        if (n.profile.empty()) {
-            Close();
-            OpenUri(L"ms-availablenetworks:");
-        } else {
-            WifiOp(n, true, 4000);
-            scanning_ = true;
-            surface_.Invalidate();
-        }
         return true;
     }
     return false;
