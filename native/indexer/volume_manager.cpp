@@ -275,7 +275,11 @@ void VolumeManager::Stop()
         retiringVolumes_.clear();
         ejectedVolumes_.clear();
     }
+    // A volume attached while the monitor was still reconciling never saw the stop above: every one is told again
+    // before it is waited for.
     for (auto& mv : toJoin) {
+        if (mv && mv->volStopEvent != nullptr)
+            SetEvent(mv->volStopEvent);
         if (mv && mv->worker.joinable())
             mv->worker.join();
     }
@@ -389,6 +393,9 @@ void VolumeManager::ReconcileVolumes()
     std::vector<std::shared_ptr<ManagedVolume>> removed;
     {
         std::unique_lock lock(volumesMutex_);
+        // Stop() may have begun since the check above: no volume is attached that it would not stop.
+        if (WaitForSingleObject(stopEvent_, 0) != WAIT_TIMEOUT)
+            return;
 
         // Clear eject suppression once the drive is gone, replaced by another serial, or cooldown elapsed.
         for (auto it = ejectedVolumes_.begin(); it != ejectedVolumes_.end();) {

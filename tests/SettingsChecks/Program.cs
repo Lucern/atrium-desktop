@@ -328,7 +328,9 @@ Require(new PinnedApp("Explorer", "", "", "Microsoft.Windows.Explorer").AllowsMu
     var modulesDefault = new BarSettings();
     Require(modulesDefault.ControlRows.SequenceEqual(["wide:stage"]), "Control centre rows must default to Stage Manager across a row.");
     var modules = BarSettings.FromJson(
-        JsonNode.Parse("""{"controlRows":[" left : darkmode , wifi ,stage","bogus:dnd","four:dnd,darkmode,nightlight","pair","right:airplane,hotspot,x,extra"]}""")!.AsObject(),
+        JsonNode.Parse("""
+            {"controlRows":[" left : darkmode , wifi ,stage","bogus:dnd","four:dnd,darkmode,nightlight","pair","right:airplane,hotspot,x,extra"]}
+            """)!.AsObject(),
         new());
     Require(modules.ControlRows.SequenceEqual(["left:darkmode,,stage", "four:dnd,,,", "pair:,", "right:airplane,hotspot,"]) &&
             BarSettings.FromJson(modules.ToJson(), new()).SameAs(modules) && !modules.SameAs(modulesDefault),

@@ -175,11 +175,7 @@ void ExtrasHost::Apply(const Settings& s, float radius)
     if (!launchpadOn_)
         launchpad_.Close(false);
     PrewarmLaunchpad();
-    launchpadKeys_ = !launchpadOn_ ? 0 : s.launchpadShortcut == L"alt+l" ? 2 : s.launchpadShortcut == L"off" ? 0 : 1;
-    if (launchpadKeys_ != 0 && launchpadHook_ <= 0)
-        launchpadHook_ = KeyboardHook::Instance().Add(&ExtrasHost::LaunchpadKey, this);
-    else if (launchpadKeys_ == 0 && launchpadHook_ > 0)
-        KeyboardHook::Instance().Remove(std::exchange(launchpadHook_, 0));
+    ApplyLaunchpadShortcut(s);
     ApplySpotlight(s, radius);
     card_.SetRadius(radius);
     launchpad_.SetRadius(radius);
@@ -398,6 +394,15 @@ bool ExtrasHost::SpotlightKey(void* context, DWORD vk, DWORD, bool, bool down, b
     }
     PostMessageW(self->host_, WM_SPOTLIGHT, 0, 0);
     return true;
+}
+
+void ExtrasHost::ApplyLaunchpadShortcut(const Settings& s)
+{
+    launchpadKeys_ = !launchpadOn_ ? 0 : s.launchpadShortcut == L"alt+l" ? 2 : s.launchpadShortcut == L"off" ? 0 : 1;
+    if (launchpadKeys_ != 0 && launchpadHook_ <= 0)
+        launchpadHook_ = KeyboardHook::Instance().Add(&ExtrasHost::LaunchpadKey, this);
+    else if (launchpadKeys_ == 0 && launchpadHook_ > 0)
+        KeyboardHook::Instance().Remove(std::exchange(launchpadHook_, 0));
 }
 
 bool ExtrasHost::LaunchpadKey(void* context, DWORD vk, DWORD, bool, bool down, bool, ULONG_PTR extraInfo)

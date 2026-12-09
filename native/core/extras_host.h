@@ -69,6 +69,7 @@ private:
     // The same for Launchpad's shortcut (launchpadShortcut).
     static bool LaunchpadKey(void* context, DWORD vk, DWORD scan, bool extended, bool down, bool injected, ULONG_PTR extraInfo);
     void ToggleLaunchpad(); // its shortcut: open on the display under the pointer, or close
+    void ApplyLaunchpadShortcut(const Settings& s); // on the keyboard hook while Launchpad and its shortcut are on
     static HWND CreateHost(HINSTANCE instance, ExtrasHost* self);
     void Click(Bar& bar, const std::wstring& key, RECT entry);
     void OnMedia(const MediaSnapshot& snapshot);
