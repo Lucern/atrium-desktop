@@ -1235,6 +1235,14 @@
   "Add apps to the box": "添加应用到收纳",
   "Nine shortcuts": "九个快捷方式",
   "The desktop's files in one box, sorted by kind": "桌面文件收进一个盒子，按类型筛选",
-  "The track and its controls": "歌曲和播放控制"
+  "The track and its controls": "歌曲和播放控制",
+  "Global": "全局",
+  "Glass": "玻璃",
+  "Use the global material": "使用全局材质",
+  "Turn off to give it a material of its own, starting from the global one.": "关闭后单独调节它的材质，从当前的全局材质开始。",
+  "The global material is for every surface that uses it, and for the popups not listed here: notifications, the Control centre, the tray, the calendar and menus.": "全局材质用于所有选择跟随全局的部分，以及这里没有单独列出的弹窗：通知、控制中心、托盘、日历和菜单。",
+  "Keep desktop icons clear": "桌面图标避让任务栏",
+  "Keep desktop icons clear of the taskbar": "桌面图标避让任务栏",
+  "Desktop icons where the taskbar may be move on to the next free places, still in order on the desktop's grid; the others stay where they are. Not while “Auto arrange icons” is on for the desktop.": "任务栏可能占到的位置上的桌面图标，按桌面顺序依次移到后面的空位，仍对齐桌面网格；其他图标不动。桌面开着“自动排列图标”时不起作用。"
  }
 }

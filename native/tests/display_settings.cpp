@@ -220,6 +220,37 @@ TEST(DisplaySettingsTest, SettingsRoundTripAndDefaults)
         << "malformed clickWindowPicker retains the current value";
 }
 
+TEST(DisplaySettingsTest, SurfaceMaterials)
+{
+    Settings parsed;
+    ASSERT_TRUE(Settings::FromJson(LR"({})", Settings{}, parsed));
+    for (size_t i = 0; i < kMaterialSurfaces; ++i)
+        EXPECT_FALSE(parsed.materials[i]) << "every surface takes the global material by default";
+    EXPECT_EQ(parsed.MaterialFor(MaterialSurface::Start), parsed.MaterialFor(MaterialSurface::Global));
+
+    ASSERT_TRUE(Settings::FromJson(LR"({"blur":0.7,"materialStart":{"preset":"frosted","blur":1,"edge":0,"tint":"#2e3138"}})", Settings{}, parsed));
+    ASSERT_TRUE(parsed.materials[size_t(MaterialSurface::Start)]);
+    const Material start = parsed.MaterialFor(MaterialSurface::Start);
+    EXPECT_EQ(start.preset, L"frosted");
+    EXPECT_EQ(start.blur, 1.0);
+    EXPECT_EQ(start.edge, 1.0) << "a surface's values are clamped as the global ones";
+    EXPECT_EQ(start.tint, 0x2E3138u);
+    EXPECT_EQ(start.transparency, parsed.transparency) << "missing values come from the global material";
+    EXPECT_EQ(parsed.MaterialFor(MaterialSurface::Taskbar).blur, 0.7) << "the others keep the global material";
+
+    Settings saved;
+    ASSERT_TRUE(Settings::FromJson(parsed.ToJson(), Settings{}, saved));
+    EXPECT_EQ(saved.MaterialFor(MaterialSurface::Start), start) << "a surface's material survives saving";
+    EXPECT_FALSE(saved.materials[size_t(MaterialSurface::Widgets)]);
+
+    ASSERT_TRUE(Settings::FromJson(LR"({"blur":0.2})", saved, parsed));
+    EXPECT_TRUE(parsed.materials[size_t(MaterialSurface::Start)]) << "a patch without the key keeps it";
+    ASSERT_TRUE(Settings::FromJson(LR"({"materialStart":"bad"})", saved, parsed));
+    EXPECT_TRUE(parsed.materials[size_t(MaterialSurface::Start)]) << "a malformed value keeps it";
+    ASSERT_TRUE(Settings::FromJson(LR"({"materialStart":null})", saved, parsed));
+    EXPECT_FALSE(parsed.materials[size_t(MaterialSurface::Start)]) << "null returns it to the global material";
+}
+
 TEST(DisplaySettingsTest, WeChatReadDbSetting)
 {
     Settings settings, parsed;

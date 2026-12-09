@@ -46,7 +46,8 @@ bool CopySecondaryRegion(const Gpu& gpu, ID3D11Texture2D* src, ID3D11Texture2D* 
     return true;
 }
 
-void UpdatePanelInkGrid(const Readback& rb, const Settings& settings, float panelScale, int w, int h, InkGrid& current, bool& dark, bool& inkOwed)
+void UpdatePanelInkGrid(const Readback& rb, const Settings& settings, MaterialSurface surface, float panelScale, int w, int h, InkGrid& current, bool& dark,
+                        bool& inkOwed)
 {
     const float padX = float(rb.origin.x), padY = float(rb.origin.y);
     const float cell = std::max(8.f, 20.f * panelScale);
@@ -68,7 +69,7 @@ void UpdatePanelInkGrid(const Readback& rb, const Settings& settings, float pane
                 d = tc == L"dark";
             } else {
                 const float x0 = float(x) * grid.cellX, y0 = float(y) * grid.cellY;
-                const float lum = GlassLuma(settings, rb.RegionLuma(x0 + padX, y0 + padY, x0 + grid.cellX + padX, y0 + grid.cellY + padY));
+                const float lum = GlassLuma(settings, rb.RegionLuma(x0 + padX, y0 + padY, x0 + grid.cellX + padX, y0 + grid.cellY + padY), surface);
                 if (!was && lum > kDarkInkAbove)
                     d = true;
                 else if (was && lum < kLightInkBelow)
@@ -87,10 +88,11 @@ void UpdatePanelInkGrid(const Readback& rb, const Settings& settings, float pane
 
 } // namespace
 
-GlassParams ParamsFor(const Settings& s, float scale, float insetDip)
+GlassParams ParamsFor(const Settings& settings, float scale, float insetDip, MaterialSurface surface)
 {
+    const Material s = settings.MaterialFor(surface);
     GlassParams p{};
-    p.radius = float(s.cornerRadius * scale);
+    p.radius = float(settings.cornerRadius * scale);
     p.edge = float(s.edge * scale);
     p.refract = float(s.refraction * scale);
     p.dispersion = float(s.dispersion);
@@ -113,8 +115,9 @@ GlassParams ParamsFor(const Settings& s, float scale, float insetDip)
 
 // Luminance of what the glass shows (backdrop mixed with the tint), the
 // bar's rule for its ink.
-float GlassLuma(const Settings& s, float backdrop)
+float GlassLuma(const Settings& settings, float backdrop, MaterialSurface surface)
 {
+    const Material s = settings.MaterialFor(surface);
     const float tm = float(1.0 - s.transparency);
     const float tintLuma = (0.2126f * float((s.tint >> 16) & 0xFF) + 0.7152f * float((s.tint >> 8) & 0xFF) + 0.0722f * float(s.tint & 0xFF)) / 255.f;
     return backdrop * (1 - tm) + tintLuma * tm;
@@ -125,7 +128,7 @@ float GlassLuma(const Settings& s, float backdrop)
 void PanelParams(const Settings& s, float scale, const GlassPanel& p, std::vector<GlassParams>& out)
 {
     out.clear();
-    GlassParams g = ParamsFor(s, scale);
+    GlassParams g = ParamsFor(s, scale, 14.f, p.material);
     g.inset = p.inset;
     if (p.shapes.empty()) {
         g.shapeL = g.shapeT = p.inset;
@@ -469,7 +472,8 @@ void PanelGlassHost::UpdatePanelBackdrop(PanelState& ps, const GlassPanel& p, ID
     }
 }
 
-void PanelGlassHost::UpdatePanelInk(PanelState& ps, HWND hwnd, const Settings& settings, float panelScale, int w, int h, double now, bool& changed, bool& under)
+void PanelGlassHost::UpdatePanelInk(PanelState& ps, HWND hwnd, const Settings& settings, MaterialSurface surface, float panelScale, int w, int h, double now,
+                                    bool& changed, bool& under)
 {
     if (auto rb = ps.renderer->Poll()) {
         changed |= rb->changed;
@@ -479,7 +483,7 @@ void PanelGlassHost::UpdatePanelInk(PanelState& ps, HWND hwnd, const Settings& s
         // The ink region by region (cells of about 20 DIP), from what
         // the glass shows there, each cell with the bar's hysteresis;
         // the popup's own ink is what most of it needs.
-        UpdatePanelInkGrid(*rb, settings, panelScale, w, h, ps.grid, ps.dark, ps.inkOwed);
+        UpdatePanelInkGrid(*rb, settings, surface, panelScale, w, h, ps.grid, ps.dark, ps.inkOwed);
     }
     if (ShouldDeferPanelInk(ps.inkOwed, ps.ink, now, ps.inkSettleMs, kDesktopSettleMs)) {
         inkDue_ = true;
@@ -565,7 +569,7 @@ PanelGlassHost::StepResult PanelGlassHost::RenderSinglePanel(const GlassPanel& p
     r.Resize(bufferW, bufferH);
     UpdatePanelBackdrop(ps, p, source, monitorRect, now, moved, changed, newDesktop, moving, gpuSubmitted);
     PanelParams(settings, panelScale, p, gp_);
-    UpdatePanelInk(ps, p.hwnd, settings, panelScale, w, h, now, changed, under);
+    UpdatePanelInk(ps, p.hwnd, settings, p.material, panelScale, w, h, now, changed, under);
     if (p.pop != ps.pop) {
         r.Pop(p.popOpen, p.popX, p.popY);
         ps.pop = p.pop;

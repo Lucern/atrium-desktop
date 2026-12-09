@@ -18,6 +18,7 @@
 #include "settings_server.h"
 #include "shell/app_catalog.h"
 #include "shell/desktop_agent_client.h"
+#include "shell/desktop_icons.h"
 #include "shell/feishu_source.h"
 #include "shell/jump_list.h"
 #include "shell/notification_listener.h"
@@ -728,6 +729,7 @@ void ShutdownApp(HANDLE mutex, std::thread& startupThread)
     g_app.lifecycle.reset(), g_app.server.reset(), g_app.updates.reset(), g_app.listener.reset();
     g_app.wechat.reset(), g_app.feishu.reset(), g_app.usb.reset();
     g_app.notes.reset(), g_app.widgets.reset(), g_app.calendar.reset(), g_app.control.reset();
+    g_app.desktopIcons.reset();
     g_app.trayPanel.reset(), g_app.tray.reset(), g_app.start.reset();
     g_app.menuBar.reset(), g_app.menu.reset(), g_app.preview.reset();
     TaskModel::SetWindowSteps({}, {});

@@ -37,6 +37,7 @@ D2D1_COLOR_F Alpha(D2D1_COLOR_F c, float a) { return D2D1::ColorF(c.r, c.g, c.b,
 
 Launchpad::Launchpad(HINSTANCE instance, AppCatalog& catalog) : surface_(instance, L"Atrium Launchpad", true, 0), catalog_(catalog)
 {
+    surface_.SetMaterial(MaterialSurface::Launchpad);
     surface_.paint = [this](Canvas& c) { Paint(c); };
     surface_.message = [this](UINT m, WPARAM w, LPARAM l, LRESULT& r) { return Message(m, w, l, r); };
     surface_.onDismiss = [this] {

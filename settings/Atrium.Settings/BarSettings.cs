@@ -17,10 +17,21 @@ internal sealed record PinnedApp(string Name, string Path, string Args, string A
     }
 }
 
+// What a piece of glass belongs to; MaterialSurface in native/core/settings.h. Each but Global may
+// have a material of its own; without one it takes the global material, as the other popups do.
+internal enum MaterialSurface { Global, Taskbar, Start, Launchpad, Spotlight, Widgets }
+
+// One glass material: what a preset sets (Material in native/core/settings.h).
+internal sealed record GlassMaterial(string Preset, double Transparency, double Blur, double Refraction, double Edge, double Dispersion,
+                                     double Highlight, double Shadow, uint Tint);
+
 // Mirrors native/core/settings.h (same keys, ranges and presets). Lengths in DIP.
 internal sealed partial class BarSettings
 {
     public const int CurrentVersion = 2;
+
+    // The surfaces' own materials in settings.json, by MaterialSurface (kMaterialKeys).
+    public static readonly string?[] MaterialKeys = [null, "materialTaskbar", "materialStart", "materialLaunchpad", "materialSpotlight", "materialWidgets"];
 
     public string Preset { get; set; } = "liquid";
     public double Transparency { get; set; } = 0.95;
@@ -32,6 +43,8 @@ internal sealed partial class BarSettings
     public double Highlight { get; set; } = 0.80;
     public double Shadow { get; set; } = 0.30;
     public uint Tint { get; set; } = 0xFFFFFF;
+    // Their own materials, by MaterialSurface; null: the global one above (Global's is always null).
+    public GlassMaterial?[] Materials { get; set; } = new GlassMaterial?[MaterialKeys.Length];
     public double Width { get; set; } = 1200;
     public double Height { get; set; } = 60;
     public double Margin { get; set; } = 10;
@@ -85,6 +98,7 @@ internal sealed partial class BarSettings
     public bool BarDodge { get; set; }                  // Visible / Full screen: also hide whenever a window overlaps the bar
     public bool BarReserve { get; set; } = true;        // always shown: the bar keeps its strip, maximized windows end before it
     public bool BarFullscreenHide { get; set; } = true; // always shown: a full-screen app in front (a video, F11) has the screen
+    public bool DesktopIconsAvoid { get; set; }         // desktop icons where the bar may be move to the next free places
     public string BarEdge { get; set; } = "bottom"; // bottom | top | left | right
     public string StatusStyle { get; set; } = "ring"; // ring | icons (network, volume, battery as on the Windows taskbar)
     public bool MenuBar { get; set; }                        // the menu bar at the top of the main display
@@ -187,6 +201,32 @@ internal sealed partial class BarSettings
         Tint = 0xF5F5FA,
     };
 
+    public GlassMaterial GlobalMaterial => new(Preset, Transparency, Blur, Refraction, Edge, Dispersion, Highlight, Shadow, Tint);
+
+    // The material `surface` is drawn with: its own, else the global one.
+    public GlassMaterial MaterialFor(MaterialSurface surface) => Materials[(int)surface] ?? GlobalMaterial;
+
+    // These settings with `surface`'s material in the material's fields: what its glass is drawn with.
+    public BarSettings ForSurface(MaterialSurface surface)
+    {
+        var copy = Clone();
+        if (Materials[(int)surface] is { } own) copy.SetGlobalMaterial(own);
+        return copy;
+    }
+
+    public void SetGlobalMaterial(GlassMaterial m)
+    {
+        Preset = m.Preset;
+        Transparency = m.Transparency;
+        Blur = m.Blur;
+        Refraction = m.Refraction;
+        Edge = m.Edge;
+        Dispersion = m.Dispersion;
+        Highlight = m.Highlight;
+        Shadow = m.Shadow;
+        Tint = m.Tint;
+    }
+
     // Copies the material of `preset`, keeping layout and content options.
     public void ApplyMaterial(BarSettings preset)
     {
@@ -204,6 +244,7 @@ internal sealed partial class BarSettings
     public BarSettings Clone()
     {
         var copy = (BarSettings)MemberwiseClone();
+        copy.Materials = [.. Materials];
         copy.Pins = Pins == null ? null : [.. Pins];
         copy.StageExcluded = [.. StageExcluded];
         copy.NowPlayingApps = [.. NowPlayingApps];
@@ -221,7 +262,8 @@ internal sealed partial class BarSettings
     public void Clamp() => GenieSpeed = NormalizeGenieSpeed(GenieSpeed);
 
     public bool SameAs(BarSettings o) =>
-        SameMaterial(o) && Preset == o.Preset && CornerRadius == o.CornerRadius && Width == o.Width && Height == o.Height &&
+        SameMaterial(o) && Preset == o.Preset && Materials.SequenceEqual(o.Materials) &&
+        CornerRadius == o.CornerRadius && Width == o.Width && Height == o.Height &&
         Margin == o.Margin && IconSize == o.IconSize && IconSpacing == o.IconSpacing && Magnify == o.Magnify &&
         HoverRise == o.HoverRise && RiseNear == o.RiseNear && MagnifyNear == o.MagnifyNear && NearEnter == o.NearEnter &&
         NearLeave == o.NearLeave && AutoWidth == o.AutoWidth && ShowClock == o.ShowClock &&
@@ -242,6 +284,7 @@ internal sealed partial class BarSettings
         FolderStackFiles.SequenceEqual(o.FolderStackFiles, StringComparer.OrdinalIgnoreCase) &&
         TextColor == o.TextColor && Language == o.Language && AutoHide == o.AutoHide &&
         BarDodge == o.BarDodge && BarReserve == o.BarReserve && BarFullscreenHide == o.BarFullscreenHide &&
+        DesktopIconsAvoid == o.DesktopIconsAvoid &&
         BarEdge == o.BarEdge && StatusStyle == o.StatusStyle && MenuBar == o.MenuBar && MenuBarStyle == o.MenuBarStyle &&
         MenuBarItems.SequenceEqual(o.MenuBarItems) && MenuBarApps.SequenceEqual(o.MenuBarApps) &&
         ControlModules.SequenceEqual(o.ControlModules) && NotifyTimeout == o.NotifyTimeout &&

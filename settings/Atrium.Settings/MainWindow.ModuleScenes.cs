@@ -112,6 +112,7 @@ public sealed partial class MainWindow
         private int Chosen => M.CurrentSettings.StartSize switch { "small" => 0, "large" => 2, "xlarge" => 3, _ => 1 };
         private int ChosenIcon => M.CurrentSettings.StartIcon switch { "small" => 0, "large" => 2, "xlarge" => 3, _ => 1 };
         protected override bool IsOpen => true;
+        protected override MaterialSurface Surface => MaterialSurface.Start;
         // The scene keeps one scale whichever size is chosen, that of the large menu (large grid,
         // large icons): the bar stays put and the menu grows or shrinks beside it. A larger menu is
         // drawn smaller as a whole (MenuScale) to stay in the stage.

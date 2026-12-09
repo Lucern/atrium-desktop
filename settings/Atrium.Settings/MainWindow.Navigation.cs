@@ -77,6 +77,7 @@ public sealed partial class MainWindow
     private void ShowPage(int index)
     {
         if (_page == 8 && index != 8) StopDesignAnimations();
+        if (index != MaterialPage) ReturnLent(); // its page shows the stage lent to the material page
         _page = index;
         for (int i = 0; i < _mains.Length; i++)
         {
@@ -84,9 +85,10 @@ public sealed partial class MainWindow
             if (_sides[i] is { } side) side.Visibility = i == index ? Visibility.Visible : Visibility.Collapsed;
         }
         PageTitle.Text = PageTitles[index];
-        HeroBlock.Visibility = index < 3 ? Visibility.Visible : Visibility.Collapsed;
+        HeroBlock.Visibility = HeroShown(index) ? Visibility.Visible : Visibility.Collapsed;
+        MaterialTargetBar.Visibility = index == MaterialPage ? Visibility.Visible : Visibility.Collapsed;
         LoupeToggle.Visibility = index == 0 ? Visibility.Visible : Visibility.Collapsed;
-        Loupe.Visibility = index == 0 && LoupeSwitch.IsOn ? Visibility.Visible : Visibility.Collapsed;
+        Loupe.Visibility = index == 0 && HeroShown(index) && LoupeSwitch.IsOn ? Visibility.Visible : Visibility.Collapsed;
         // The design page reads wider than a settings page.
         CenterStack.MaxWidth = _mains[index] == DesignStack ? 1280 : 1120;
         ArrangeInspector();
@@ -103,6 +105,8 @@ public sealed partial class MainWindow
         UpdateCustomSwatch();
         if (_page == 3) ShowNotifyPreview(false);
         if (fromLoad && _page == 4) { ShowWidgetMap(); RefreshGallery(); }
+        if (_page == MaterialPage && _materialSurface == MaterialSurface.Widgets) ShowWidgetMap(); // its glass follows the material
+        if (MaterialScenePage >= 0) ShowModulePreview(MaterialScenePage);
         if (_page == 5)
         {
             if (fromLoad) ShowStagePreview(false);
@@ -136,6 +140,7 @@ public sealed partial class MainWindow
         if (_mains[index] == MainMenuBar) RefreshMenuBarPreview();
         if (index >= 10) EnterModulePage(index);
         else LeaveModulePages();
+        if (index == MaterialPage) ShowMaterialPreview();
         ContinuousCorners.Install(_mains[index]);
         // Pages and the inspector are created/reparented lazily; translate the
         // one being shown now, so a language switch does not wait for a restart.
@@ -145,7 +150,7 @@ public sealed partial class MainWindow
         Loc.Localize(FoldedInspector);
         CenterScroll.ChangeView(null, 0, null, true);
         InspectorScroll.ChangeView(null, 0, null, true);
-        if (index < 3) UpdateHero();
+        if (HeroShown(index)) UpdateHero();
         if (index == 0) UpdateCustomSwatch();
         AnimateIn(_mains[index]);
         if (_sides[index] is { } shown) AnimateIn(shown);
@@ -196,7 +201,7 @@ public sealed partial class MainWindow
 
     private void OnLoupeToggled(object sender, RoutedEventArgs e)
     {
-        Loupe.Visibility = _page == 0 && LoupeSwitch.IsOn ? Visibility.Visible : Visibility.Collapsed;
+        Loupe.Visibility = _page == 0 && HeroShown(_page) && LoupeSwitch.IsOn ? Visibility.Visible : Visibility.Collapsed;
         if (Loupe.Visibility == Visibility.Collapsed)
         {
             _loupeBrush.ImageSource = null;

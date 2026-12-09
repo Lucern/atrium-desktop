@@ -49,8 +49,8 @@ inline DWORD ComputeIdleWaitTimeoutMs(bool anyScreenPaused, bool desktopBackdrop
     return desktopBackdropPending ? 1000 : INFINITE;
 }
 
-GlassParams ParamsFor(const Settings& s, float scale, float insetDip = 14.f);
-float GlassLuma(const Settings& s, float backdrop);
+GlassParams ParamsFor(const Settings& s, float scale, float insetDip = 14.f, MaterialSurface surface = MaterialSurface::Global);
+float GlassLuma(const Settings& s, float backdrop, MaterialSurface surface = MaterialSurface::Global);
 void PanelParams(const Settings& s, float scale, const GlassPanel& p, std::vector<GlassParams>& out);
 
 inline bool PanelHasVisibleGlass(const GlassPanel& p)
@@ -150,7 +150,8 @@ private:
                                  double now, bool& moving, bool& gpuSubmitted);
     void UpdatePanelBackdrop(PanelState& ps, const GlassPanel& p, ID3D11Texture2D* source, RECT monitorRect, double now, bool moved, bool changed,
                              bool& newDesktop, bool& moving, bool& gpuSubmitted);
-    void UpdatePanelInk(PanelState& ps, HWND hwnd, const Settings& settings, float panelScale, int w, int h, double now, bool& changed, bool& under);
+    void UpdatePanelInk(PanelState& ps, HWND hwnd, const Settings& settings, MaterialSurface surface, float panelScale, int w, int h, double now, bool& changed,
+                        bool& under);
     void RecordPanelPresent(PanelState& ps, const GlassPanel& p, int w, int h, double now, double t0, double created, double t1, bool moved, bool newDesktop,
                             bool under, bool same);
 

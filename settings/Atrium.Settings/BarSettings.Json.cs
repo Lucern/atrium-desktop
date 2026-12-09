@@ -66,6 +66,7 @@ internal sealed partial class BarSettings
             ["barDodge"] = BarDodge,
             ["barReserve"] = BarReserve,
             ["barFullscreenHide"] = BarFullscreenHide,
+            ["desktopIconsAvoid"] = DesktopIconsAvoid,
             ["barEdge"] = BarEdge,
             ["statusStyle"] = StatusStyle,
             ["menuBar"] = MenuBar,
@@ -153,7 +154,58 @@ internal sealed partial class BarSettings
             o["startIcon"] = StartIcon;
         if (Pins != null) o["pins"] = PinsJson(Pins);
         o["menuBarApps"] = PinsJson(MenuBarApps);
+        // Every surface's key, null while it takes the global material (a patch then says so too).
+        for (int i = 1; i < MaterialKeys.Length; i++)
+            o[MaterialKeys[i]!] = Materials[i] is { } m ? MaterialJson(m) : null;
         return o;
+    }
+
+    private static JsonObject MaterialJson(GlassMaterial m) => new()
+    {
+        ["preset"] = m.Preset,
+        ["transparency"] = m.Transparency,
+        ["blur"] = m.Blur,
+        ["refraction"] = m.Refraction,
+        ["edge"] = m.Edge,
+        ["dispersion"] = m.Dispersion,
+        ["highlight"] = m.Highlight,
+        ["shadow"] = m.Shadow,
+        ["tint"] = "#" + m.Tint.ToString("X6", CultureInfo.InvariantCulture),
+    };
+
+    private static bool TryReadTint(JsonObject? o, out uint tint)
+    {
+        tint = 0;
+        return o?["tint"] is JsonValue t && t.TryGetValue(out string? ts) && ts is { Length: 7 } && ts[0] == '#' &&
+               ts.Skip(1).All(char.IsAsciiHexDigit) &&
+               uint.TryParse(ts.AsSpan(1), NumberStyles.HexNumber, CultureInfo.InvariantCulture, out tint);
+    }
+
+    // A surface's own material: an object (its missing values the global material's), null (none: the
+    // global one), anything else or no key keeps `fallback`'s. Clamped to the global material's ranges.
+    private static void ReadMaterialsJson(JsonObject? o, BarSettings s, BarSettings f)
+    {
+        for (int i = 1; i < MaterialKeys.Length; i++)
+        {
+            string key = MaterialKeys[i]!;
+            s.Materials[i] = f.Materials[i];
+            if (o == null || !o.TryGetPropertyValue(key, out var node)) continue;
+            if (node == null) { s.Materials[i] = null; continue; }
+            if (node is not JsonObject m) continue;
+            var g = s.GlobalMaterial;
+            double Num(string k, double d) => m[k] is JsonValue v && v.TryGetValue(out double x) && double.IsFinite(x) ? x : d;
+            string preset = m["preset"] is JsonValue pv && pv.TryGetValue(out string? p) && p != null ? p : g.Preset;
+            s.Materials[i] = new GlassMaterial(
+                preset is "liquid" or "frosted" ? preset : "custom",
+                Math.Clamp(Num("transparency", g.Transparency), 0, 1),
+                Math.Clamp(Num("blur", g.Blur), 0, 1),
+                Math.Clamp(Num("refraction", g.Refraction), 0, 60),
+                Math.Clamp(Num("edge", g.Edge), 1, 80),
+                Math.Clamp(Num("dispersion", g.Dispersion), 0, 0.5),
+                Math.Clamp(Num("highlight", g.Highlight), 0, 1),
+                Math.Clamp(Num("shadow", g.Shadow), 0, 1),
+                (TryReadTint(m, out uint tint) ? tint : g.Tint) & 0xFFFFFFu);
+        }
     }
 
     private static JsonArray PinsJson(IEnumerable<PinnedApp> pins)
@@ -206,13 +258,8 @@ internal sealed partial class BarSettings
         s.IconSize = Math.Clamp(Num("iconSize", f.IconSize), 16, 64);
         s.IconSpacing = Math.Clamp(Num("iconSpacing", f.IconSpacing), 2, 40);
         s.Magnify = Math.Clamp(Num("magnify", f.Magnify), 1, 2);
-        s.Tint = f.Tint & 0xFFFFFFu;
-        if (o?["tint"] is JsonValue t && t.TryGetValue(out string? ts) && ts is { Length: 7 } && ts[0] == '#' &&
-            ts.Skip(1).All(char.IsAsciiHexDigit) &&
-            uint.TryParse(ts.AsSpan(1), NumberStyles.HexNumber, CultureInfo.InvariantCulture, out uint tint))
-        {
-            s.Tint = tint & 0xFFFFFFu;
-        }
+        s.Tint = (TryReadTint(o, out uint tint) ? tint : f.Tint) & 0xFFFFFFu;
+        ReadMaterialsJson(o, s, f); // after the global material: theirs start from it
 
         bool Flag(string k, bool d) => o?[k] is JsonValue v && v.TryGetValue(out bool b) ? b : d;
         s.HoverRise = Flag("hoverRise", f.HoverRise);
@@ -319,6 +366,7 @@ internal sealed partial class BarSettings
         s.BarDodge = Flag("barDodge", autoHide == "dodge" && o?["barDodge"] == null || f.BarDodge);
         s.BarReserve = Flag("barReserve", f.BarReserve);
         s.BarFullscreenHide = Flag("barFullscreenHide", f.BarFullscreenHide);
+        s.DesktopIconsAvoid = Flag("desktopIconsAvoid", f.DesktopIconsAvoid);
         string barEdge = Str("barEdge", f.BarEdge);
         s.BarEdge = barEdge is "top" or "left" or "right" ? barEdge : "bottom";
         string language = Str("language", f.Language);

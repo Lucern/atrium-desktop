@@ -4,6 +4,8 @@
 // content into the upper one (D25).
 #pragma once
 
+#include "settings.h"
+
 #include <windows.h>
 
 #include <cstdint>
@@ -44,6 +46,7 @@ struct GlassPanel {
     std::vector<GlassShape> shapes;
     bool visible = false;     // false removes the layer
     bool desktop = false;     // a widget: its backdrop is the desktop (DesktopBackdrop), not the screen
+    MaterialSurface material = MaterialSurface::Global; // whose material it is drawn with
     bool animating = false;   // content publishes this panel's geometry on each animation frame
     unsigned pop = 0;         // bumped to play a pop animation
     bool popOpen = true;

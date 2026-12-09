@@ -285,6 +285,7 @@ void DesktopWidgets::Build()
         // All widget surfaces stay WS_EX_NOACTIVATE; inline editing routes keyboard/IME via editHost_.
         w.surface = std::make_unique<Surface>(instance_, L"Atrium Widget", false, 14.f, true);
         w.surface->SetRadius(kWidgetRadius);
+        w.surface->SetMaterial(MaterialSurface::Widgets);
         w.surface->SetGlassless(material_ == WidgetMaterial::Color); // its own face, no glass under it
         w.surface->paint = [this, &w](Canvas& c) { Paint(w, c); };
         w.surface->message = [this, &w](UINT m, WPARAM wp2, LPARAM lp, LRESULT& r) { return Message(w, m, wp2, lp, r); };

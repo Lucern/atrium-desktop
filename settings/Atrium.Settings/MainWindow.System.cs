@@ -428,7 +428,7 @@ public sealed partial class MainWindow
         if (!_session.ApplyExternalChange(state.Saved, state.Revision)) return;
         LoadIntoControls();
         UpdateButtons();
-        if (_page == 4) ShowWidgetMap();
+        if (WidgetMapShown) ShowWidgetMap();
         if (_page == 5) ShowStagePreview(true);
         if (_session.HasUnsavedChanges && !_session.HasPinOverflow) SchedulePreview(); // the edits made here, over the new state
     }

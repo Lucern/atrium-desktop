@@ -1233,6 +1233,14 @@
   "Add apps to the box": "Kutuya uygulama ekle",
   "Nine shortcuts": "Dokuz kısayol",
   "The desktop's files in one box, sorted by kind": "Masaüstü dosyaları tek bir kutuda, türe göre sıralı",
-  "The track and its controls": "Parça ve denetimleri"
+  "The track and its controls": "Parça ve denetimleri",
+  "Global": "Genel",
+  "Glass": "Cam",
+  "Use the global material": "Genel malzemeyi kullan",
+  "Turn off to give it a material of its own, starting from the global one.": "Kapatınca genel malzemeden başlayarak kendi malzemesini ayarlayın.",
+  "The global material is for every surface that uses it, and for the popups not listed here: notifications, the Control centre, the tray, the calendar and menus.": "Genel malzeme, onu kullanan her bölüm ve burada listelenmeyen açılır pencereler için geçerlidir: bildirimler, Denetim Merkezi, tepsi, takvim ve menüler.",
+  "Keep desktop icons clear": "Masaüstü simgelerini uzak tut",
+  "Keep desktop icons clear of the taskbar": "Masaüstü simgelerini görev çubuğundan uzak tut",
+  "Desktop icons where the taskbar may be move on to the next free places, still in order on the desktop's grid; the others stay where they are. Not while “Auto arrange icons” is on for the desktop.": "Görev çubuğunun gelebileceği yerdeki masaüstü simgeleri, sırasıyla ve masaüstü ızgarasına hizalı olarak sonraki boş yerlere geçer; diğerleri yerinde kalır. Masaüstünde “Simgeleri otomatik düzenle” açıkken çalışmaz."
  }
 }

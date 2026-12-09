@@ -33,6 +33,111 @@ void ReadStringArrayJson(const json::JsonObject& o, const wchar_t* key, std::vec
     }
 }
 
+bool ReadTintJson(const json::JsonObject& o, uint32_t& tint)
+{
+    if (!o.HasKey(L"tint") || o.GetNamedValue(L"tint").ValueType() != json::JsonValueType::String)
+        return false;
+    std::wstring t(o.GetNamedString(L"tint"));
+    auto hex = [](wchar_t c) { return (c >= L'0' && c <= L'9') || (c >= L'a' && c <= L'f') || (c >= L'A' && c <= L'F'); };
+    if (t.size() != 7 || t[0] != L'#' || !std::all_of(t.begin() + 1, t.end(), hex))
+        return false;
+    tint = static_cast<uint32_t>(wcstoul(t.c_str() + 1, nullptr, 16));
+    return true;
+}
+
+std::wstring TintText(uint32_t tint)
+{
+    wchar_t text[8];
+    swprintf_s(text, L"#%06X", tint & 0xFFFFFF);
+    return text;
+}
+
+// A surface's own material (materialTaskbar, ...): an object, its missing values the
+// global material's; null: none, the global one; anything else keeps what there was.
+void ReadMaterialsJson(const json::JsonObject& o, Settings& s)
+{
+    for (size_t i = 1; i < kMaterialSurfaces; ++i) {
+        const wchar_t* key = kMaterialKeys[i];
+        if (!o.HasKey(key))
+            continue;
+        const auto type = o.GetNamedValue(key).ValueType();
+        if (type == json::JsonValueType::Null) {
+            s.materials[i].reset();
+            continue;
+        }
+        if (type != json::JsonValueType::Object)
+            continue;
+        const json::JsonObject m = o.GetNamedObject(key);
+        Material out = s.MaterialFor(MaterialSurface::Global);
+        auto num = [&](const wchar_t* k, double& v) {
+            if (m.HasKey(k) && m.GetNamedValue(k).ValueType() == json::JsonValueType::Number)
+                v = m.GetNamedNumber(k);
+        };
+        if (m.HasKey(L"preset") && m.GetNamedValue(L"preset").ValueType() == json::JsonValueType::String)
+            out.preset = std::wstring(m.GetNamedString(L"preset"));
+        num(L"transparency", out.transparency);
+        num(L"blur", out.blur);
+        num(L"refraction", out.refraction);
+        num(L"edge", out.edge);
+        num(L"dispersion", out.dispersion);
+        num(L"highlight", out.highlight);
+        num(L"shadow", out.shadow);
+        ReadTintJson(m, out.tint);
+        s.materials[i] = std::move(out);
+    }
+}
+
+void WriteMaterialsJson(const json::JsonObject& o, const Settings& s)
+{
+    for (size_t i = 1; i < kMaterialSurfaces; ++i) {
+        if (!s.materials[i]) {
+            o.SetNamedValue(kMaterialKeys[i], json::JsonValue::CreateNullValue());
+            continue;
+        }
+        const Material& m = *s.materials[i];
+        json::JsonObject e;
+        auto num = [&](const wchar_t* k, double v) { e.SetNamedValue(k, json::JsonValue::CreateNumberValue(v)); };
+        e.SetNamedValue(L"preset", json::JsonValue::CreateStringValue(m.preset));
+        num(L"transparency", m.transparency);
+        num(L"blur", m.blur);
+        num(L"refraction", m.refraction);
+        num(L"edge", m.edge);
+        num(L"dispersion", m.dispersion);
+        num(L"highlight", m.highlight);
+        num(L"shadow", m.shadow);
+        e.SetNamedValue(L"tint", json::JsonValue::CreateStringValue(TintText(m.tint)));
+        o.SetNamedValue(kMaterialKeys[i], e);
+    }
+}
+
+// The ranges of the material's values (the global one's and each surface's).
+void ClampMaterial(Material& m)
+{
+    auto c = [](double& v, double lo, double hi, double fallback) {
+        v = v != v ? fallback : std::clamp(v, lo, hi); // NaN -> fallback
+    };
+    const Material d;
+    c(m.transparency, 0, 1, d.transparency);
+    c(m.blur, 0, 1, d.blur);
+    c(m.refraction, 0, 60, d.refraction);
+    c(m.edge, 1, 80, d.edge);
+    c(m.dispersion, 0, 0.5, d.dispersion);
+    c(m.highlight, 0, 1, d.highlight);
+    c(m.shadow, 0, 1, d.shadow);
+    m.tint &= 0xFFFFFF;
+    if (m.preset != L"liquid" && m.preset != L"frosted")
+        m.preset = L"custom";
+}
+
+// Global's is always none: the global material is Settings' own fields.
+void ClampMaterials(std::array<std::optional<Material>, kMaterialSurfaces>& materials)
+{
+    materials[size_t(MaterialSurface::Global)].reset();
+    for (auto& m : materials)
+        if (m)
+            ClampMaterial(*m);
+}
+
 void ReadBarSettingsJson(const json::JsonObject& o, Settings& s)
 {
     auto num = [&](const wchar_t* k, double& v) {
@@ -52,12 +157,7 @@ void ReadBarSettingsJson(const json::JsonObject& o, Settings& s)
     num(L"width", s.width);
     num(L"height", s.height);
     num(L"margin", s.margin);
-    if (o.HasKey(L"tint") && o.GetNamedValue(L"tint").ValueType() == json::JsonValueType::String) {
-        std::wstring t(o.GetNamedString(L"tint"));
-        auto hex = [](wchar_t c) { return (c >= L'0' && c <= L'9') || (c >= L'a' && c <= L'f') || (c >= L'A' && c <= L'F'); };
-        if (t.size() == 7 && t[0] == L'#' && std::all_of(t.begin() + 1, t.end(), hex))
-            s.tint = static_cast<uint32_t>(wcstoul(t.c_str() + 1, nullptr, 16));
-    }
+    ReadTintJson(o, s.tint);
     num(L"iconSize", s.iconSize);
     num(L"iconSpacing", s.iconSpacing);
     num(L"magnify", s.magnify);
@@ -140,6 +240,7 @@ void ReadModuleSettingsJson(const json::JsonObject& o, Settings& s)
     flag(L"barDodge", s.barDodge);
     flag(L"barReserve", s.barReserve);
     flag(L"barFullscreenHide", s.barFullscreenHide);
+    flag(L"desktopIconsAvoid", s.desktopIconsAvoid);
     flag(L"hideBanners", s.hideBanners);
     flag(L"trayHost", s.trayHost);
     ReadStringArrayJson(o, L"stageExcluded", s.stageExcluded);
@@ -318,8 +419,6 @@ void WriteBarJson(const json::JsonObject& o, const Settings& s)
     auto num = [&](const wchar_t* k, double v) { o.SetNamedValue(k, json::JsonValue::CreateNumberValue(v)); };
     auto flag = [&](const wchar_t* k, bool v) { o.SetNamedValue(k, json::JsonValue::CreateBooleanValue(v)); };
     auto str = [&](const wchar_t* k, const std::wstring& v) { o.SetNamedValue(k, json::JsonValue::CreateStringValue(v)); };
-    wchar_t tintText[8];
-    swprintf_s(tintText, L"#%06X", s.tint);
     num(L"version", Settings::kVersion);
     str(L"preset", s.preset);
     num(L"transparency", s.transparency);
@@ -330,7 +429,8 @@ void WriteBarJson(const json::JsonObject& o, const Settings& s)
     num(L"dispersion", s.dispersion);
     num(L"highlight", s.highlight);
     num(L"shadow", s.shadow);
-    str(L"tint", tintText);
+    str(L"tint", TintText(s.tint));
+    WriteMaterialsJson(o, s);
     num(L"width", s.width);
     num(L"height", s.height);
     num(L"margin", s.margin);
@@ -458,6 +558,7 @@ void WriteSystemJson(const json::JsonObject& o, const Settings& s)
     flag(L"barDodge", s.barDodge);
     flag(L"barReserve", s.barReserve);
     flag(L"barFullscreenHide", s.barFullscreenHide);
+    flag(L"desktopIconsAvoid", s.desktopIconsAvoid);
     flag(L"hideBanners", s.hideBanners);
     flag(L"trayHost", s.trayHost);
     flag(L"remoteVisible", s.remoteVisible);
@@ -503,6 +604,13 @@ void NormalizeWidgetSettings(Settings& s)
 }
 
 } // namespace
+
+Material Settings::MaterialFor(MaterialSurface surface) const
+{
+    if (const auto& own = materials[size_t(surface)])
+        return *own;
+    return Material{preset, transparency, blur, refraction, edge, dispersion, highlight, shadow, tint};
+}
 
 void Settings::Clamp()
 {
@@ -585,6 +693,7 @@ void Settings::Clamp()
         pins->resize(64);
     if (preset != L"liquid" && preset != L"frosted")
         preset = L"custom";
+    ClampMaterials(materials);
 }
 
 std::wstring Settings::ToJson() const
@@ -604,6 +713,7 @@ bool Settings::FromJson(const std::wstring& text, const Settings& base, Settings
         return false;
     Settings s = base;
     ReadBarSettingsJson(o, s);
+    ReadMaterialsJson(o, s); // after the global material: theirs start from it
     ReadModuleSettingsJson(o, s);
     ReadExtrasSettingsJson(o, s);
     auto num = [&](const wchar_t* k, double& v) {

@@ -203,10 +203,12 @@ public sealed partial class MainWindow : Window, IDisposable
         PhotoChanged += () =>
         {
             if (!_windowLoaded) return;
-            if (_page == 4) { ShowWidgetMap(); RefreshGallery(); }
+            if (WidgetMapShown) ShowWidgetMap();
+            if (_page == 4) RefreshGallery();
             if (_page == 3) ShowNotifyPreview(false);
             if (_page == 5) ShowStagePreview(false);
             if (_page >= 10) ShowModulePreview(_page);
+            if (MaterialScenePage >= 0) ShowModulePreview(MaterialScenePage);
         };
         MainAbout.PathLabel.Text = CoreClient.SettingsPath;
         var v = typeof(MainWindow).Assembly.GetName().Version;
@@ -236,8 +238,8 @@ public sealed partial class MainWindow : Window, IDisposable
                 ShowWidgetMap();
                 Changed();
             },
-            () => { Changed(); if (_page == 4) { ShowWidgetMap(); RefreshGallery(); } },
-            () => { Changed(); if (_page == 4) { ShowWidgetMap(); RefreshGallery(); } },
+            () => { Changed(); if (WidgetMapShown) ShowWidgetMap(); if (_page == 4) RefreshGallery(); },
+            () => { Changed(); if (WidgetMapShown) ShowWidgetMap(); if (_page == 4) RefreshGallery(); },
             Changed);
     }
 
@@ -349,7 +351,7 @@ public sealed partial class MainWindow : Window, IDisposable
 
     private void SetTint(uint rgb)
     {
-        CurrentSettings.Tint = rgb;
+        EditMaterial(s => s.Tint = rgb);
         MarkCustom();
         _loading = true;
         TintPicker.Color = TintColor(rgb);
@@ -360,10 +362,11 @@ public sealed partial class MainWindow : Window, IDisposable
 
     private void ShowTint()
     {
-        var c = TintColor(CurrentSettings.Tint);
+        uint tint = MaterialView.Tint;
+        var c = TintColor(tint);
         TintSwatch.Fill = new SolidColorBrush(c);
-        TintHex.Text = "#" + CurrentSettings.Tint.ToString("X6", System.Globalization.CultureInfo.InvariantCulture);
-        foreach (var (rgb, _, ring) in _tintButtons) ring.Opacity = rgb == CurrentSettings.Tint ? 1 : 0;
+        TintHex.Text = "#" + tint.ToString("X6", System.Globalization.CultureInfo.InvariantCulture);
+        foreach (var (rgb, _, ring) in _tintButtons) ring.Opacity = rgb == tint ? 1 : 0;
     }
 
     // ---- Controls <-> settings ----
@@ -372,8 +375,8 @@ public sealed partial class MainWindow : Window, IDisposable
     {
         _loading = true;
         foreach (var (d, card) in _rows)
-            card.SetValue(d.Get(CurrentSettings));
-        (CurrentSettings.Preset switch { "liquid" => PresetLiquid, "frosted" => PresetFrosted, _ => PresetCustom }).IsChecked = true;
+            if (!d.Material) card.SetValue(d.Get(CurrentSettings));
+        LoadMaterialControls(); // the material: the global one's or the chosen surface's
         (Photo.Selected switch
         { "wallpaper" => BgWallpaper, "paper" => BgPaper, "geometry" => BgGeometry, "layers" => BgLayers, _ => BgSpecimen }).IsChecked = true;
         ClockSwitch.IsOn = CurrentSettings.ShowClock;
@@ -430,6 +433,7 @@ public sealed partial class MainWindow : Window, IDisposable
         BarDodgeSwitch.Visibility = CurrentSettings.AutoHide != "always" ? Visibility.Visible : Visibility.Collapsed;
         BarReserveSwitch.IsOn = CurrentSettings.BarReserve;
         BarFullscreenHideSwitch.IsOn = CurrentSettings.BarFullscreenHide;
+        DesktopIconsAvoidSwitch.IsOn = CurrentSettings.DesktopIconsAvoid;
         VisibleOptions.Visibility = CurrentSettings.AutoHide == "never" ? Visibility.Visible : Visibility.Collapsed;
         (CurrentSettings.BarEdge switch { "top" => EdgeTop, "left" => EdgeLeft, "right" => EdgeRight, _ => EdgeBottom }).IsChecked = true;
         LoadDisplayControls();
@@ -437,8 +441,6 @@ public sealed partial class MainWindow : Window, IDisposable
         UpdateGallery();
         RebuildPins();
         MainDock.ContextMenuSwitch.IsOn = CurrentSettings.WindowsContextMenu;
-        TintPicker.Color = TintColor(CurrentSettings.Tint);
-        ShowTint();
         _loading = false;
         RefreshLoadedPreviews(true);
     }
@@ -455,7 +457,8 @@ public sealed partial class MainWindow : Window, IDisposable
     private void OnSliderChanged(SliderDef d, double v)
     {
         if (_loading) return;
-        d.Set(CurrentSettings, v);
+        if (d.Material) EditMaterial(s => d.Set(s, v));
+        else d.Set(CurrentSettings, v);
         if (d.Group == "width" && CurrentSettings.AutoWidth)
         {
             CurrentSettings.AutoWidth = false;
@@ -470,7 +473,7 @@ public sealed partial class MainWindow : Window, IDisposable
 
     private void MarkCustom()
     {
-        CurrentSettings.Preset = "custom";
+        EditMaterial(s => s.Preset = "custom");
         bool was = _loading;
         _loading = true;
         PresetCustom.IsChecked = true;
@@ -480,9 +483,12 @@ public sealed partial class MainWindow : Window, IDisposable
     private void OnPresetChecked(object sender, RoutedEventArgs e)
     {
         if (_loading || sender is not RadioButton { Tag: string tag }) return;
-        if (tag == "liquid") CurrentSettings.ApplyMaterial(BarSettings.Liquid());
-        else if (tag == "frosted") CurrentSettings.ApplyMaterial(BarSettings.Frosted());
-        else CurrentSettings.Preset = "custom";
+        EditMaterial(s =>
+        {
+            if (tag == "liquid") s.ApplyMaterial(BarSettings.Liquid());
+            else if (tag == "frosted") s.ApplyMaterial(BarSettings.Frosted());
+            else s.Preset = "custom";
+        });
         LoadIntoControls();
         Changed();
     }
@@ -490,7 +496,8 @@ public sealed partial class MainWindow : Window, IDisposable
     private void OnTintChanged(ColorPicker sender, ColorChangedEventArgs args)
     {
         if (_loading) return;
-        CurrentSettings.Tint = ((uint)args.NewColor.R << 16) | ((uint)args.NewColor.G << 8) | args.NewColor.B;
+        uint tint = ((uint)args.NewColor.R << 16) | ((uint)args.NewColor.G << 8) | args.NewColor.B;
+        EditMaterial(s => s.Tint = tint);
         MarkCustom();
         ShowTint();
         Changed();
@@ -606,6 +613,7 @@ public sealed partial class MainWindow : Window, IDisposable
     private void OnBarDodgeToggled(object s, RoutedEventArgs e) => Set(x => x.BarDodge = BarDodgeSwitch.IsOn);
     private void OnBarReserveToggled(object s, RoutedEventArgs e) => Set(x => x.BarReserve = BarReserveSwitch.IsOn);
     private void OnBarFullscreenHideToggled(object s, RoutedEventArgs e) => Set(x => x.BarFullscreenHide = BarFullscreenHideSwitch.IsOn);
+    private void OnDesktopIconsAvoidToggled(object s, RoutedEventArgs e) => Set(x => x.DesktopIconsAvoid = DesktopIconsAvoidSwitch.IsOn);
     private void OnStatusStyleChecked(object s, RoutedEventArgs e) { if (s is RadioButton { Tag: string t }) Set(x => x.StatusStyle = t); }
     private void OnBarEdgeChecked(object s, RoutedEventArgs e)
     {
@@ -753,9 +761,22 @@ public sealed partial class MainWindow : Window, IDisposable
     {
         if (sender is not FrameworkElement { Tag: string group }) return;
         var d = BarSettings.Liquid();
+        if (group is "clarity" or "edge" or "light")
+        {
+            // The page's material: the global one or the chosen surface's.
+            EditMaterial(s =>
+            {
+                foreach (var (def, _) in _rows)
+                    if (def.Group == group) def.Set(s, def.Get(d));
+                if (group == "clarity") s.Tint = d.Tint;
+                s.Preset = s.SameMaterial(BarSettings.Liquid()) ? "liquid" : s.SameMaterial(BarSettings.Frosted()) ? "frosted" : "custom";
+            });
+            LoadIntoControls();
+            Changed();
+            return;
+        }
         foreach (var (def, _) in _rows)
             if (def.Group == group) def.Set(CurrentSettings, def.Get(d));
-        if (group == "clarity") CurrentSettings.Tint = d.Tint;
         if (group == "width") CurrentSettings.AutoWidth = d.AutoWidth;
         if (group == "size")
         {
@@ -771,11 +792,6 @@ public sealed partial class MainWindow : Window, IDisposable
             CurrentSettings.NotifyFullscreen = d.NotifyFullscreen;
             CurrentSettings.NotifyPlacement = d.NotifyPlacement;
         }
-        if (group is "clarity" or "edge" or "light")
-        {
-            CurrentSettings.Preset = CurrentSettings.SameMaterial(BarSettings.Liquid()) ? "liquid"
-                : CurrentSettings.SameMaterial(BarSettings.Frosted()) ? "frosted" : "custom";
-        }
         LoadIntoControls();
         Changed();
     }
@@ -783,7 +799,7 @@ public sealed partial class MainWindow : Window, IDisposable
     // The material back to the Liquid preset (layout, apps and sources stay as they are).
     private void OnDefaults(object sender, RoutedEventArgs e)
     {
-        CurrentSettings.ApplyMaterial(BarSettings.Liquid());
+        EditMaterial(s => s.ApplyMaterial(BarSettings.Liquid()));
         LoadIntoControls();
         Changed();
     }

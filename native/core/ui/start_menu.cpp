@@ -35,6 +35,7 @@ StartMenu::StartMenu(HINSTANCE instance, TaskModel& tasks, AppCatalog& catalog)
       rows_(kStartGrids[layout_.size].rows),
       grid_(layout_.size)
 {
+    surface_.SetMaterial(MaterialSurface::Start);
     surface_.paint = [this](Canvas& c) { Paint(c); };
     surface_.message = [this](UINT m, WPARAM w, LPARAM l, LRESULT& r) { return Message(m, w, l, r); };
     surface_.onDismiss = [this] { Close(false); }; // a press next to the menu

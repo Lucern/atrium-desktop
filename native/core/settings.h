@@ -6,6 +6,7 @@
 #include "pinned_app.h"
 #include "stage_excluded.h"
 
+#include <array>
 #include <cstdint>
 #include <functional>
 #include <optional>
@@ -21,6 +22,28 @@ inline constexpr const wchar_t* kMenuBarItems[] = {L"atrium",  L"settings", L"fi
 // The control centre's optional modules (controlModules), in the settings app's order.
 inline constexpr const wchar_t* kControlModules[] = {L"stage", L"energysaver", L"darkmode", L"hotspot", L"dnd", L"airplane"};
 
+// One glass material: what a preset sets. Settings keeps the global one in its own fields.
+struct Material {
+    std::wstring preset = L"liquid"; // liquid | frosted | custom (informational)
+    double transparency = 0.95;      // 0 = fully tinted, 1 = clear glass
+    double blur = 0.50;              // 0 = sharp backdrop, 1 = fully frosted
+    double refraction = 30;          // max sample displacement at the rim
+    double edge = 24;                // width of the refracting rim
+    double dispersion = 0.30;        // relative channel spread of the refraction
+    double highlight = 0.80;
+    double shadow = 0.30;
+    uint32_t tint = 0xFFFFFF; // 0xRRGGBB
+    bool operator==(const Material&) const = default;
+};
+
+// What a piece of glass belongs to. Each but Global may have a material of its own
+// (Settings::materials, under kMaterialKeys); without one it takes the global material,
+// as do the popups not named here (notifications, control centre, tray, menus).
+enum class MaterialSurface : uint8_t { Global, Taskbar, Start, Launchpad, Spotlight, Widgets };
+inline constexpr size_t kMaterialSurfaces = 6;
+inline constexpr const wchar_t* kMaterialKeys[kMaterialSurfaces] = {
+    nullptr, L"materialTaskbar", L"materialStart", L"materialLaunchpad", L"materialSpotlight", L"materialWidgets"};
+
 struct Settings {
     static constexpr int kVersion = 2; // 2: Windows notifications on by default (v1 files are migrated)
 
@@ -35,6 +58,8 @@ struct Settings {
     double highlight = 0.80;
     double shadow = 0.30;
     uint32_t tint = 0xFFFFFF;        // 0xRRGGBB
+    // Their own materials, by MaterialSurface; none: the global one above (Global's is always none).
+    std::array<std::optional<Material>, kMaterialSurfaces> materials;
 
     // Layout and content.
     double cornerRadius = 30;        // clamped to half the bar height when drawn
@@ -97,6 +122,7 @@ struct Settings {
     bool barDodge = false;           // always or fullscreen: also hide whenever any window overlaps the bar
     bool barReserve = true;          // always shown: the bar keeps its strip of the screen, maximized windows end before it (#40, #129)
     bool barFullscreenHide = true;   // always shown: a full-screen app in front (a video, F11) has the screen, the bar goes (#134)
+    bool desktopIconsAvoid = false;  // desktop icons where the bar may be move to the next free places (shell/desktop_icons.h)
     std::wstring barEdge = L"bottom"; // bottom | top | left | right
     std::wstring statusStyle = L"ring"; // the status entry: ring (a ring round the Wi-Fi fan) | icons (network, volume, battery)
     // The menu bar at the top of the main display (ui/menu_bar.h), as macOS's: light | dark (acrylic) | transparent.
@@ -186,6 +212,9 @@ struct Settings {
     bool autoUpdate = true;          // check GitHub releases on startup and periodically
     // Pinned apps; nullopt = never saved yet (first run imports the Windows pins).
     std::optional<std::vector<PinnedApp>> pins;
+
+    // The material `surface` is drawn with: its own, else the global one.
+    Material MaterialFor(MaterialSurface surface) const;
 
     // Clamps every value into its valid range (input from disk or the pipe).
     void Clamp();

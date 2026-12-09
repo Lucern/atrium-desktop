@@ -1233,6 +1233,14 @@
   "Add apps to the box": "Добавить приложения в блок",
   "Nine shortcuts": "Девять ярлыков",
   "The desktop's files in one box, sorted by kind": "Файлы рабочего стола в одном блоке, с сортировкой по типу",
-  "The track and its controls": "Трек и элементы управления"
+  "The track and its controls": "Трек и элементы управления",
+  "Global": "Общий",
+  "Glass": "Стекло",
+  "Use the global material": "Общий материал",
+  "Turn off to give it a material of its own, starting from the global one.": "Выключите, чтобы настроить собственный материал, начиная с общего.",
+  "The global material is for every surface that uses it, and for the popups not listed here: notifications, the Control centre, the tray, the calendar and menus.": "Общий материал используют все части, где он выбран, и всплывающие окна, не перечисленные здесь: уведомления, Центр управления, трей, календарь и меню.",
+  "Keep desktop icons clear": "Значки не под панелью",
+  "Keep desktop icons clear of the taskbar": "Убирать значки рабочего стола из-под панели задач",
+  "Desktop icons where the taskbar may be move on to the next free places, still in order on the desktop's grid; the others stay where they are. Not while “Auto arrange icons” is on for the desktop.": "Значки рабочего стола там, где может быть панель задач, переходят на следующие свободные места, по порядку и по сетке рабочего стола; остальные остаются на месте. Не работает, пока для рабочего стола включено «Упорядочить значки автоматически»."
  }
 }

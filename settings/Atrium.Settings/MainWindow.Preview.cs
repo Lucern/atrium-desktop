@@ -225,7 +225,7 @@ public sealed partial class MainWindow
             if (_notifyBarScale > 0 && Math.Abs(_notifyBarScale - scale) > 0.001)
                 ResizeNotifyBar(bar, (float)(_notifyBarScale / scale));
             _notifyBarScale = scale;
-        }, overlays: true, scaled: true);
+        }, overlays: true, scaled: true, material: CurrentSettings.ForSurface(MaterialSurface.Taskbar));
         return bar;
     }
 
@@ -405,7 +405,7 @@ public sealed partial class MainWindow
 
     private void OnWidgetStageSizeChanged(object sender, SizeChangedEventArgs e)
     {
-        if (_windowLoaded && _page == 4 && Math.Abs(e.NewSize.Width - e.PreviousSize.Width) > 0.5) ShowWidgetMap();
+        if (_windowLoaded && WidgetMapShown && Math.Abs(e.NewSize.Width - e.PreviousSize.Width) > 0.5) ShowWidgetMap();
     }
 
     // A widget on the map: where it is in the core's grid, its card (its glass and its face), and
@@ -584,10 +584,10 @@ public sealed partial class MainWindow
                 NotifyFilter = NotifyFilters.LastWrite | NotifyFilters.FileName | NotifyFilters.Size,
                 EnableRaisingEvents = true,
             };
-            void OnChanged(object _1, FileSystemEventArgs _2) => DispatcherQueue.TryEnqueue(() => { if (_page == 4) ShowWidgetMap(); });
+            void OnChanged(object _1, FileSystemEventArgs _2) => DispatcherQueue.TryEnqueue(() => { if (WidgetMapShown) ShowWidgetMap(); });
             _widgetWatcher.Changed += OnChanged;
             _widgetWatcher.Created += OnChanged;
-            _widgetWatcher.Renamed += (_, _) => DispatcherQueue.TryEnqueue(() => { if (_page == 4) ShowWidgetMap(); });
+            _widgetWatcher.Renamed += (_, _) => DispatcherQueue.TryEnqueue(() => { if (WidgetMapShown) ShowWidgetMap(); });
         }
 
         // Match the selected desktop's grid, including mixed scaling.
@@ -663,7 +663,8 @@ public sealed partial class MainWindow
             Canvas.SetLeft(_mapBar, bar.X - pad);
             Canvas.SetTop(_mapBar, bar.Y - pad);
             Ready("widgets", photoGeneration);
-        }, overlays: true, scaled: true);
+        }, overlays: true, scaled: true, material: CurrentSettings.ForSurface(MaterialSurface.Widgets),
+           lastMaterial: CurrentSettings.ForSurface(MaterialSurface.Taskbar));
 
         WidgetMapCaption.Text = !CurrentSettings.Widgets ? Loc.T("Desktop widgets are off")
             : shown == 0 ? Loc.T("No widgets yet")
@@ -678,7 +679,7 @@ public sealed partial class MainWindow
         _ = Task.Delay(80).ContinueWith(_ => DispatcherQueue.TryEnqueue(() =>
         {
             _widgetRetryPending = false;
-            if (_page == 4) ShowWidgetMap();
+            if (WidgetMapShown) ShowWidgetMap();
         }), TaskScheduler.Default);
     }
 

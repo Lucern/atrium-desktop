@@ -106,6 +106,7 @@ add_library(atrium_core_lib STATIC
     shell/shell_launch.cpp
     shell/jump_list.cpp
     shell/folder_stacks.cpp
+    shell/desktop_icons.cpp
     shell/desktop_shelf.cpp
     shell/wechat_source.cpp
     shell/wechat_db.cpp

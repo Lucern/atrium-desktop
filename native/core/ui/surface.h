@@ -215,6 +215,8 @@ public:
     // No glass at all: the content alone, transparent where nothing is drawn (Stage Manager's
     // strip, a widget with its own opaque face). May change while shown: the glass layer goes or comes.
     void SetGlassless(bool on);
+    // Whose material its glass takes (the start menu's, the widgets', ...); the global one unless set.
+    void SetMaterial(MaterialSurface material);
     // Separate pieces of glass (content DIP), back to front; empty: the whole
     // content with the radius. Published to the glass when they change.
     void SetShapes(const std::vector<ShapeDip>& shapes, bool animating = false);
@@ -259,6 +261,7 @@ private:
     bool desktopLayer_ = false;
     bool clickThrough_ = false;
     bool glassless_ = false;
+    MaterialSurface material_ = MaterialSurface::Global;
     float insetDip_;
     bool visible_ = false;
     bool hiding_ = false;    // closing animation running

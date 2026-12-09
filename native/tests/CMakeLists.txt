@@ -25,6 +25,7 @@ add_executable(atrium_unit_tests
     bar_shutdown.cpp
     capture_policy.cpp
     desktop_backdrop_target.cpp
+    desktop_icons.cpp
     folder_stack_layout.cpp
     folder_stacks.cpp
     game_pause.cpp

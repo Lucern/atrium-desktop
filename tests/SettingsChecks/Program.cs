@@ -369,6 +369,16 @@ Require(new PinnedApp("Explorer", "", "", "Microsoft.Windows.Explorer").AllowsMu
     };
     Require(BarSettings.FromJson(extrasCustom.ToJson(), new()).SameAs(extrasCustom),
         "Extras settings must survive a round trip.");
+    var ownMaterial = new BarSettings();
+    ownMaterial.Materials[(int)MaterialSurface.Start] = BarSettings.Frosted().GlobalMaterial;
+    Require(BarSettings.FromJson(ownMaterial.ToJson(), new()).SameAs(ownMaterial) && !ownMaterial.SameAs(new BarSettings()),
+        "A surface's own material must survive a round trip and count as an edit.");
+    Require(ownMaterial.ForSurface(MaterialSurface.Start).Blur == 1 && ownMaterial.ForSurface(MaterialSurface.Taskbar).Blur == 0.5 &&
+            ownMaterial.ForSurface(MaterialSurface.Start).Width == ownMaterial.Width,
+        "A surface's settings must carry its own material, or the global one, and nothing else of it.");
+    Require(BarSettings.FromJson(JsonNode.Parse("""{"materialStart":null}""")!.AsObject(), ownMaterial).Materials[(int)MaterialSurface.Start] == null &&
+            BarSettings.FromJson(JsonNode.Parse("""{"blur":0.1}""")!.AsObject(), ownMaterial).Materials[(int)MaterialSurface.Start] is { Blur: 1 },
+        "null must return a surface to the global material; a patch without its key must keep it.");
     foreach (var edit in new Action<BarSettings>[]
     {
         s => s.ShowLaunchpad = false, s => s.LaunchpadMaterial = "tint", s => s.LaunchpadLayout = "fullscreen",
@@ -427,6 +437,9 @@ foreach (var (k, node) in schemaKeys)
         "language" => "en",
         "stringArray" => new JsonArray("a.exe"),
         "pins" => new JsonArray(new JsonObject { ["name"] = "App", ["path"] = @"C:\app.exe", ["args"] = "--x", ["aumid"] = "", ["multipleWindows"] = true }),
+        "material" => JsonNode.Parse("""
+            {"preset":"frosted","transparency":0.8,"blur":1,"refraction":6,"edge":10,"dispersion":0.04,"highlight":0.45,"shadow":0.3,"tint":"#F5F5FA"}
+            """),
         _ => throw new InvalidOperationException($"Unknown schema type for {k}")
     };
 }
@@ -477,6 +490,17 @@ foreach (var (k, node) in schemaKeys)
                 new JsonObject { ["name"] = "B", ["path"] = @"C:\b.exe", ["multipleWindows"] = false },
                 new JsonObject { ["name"] = "C", ["path"] = @"C:\c.exe" }));
             Add("bad", "bad"); break;
+        case "material":
+            Add("null", null); Add("bad", "bad"); Add("arr", new JsonArray());
+            Add("full", JsonNode.Parse("""
+                {"preset":"liquid","transparency":0.5,"blur":0.25,"refraction":12,"edge":40,"dispersion":0.1,"highlight":0.6,"shadow":0.7,"tint":"#2E3138"}
+                """));
+            Add("partial", JsonNode.Parse("""{"blur":0.2,"tint":"#ffe6c8"}"""));
+            Add("over", JsonNode.Parse("""
+                {"preset":"glass","transparency":5,"blur":-1,"refraction":99,"edge":0,"dispersion":2,"highlight":-3,"shadow":9,"tint":"#12"}
+                """));
+            Add("wrongTypes", JsonNode.Parse("""{"preset":3,"transparency":"0.5","tint":false}"""));
+            Add("empty", new JsonObject()); break;
     }
 }
 
@@ -565,10 +589,26 @@ static void AssertSchemaCompliance(string label, JsonObject cs, JsonObject schem
             "pins" => (!hasKey || val is null)
                 ? s["optional"]?.GetValue<bool>() == true
                 : val is JsonArray pa && pa.Count <= (s["maxCount"]?.GetValue<int>() ?? 64),
+            "material" => hasKey && (val is null || val is JsonObject mo && MaterialCompliant(mo, schemaKeys)),
             _ => throw new InvalidOperationException($"Unknown schema type {type} for {k}")
         };
         Require(ok, $"Schema violation [{label}] for {k} ({type}): {val?.ToJsonString() ?? "<omitted>"}");
     }
+}
+
+// A surface's own material: the global material's keys, each within the global key's schema.
+static bool MaterialCompliant(JsonObject m, JsonObject schemaKeys)
+{
+    string[] keys = ["preset", "transparency", "blur", "refraction", "edge", "dispersion", "highlight", "shadow", "tint"];
+    return m.Count == keys.Length && keys.All(k => m.TryGetPropertyValue(k, out var v) && v is JsonValue jv && schemaKeys[k]!["type"]!.GetValue<string>() switch
+    {
+        "number" => jv.GetValueKind() == JsonValueKind.Number &&
+            double.Parse(jv.ToJsonString(), CultureInfo.InvariantCulture) is double d &&
+            d >= schemaKeys[k]!["min"]!.GetValue<double>() && d <= schemaKeys[k]!["max"]!.GetValue<double>(),
+        "enum" => jv.TryGetValue(out string? es) && schemaKeys[k]!["values"]!.AsArray().Any(x => x!.GetValue<string>() == es),
+        "tint" => jv.TryGetValue(out string? ts) && TintRegex().IsMatch(ts),
+        _ => false,
+    });
 }
 
 for (int i = 0; i < cases.Count; i++)

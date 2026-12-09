@@ -584,8 +584,9 @@ bool BarPainter::AnimateSlide(const BarScene& scene, double nowMs)
 
 bool BarPainter::UpdateDotInk(const BarScene& scene, const Readback& backdrop, const Settings& settings, double nowMs)
 {
-    float mix = float(1 - settings.transparency);
-    float tint = (0.2126f * float((settings.tint >> 16) & 255) + 0.7152f * float((settings.tint >> 8) & 255) + 0.0722f * float(settings.tint & 255)) / 255.f;
+    const Material material = settings.MaterialFor(MaterialSurface::Taskbar);
+    float mix = float(1 - material.transparency);
+    float tint = (0.2126f * float((material.tint >> 16) & 255) + 0.7152f * float((material.tint >> 8) & 255) + 0.0722f * float(material.tint & 255)) / 255.f;
     const EdgeFrame frame = BarFrameFor(scene);
     bool moving = false;
     for (const auto& item : scene.items) {

@@ -107,7 +107,7 @@ public sealed partial class MainWindow
         PhotoChanged += () =>
         {
             _fixedSwatchWorker.Post(new SwatchPhoto(Photo.Generation, Photo.Capture()));
-            _swatchSettings = CurrentSettings.Clone();
+            _swatchSettings = MaterialView.Clone();
             _swatchWorker?.Post(_swatchSettings);
         };
     }
@@ -243,8 +243,12 @@ public sealed partial class MainWindow
         }
         PositionTaskbar(bar, loupe);
         DrawAnnotations(bar);
-        _renderWorker.Post(new RenderJob(CurrentSettings.Clone(), bar, _heroW, _heroH, RasterScale, loupe, Photo.Capture(), Photo.Generation));
+        _renderWorker.Post(new RenderJob(HeroMaterial(), bar, _heroW, _heroH, RasterScale, loupe, Photo.Capture(), Photo.Generation));
     }
+
+    // The bar's material in the preview: on the material page the one being adjusted (the global one or the
+    // taskbar's), else the taskbar's.
+    private BarSettings HeroMaterial() => _page == MaterialPage ? MaterialView.Clone() : CurrentSettings.ForSurface(MaterialSurface.Taskbar);
 
     private bool DarkInk() => CurrentSettings.TextColor == "dark" || (CurrentSettings.TextColor == "auto" && _darkInk);
 
@@ -530,8 +534,8 @@ public sealed partial class MainWindow
 
     private void UpdateCustomSwatch()
     {
-        if (_page != 0 || (_swatchSettings?.SameMaterial(CurrentSettings) ?? false)) return;
-        _swatchSettings = CurrentSettings.Clone();
+        if (_page != 0 || (_swatchSettings?.SameMaterial(MaterialView) ?? false)) return;
+        _swatchSettings = MaterialView.Clone();
         _swatchWorker?.Post(_swatchSettings);
     }
 

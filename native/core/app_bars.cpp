@@ -15,6 +15,7 @@
 #include "settings_server.h"
 #include "shell/app_catalog.h"
 #include "shell/desktop_agent_client.h"
+#include "shell/desktop_icons.h"
 #include "shell/displays.h"
 #include "shell/feishu_source.h"
 #include "shell/game_pause.h"
@@ -44,6 +45,7 @@
 #include "ui/window_preview.h"
 #include "win32_path.h"
 
+#include <shellscalingapi.h>
 #include <winrt/Windows.Data.Json.h>
 #include <winrt/Windows.Foundation.Collections.h>
 
@@ -121,6 +123,27 @@ void ApplyNotificationSources(const Settings& s, bool badgesChanged)
         g_app.feishu.reset();
 }
 
+// Desktop icons clear of where the bar may be, on each display it may come to.
+void ApplyDesktopIcons(const Settings& s, const std::vector<DisplayInfo>& displays)
+{
+    std::vector<RECT> blocked;
+    if (s.bar && s.desktopIconsAvoid) {
+        const HMONITOR fixed = s.dockDisplayMode == L"fixed" ? ResolveDisplay(displays, s.dockDisplay) : nullptr;
+        for (const DisplayInfo& d : displays) {
+            if ((s.dockDisplayMode == L"primary" && !d.primary) || (fixed && d.monitor != fixed))
+                continue;
+            UINT dpi = 96, dpiY = 96;
+            GetDpiForMonitor(d.monitor, MDT_EFFECTIVE_DPI, &dpi, &dpiY);
+            blocked.push_back(BarFootprint(ParseBarEdge(s.barEdge), d.bounds, float(dpi) / 96.f, s.height, s.margin, s.autoWidth, s.width));
+        }
+    }
+    if (blocked.empty() && !g_app.desktopIcons)
+        return;
+    if (!g_app.desktopIcons)
+        g_app.desktopIcons = std::make_unique<DesktopIconAvoider>();
+    g_app.desktopIcons->Set(std::move(blocked));
+}
+
 void ApplyDesktopAndSystemSettings(const Settings& s)
 {
     const auto displays = ConnectedDisplays();
@@ -151,6 +174,7 @@ void ApplyDesktopAndSystemSettings(const Settings& s)
     g_app.widgets->SetLocation(widgetLoc);
     g_app.widgets->SetEnabled(s.widgets);
     g_app.widgetsOn = s.widgets;
+    ApplyDesktopIcons(s, displays);
 
     const bool keyStart = s.bar && s.winKeyStart && !LowIntegrity(), keyNumbers = s.bar && s.winNumbers && !LowIntegrity();
     if (keyStart != g_app.winKeyStart || keyNumbers != g_app.winNumbers || bool(g_app.winKey) != (keyStart || keyNumbers)) {

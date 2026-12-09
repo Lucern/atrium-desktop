@@ -29,6 +29,7 @@ class Bar;
 class CalendarPanel;
 class ControlCenter;
 class DesktopAgentClient;
+class DesktopIconAvoider;
 class DesktopWidgets;
 class ExtrasHost;
 class FeishuSource;
@@ -121,6 +122,7 @@ struct AppState {
     std::unique_ptr<ControlCenter> control;
     std::unique_ptr<CalendarPanel> calendar;
     std::unique_ptr<DesktopWidgets> widgets;
+    std::unique_ptr<DesktopIconAvoider> desktopIcons; // desktopIconsAvoid; made when first turned on
     std::unique_ptr<SystemChrome> chrome;
     std::unique_ptr<GlassMenu> menu;
     std::unique_ptr<MenuBar> menuBar; // the menu bar at the top of the main display (menuBar)

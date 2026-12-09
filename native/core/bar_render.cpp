@@ -45,7 +45,8 @@ void SampleBarInks(const BarScene& s, const Settings& st, RECT w, const Readback
         if (r.right <= r.left)
             return;
         r = ef.ToArea(r);
-        const float p = float(GlassRenderer::kPad), lum = GlassLuma(st, rb.RegionLuma(r.left + p, r.top + p, r.right + p, r.bottom + p));
+        const float p = float(GlassRenderer::kPad);
+        const float lum = GlassLuma(st, rb.RegionLuma(r.left + p, r.top + p, r.right + p, r.bottom + p), MaterialSurface::Taskbar);
         dark = lum > kDarkInkAbove ? true : lum < kLightInkBelow ? false : dark;
     };
     D2D1_RECT_F r = s.clock;
@@ -148,7 +149,7 @@ void LogRenderMinuteStats(RenderMinuteStats& stats, unsigned keepFrameCopies)
 
 GlassParams BarFrameParams(const Settings& settings, float scale, const BarFrame& bf, BarEdge edge, RECT window)
 {
-    GlassParams params = ParamsFor(settings, scale, float(Bar::kInsetDip));
+    GlassParams params = ParamsFor(settings, scale, float(Bar::kInsetDip), MaterialSurface::Taskbar);
     params.radius = std::min(params.radius, std::min(bf.shape.right - bf.shape.left, bf.shape.bottom - bf.shape.top) / 2);
     params.shapeL = bf.shape.left;
     params.shapeT = bf.shape.top;

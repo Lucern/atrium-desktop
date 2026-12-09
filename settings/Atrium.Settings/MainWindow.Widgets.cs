@@ -202,7 +202,7 @@ public sealed partial class MainWindow
         foreach (var preview in _galleryStages)
         {
             if (preview.RenderedMaterial != null &&
-                preview.RenderedMaterial.SameMaterial(CurrentSettings) &&
+                preview.RenderedMaterial.SameMaterial(CurrentSettings.ForSurface(MaterialSurface.Widgets)) &&
                 preview.RenderedMaterial.WidgetMaterial == CurrentSettings.WidgetMaterial &&
                 preview.RenderedMaterial.WidgetLocationMode == CurrentSettings.WidgetLocationMode &&
                 preview.RenderedMaterial.WidgetLocationCountry == CurrentSettings.WidgetLocationCountry &&
@@ -230,7 +230,7 @@ public sealed partial class MainWindow
         if (w <= 0 || h <= 0) return;
         double k = Math.Min((sw - 28) / w, (sh - 28) / h);
         if (!double.IsFinite(k) || k <= 0) return;
-        preview.RenderedMaterial = CurrentSettings.Clone();
+        preview.RenderedMaterial = CurrentSettings.ForSurface(MaterialSurface.Widgets);
         preview.RenderedGen = Photo.Generation;
         var tile = new GlassTile((sw - w * k) / 2, (sh - h * k) / 2, w * k, h * k, 22 * k);
         int mine = 0;
@@ -265,7 +265,7 @@ public sealed partial class MainWindow
             face.Height = tile.H;
             Canvas.SetLeft(face, tile.X);
             Canvas.SetTop(face, tile.Y);
-        }));
+        }), material: preview.RenderedMaterial);
     }
 
     private void EnqueueGalleryApply(Action apply)
@@ -312,8 +312,9 @@ public sealed partial class MainWindow
     // One drain for all tile previews, with at most two tiles rendering at once. Pending requests
     // replace only the same target; equal viewports share a backdrop. No full-size map or obsolete
     // photo is kept alive after the batch.
+    // LastMaterial: the last tile's, when it is another surface's glass (the bar under the widgets).
     private sealed record TileJob(object Target, int Id, double W, double H, double K, double Rs,
-                                  IReadOnlyList<GlassTile> Tiles, GlassTile? Bar, BarSettings Material,
+                                  IReadOnlyList<GlassTile> Tiles, GlassTile? Bar, BarSettings Material, BarSettings? LastMaterial,
                                   Lazy<Photo> Photo, Action<TileFrame> Done, bool Overlays, bool Scaled);
     private readonly Lock _tileLock = new();
     private readonly Dictionary<object, TileJob> _pendingTiles = [];
@@ -350,8 +351,11 @@ public sealed partial class MainWindow
         }
     }
 
+    // `material`: the settings the glass is drawn with (by default the global material's); `lastMaterial`,
+    // with overlays only: the last tile's.
     private int PostTiles(object target, double w, double h, double k, IReadOnlyList<GlassTile> tiles, GlassTile? bar,
-                          Action<TileFrame> done, bool overlays = false, bool scaled = false)
+                          Action<TileFrame> done, bool overlays = false, bool scaled = false, BarSettings? material = null,
+                          BarSettings? lastMaterial = null)
     {
         if (_tilesStopped || _updatesClosed || _session.Closed ||
             !double.IsFinite(w) || !double.IsFinite(h) || !double.IsFinite(k) ||
@@ -366,7 +370,8 @@ public sealed partial class MainWindow
         lock (_tileLock)
         {
             if (_tilesStopped) return mine;
-            _pendingTiles[target] = new TileJob(target, mine, w, h, k, rs, tiles, bar, CurrentSettings.Clone(), Photo.Capture(), done, overlays, scaled);
+            _pendingTiles[target] = new TileJob(target, mine, w, h, k, rs, tiles, bar, material ?? CurrentSettings.Clone(), lastMaterial,
+                                                    Photo.Capture(), done, overlays, scaled);
             if (!_tilesBusy)
             {
                 _tilesBusy = true;
@@ -446,7 +451,11 @@ public sealed partial class MainWindow
                             if (job.Overlays)
                             {
                                 // Scaled: the widget map, whose picture comes along (its cards move over it).
-                                var cards = GlassRenderer.CardOverlays(bg, job.Material, job.Rs, job.Tiles, job.Scaled ? job.K : 0);
+                                double cardScale = job.Scaled ? job.K : 0;
+                                var cards = GlassRenderer.CardOverlays(bg, job.Material, job.Rs,
+                                    job.LastMaterial == null ? job.Tiles : [.. job.Tiles.SkipLast(1)], cardScale);
+                                if (job.LastMaterial is { } last)
+                                    cards = [.. cards, .. GlassRenderer.CardOverlays(bg, last, job.Rs, [job.Tiles[^1]], cardScale)];
                                 frame = new TileFrame(job.Scaled ? bg.Base : [], pw, ph, job.Rs, [.. cards.Select(c => c.Luma)], cards);
                             }
                             else

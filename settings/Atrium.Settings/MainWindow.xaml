@@ -97,6 +97,28 @@
                 <StackPanel x:Name="CenterStack" Style="{StaticResource WorkspaceStackStyle}" SizeChanged="OnCenterSizeChanged">
                     <!-- The page's title, at the top of the page (not in the window's title bar) -->
                     <TextBlock x:Name="PageTitle" Style="{StaticResource LargeTitleStyle}" Margin="2,2,0,-4" />
+                    <!-- Material: whose glass the page adjusts (MainWindow.MaterialTargets.cs) -->
+                    <StackPanel x:Name="MaterialTargetBar" Spacing="12" Visibility="Collapsed">
+                        <local:SegmentTrack x:Name="MaterialTargets" HorizontalAlignment="Left">
+                            <RadioButton GroupName="materialtarget" Content="Global" Tag="Global" Style="{StaticResource SegmentStyle}"
+                                         Checked="OnMaterialTargetChecked" IsChecked="True" />
+                            <RadioButton GroupName="materialtarget" Content="Taskbar" Tag="Taskbar" Style="{StaticResource SegmentStyle}"
+                                         Checked="OnMaterialTargetChecked" />
+                            <RadioButton GroupName="materialtarget" Content="Start menu" Tag="Start" Style="{StaticResource SegmentStyle}"
+                                         Checked="OnMaterialTargetChecked" />
+                            <RadioButton GroupName="materialtarget" Content="Launchpad" Tag="Launchpad" Style="{StaticResource SegmentStyle}"
+                                         Checked="OnMaterialTargetChecked" />
+                            <RadioButton GroupName="materialtarget" Content="Spotlight" Tag="Spotlight" Style="{StaticResource SegmentStyle}"
+                                         Checked="OnMaterialTargetChecked" />
+                            <RadioButton GroupName="materialtarget" Content="Widgets" Tag="Widgets" Style="{StaticResource SegmentStyle}"
+                                         Checked="OnMaterialTargetChecked" />
+                        </local:SegmentTrack>
+                        <TextBlock x:Name="MaterialGlobalNote" Style="{StaticResource FootnoteStyle}" Margin="4,0,0,0" TextWrapping="Wrap"
+                                   Text="The global material is for every surface that uses it, and for the popups not listed here: notifications, the Control centre, the tray, the calendar and menus." />
+                        <local:ToggleTile x:Name="FollowGlobalSwitch" Title="Use the global material" SwitchName="Use the global material"
+                                          Toggled="OnFollowGlobalToggled" Visibility="Collapsed"
+                                          Note="Turn off to give it a material of its own, starting from the global one." />
+                    </StackPanel>
                     <!-- The live preview: the glass bar over the photo (material, shape, dock) -->
                     <StackPanel x:Name="HeroBlock" Spacing="10">
                         <Border x:Name="HeroFrame" Height="360" CornerRadius="28" Background="#FFCBD3DD" SizeChanged="OnHeroSizeChanged">
@@ -138,6 +160,9 @@
                             </StackPanel>
                         </Grid>
                     </StackPanel>
+
+                    <!-- The start menu's, Launchpad's or Spotlight's stage, or the widget map, lent by its page -->
+                    <StackPanel x:Name="MaterialStageHost" Visibility="Collapsed" />
 
                     <!-- ==== Material: presets and the basic three ==== -->
                     <StackPanel x:Name="MainMaterial" Spacing="26">
@@ -370,7 +395,7 @@
 
                     <!-- ==== Widgets: the desktop's layout, and the gallery ==== -->
                     <StackPanel x:Name="MainWidgets" Visibility="Collapsed" Spacing="26">
-                        <StackPanel Spacing="10">
+                        <StackPanel x:Name="WidgetMapBlock" Spacing="10">
                             <Border x:Name="WidgetStage" Height="320" CornerRadius="28" Background="#FFCBD3DD" SizeChanged="OnWidgetStageSizeChanged">
                                 <Grid>
                                     <Viewbox Stretch="Fill">
@@ -626,6 +651,10 @@
                                                       Toggled="OnBarFullscreenHideToggled" Flat="True"
                                                       Note="A full-screen video or app (F11) has the whole screen; the taskbar comes back when it leaves full screen. Games always hide it." />
                                 </StackPanel>
+                                <local:ToggleTile x:Name="DesktopIconsAvoidSwitch" Title="Keep desktop icons clear"
+                                                  SwitchName="Keep desktop icons clear of the taskbar"
+                                                  Toggled="OnDesktopIconsAvoidToggled" Flat="True"
+                                                  Note="Desktop icons where the taskbar may be move on to the next free places, still in order on the desktop's grid; the others stay where they are. Not while “Auto arrange icons” is on for the desktop." />
                                 <StackPanel Style="{StaticResource FlatRowStyle}">
                                     <TextBlock Text="Position" Style="{StaticResource RowTitleStyle}" />
                                     <local:SegmentTrack>

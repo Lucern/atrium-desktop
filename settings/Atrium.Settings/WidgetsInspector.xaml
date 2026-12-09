@@ -79,7 +79,7 @@
             <StackPanel Style="{StaticResource FlatRowStyle}">
                 <TextBlock Text="Material" Style="{StaticResource RowTitleStyle}" />
                 <local:SegmentTrack>
-                    <RadioButton x:Name="MaterialGlass" GroupName="widgetmaterial" Content="Follow taskbar" Tag="glass"
+                    <RadioButton x:Name="MaterialGlass" GroupName="widgetmaterial" Content="Glass" Tag="glass"
                                  Style="{StaticResource SegmentStyle}" Checked="OnWidgetMaterialChecked" />
                     <RadioButton x:Name="MaterialDusk" GroupName="widgetmaterial" Content="Dusk" Tag="dusk"
                                  Style="{StaticResource SegmentStyle}" Checked="OnWidgetMaterialChecked" />

@@ -60,7 +60,8 @@ public sealed partial class MainWindow
             }
         }
 
-        protected override bool IsOpen => M.CurrentSettings.Spotlight;
+        protected override bool IsOpen => M.CurrentSettings.Spotlight || OnMaterialPage;
+        protected override MaterialSurface Surface => MaterialSurface.Spotlight;
         private static double ListH => Lines.Sum(l => l.Glyph == null ? HeaderH : RowH);
         private static double CH => FieldH + 2 * ListPad + ListH;
         protected override Size PopupSize => new(CW, CH);

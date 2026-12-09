@@ -217,6 +217,7 @@ void Surface::PublishPanel()
     }
     p.visible = visible_ || hiding_;
     p.desktop = desktopLayer_;
+    p.material = material_;
     if (desktopLayer_)
         p.offset = POINT{window_.left - nativeWindow_.left, window_.top - nativeWindow_.top};
     p.animating = shapesAnimating_;
@@ -237,6 +238,15 @@ void Surface::StartGlassWait()
     shownMs_ = ClockMs();
     if (!glassless_)
         SetTimer(hwnd_, kGlassWaitTimer, UINT(kGlassWaitMs) + 20, nullptr);
+}
+
+void Surface::SetMaterial(MaterialSurface material)
+{
+    if (material == material_)
+        return;
+    material_ = material;
+    if (visible_ || hiding_)
+        PublishPanel();
 }
 
 void Surface::SetGlassless(bool on)
