@@ -142,6 +142,56 @@ winrt::com_ptr<ID3D11Texture2D> MakeSolidWithModifiedPixel(const Gpu& gpu, int w
     return MakeBgraTexture(gpu, width, height, bgra);
 }
 
+uint16_t FloatToHalf(float value)
+{
+    uint32_t bits = 0;
+    std::memcpy(&bits, &value, sizeof(bits));
+    const uint32_t sign = (bits >> 16) & 0x8000u;
+    const int exp = static_cast<int>((bits >> 23) & 0xFFu) - 127 + 15;
+    uint32_t mant = bits & 0x007FFFFFu;
+    if ((bits & 0x7FFFFFFFu) == 0)
+        return static_cast<uint16_t>(sign);
+    if (exp <= 0)
+        return static_cast<uint16_t>(sign);
+    if (exp >= 31)
+        return static_cast<uint16_t>(sign | 0x7BFFu);
+    mant >>= 13;
+    return static_cast<uint16_t>(sign | (static_cast<uint32_t>(exp) << 10) | mant);
+}
+
+float SrgbByteToLinear(uint8_t value)
+{
+    const float s = static_cast<float>(value) / 255.0f;
+    return s <= 0.04045f ? s / 12.92f : std::pow((s + 0.055f) / 1.055f, 2.4f);
+}
+
+winrt::com_ptr<ID3D11Texture2D> MakeSolidFp16Texture(const Gpu& gpu, int width, int height, float r, float g, float b, float a = 1.0f)
+{
+    const std::array<uint16_t, 4> px{FloatToHalf(r), FloatToHalf(g), FloatToHalf(b), FloatToHalf(a)};
+    std::vector<uint16_t> rgba(static_cast<size_t>(width) * static_cast<size_t>(height) * 4);
+    for (size_t i = 0; i < rgba.size(); i += 4) {
+        rgba[i] = px[0];
+        rgba[i + 1] = px[1];
+        rgba[i + 2] = px[2];
+        rgba[i + 3] = px[3];
+    }
+    D3D11_TEXTURE2D_DESC td{};
+    td.Width = static_cast<UINT>(width);
+    td.Height = static_cast<UINT>(height);
+    td.MipLevels = 1;
+    td.ArraySize = 1;
+    td.Format = DXGI_FORMAT_R16G16B16A16_FLOAT;
+    td.SampleDesc = {1, 0};
+    td.Usage = D3D11_USAGE_DEFAULT;
+    td.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+    D3D11_SUBRESOURCE_DATA init{};
+    init.pSysMem = rgba.data();
+    init.SysMemPitch = static_cast<UINT>(width * 8);
+    winrt::com_ptr<ID3D11Texture2D> tex;
+    winrt::check_hresult(gpu.device->CreateTexture2D(&td, &init, tex.put()));
+    return tex;
+}
+
 TEST(GlassRenderTest, SolidBackdropOpaqueInteriorAndShadow)
 {
     const Gpu gpu = Gpu::ForWarp();
@@ -530,6 +580,105 @@ TEST(GlassRenderTest, ResizeEdgeDimensionsAndReadyPop)
         EXPECT_EQ(td.Height, static_cast<UINT>(h));
         EXPECT_TRUE(RenderOffscreen(gpu, glass, bg.get(), 64, 64, params).AllPremultipliedValid());
     }
+}
+
+TEST(GlassRenderTest, HdrFp16BackdropNormalizesSdrWhiteWithoutOverexposure)
+{
+    const Gpu gpu = Gpu::ForWarp();
+    GlassRenderer glass(GlassRenderer::Offscreen{}, gpu, kDefaultW, kDefaultH);
+    // SDR (r=200, g=120, b=40) composited into scRGB at 240 nits (sdrWhiteScale = 3.0).
+    constexpr float kWhiteScale = 3.0f;
+    const auto fp16Bg = MakeSolidFp16Texture(gpu, kFrameW, kFrameH, SrgbByteToLinear(200) * kWhiteScale, SrgbByteToLinear(120) * kWhiteScale,
+                                             SrgbByteToLinear(40) * kWhiteScale);
+    const GlassParams params = MakeDefaultParams();
+
+    glass.UpdateBackdrop(fp16Bg.get(), 64, 64, kWhiteScale);
+    EXPECT_TRUE(glass.Present(params, {}));
+    const BgraImage normalizedImg = ReadbackBgra(gpu, glass.OffscreenTarget());
+    EXPECT_TRUE(normalizedImg.AllPremultipliedValid());
+    const BgraPixel normalizedCenter = normalizedImg.At(128, 48);
+    EXPECT_EQ(normalizedCenter.a, 255);
+    EXPECT_NEAR(normalizedCenter.r, 200, 1);
+    EXPECT_NEAR(normalizedCenter.g, 120, 1);
+    EXPECT_NEAR(normalizedCenter.b, 40, 1);
+
+    // Second UpdateBackdrop after Present queues CompareCS readback for luminance verification.
+    glass.UpdateBackdrop(fp16Bg.get(), 64, 64, kWhiteScale);
+    const std::optional<atrium::Readback> rb = PollGlassReadback(gpu, glass);
+    if (!rb) {
+        ADD_FAILURE() << "expected HDR readback";
+        return;
+    }
+    const float regionLuma = rb->RegionLuma(static_cast<float>(GlassRenderer::kPad), static_cast<float>(GlassRenderer::kPad),
+                                            static_cast<float>(GlassRenderer::kPad + kDefaultW), static_cast<float>(GlassRenderer::kPad + kDefaultH));
+    EXPECT_GT(regionLuma, 0.46f);
+    EXPECT_LT(regionLuma, 0.56f);
+
+    // Without white-level normalization (scale = 1.0), the exact same HDR scRGB texture clips far brighter
+    // (peak-preserving rolloff lifts green linear 0.188*3=0.563/1.733 -> sRGB ~163 instead of 120).
+    glass.UpdateBackdrop(fp16Bg.get(), 64, 64, 1.0f);
+    EXPECT_TRUE(glass.Present(params, {}));
+    const BgraImage unscaledImg = ReadbackBgra(gpu, glass.OffscreenTarget());
+    EXPECT_GT(unscaledImg.At(128, 48).g, 155);
+    EXPECT_LT(normalizedCenter.g, unscaledImg.At(128, 48).g - 35);
+}
+
+TEST(GlassRenderTest, HdrFp16BackdropRollsOffPeakHighlightsAndClampsEdges)
+{
+    const Gpu gpu = Gpu::ForWarp();
+    GlassRenderer glass(GlassRenderer::Offscreen{}, gpu, kDefaultW, kDefaultH, false, true);
+    const GlassParams params = MakeDefaultParams();
+
+    // True HDR highlight > sdrWhiteScale (peak = 4.0 after normalization) rolls off while preserving warm hue.
+    const auto peakBg = MakeSolidFp16Texture(gpu, kFrameW, kFrameH, 12.0f, 6.0f, 1.5f);
+    glass.UpdateBackdrop(peakBg.get(), 64, 64, 3.0f);
+    EXPECT_TRUE(glass.Present(params, {}));
+    const BgraImage peakImg = ReadbackBgra(gpu, glass.OffscreenTarget());
+    EXPECT_TRUE(peakImg.AllPremultipliedValid());
+    const BgraPixel peakCenter = peakImg.At(128, 48);
+    EXPECT_EQ(peakCenter.a, 255);
+    EXPECT_GE(peakCenter.r, 250);
+    EXPECT_GT(peakCenter.r, peakCenter.g);
+    EXPECT_GT(peakCenter.g, peakCenter.b);
+    EXPECT_LT(peakCenter.g, 235);
+
+    // Out-of-gamut negative scRGB values clamp cleanly without NaNs or wraparound.
+    const auto wideNegBg = MakeSolidFp16Texture(gpu, kFrameW, kFrameH, -0.2f, 0.5f, 1.0f);
+    glass.UpdateBackdrop(wideNegBg.get(), 64, 64, 1.0f);
+    EXPECT_TRUE(glass.Present(params, {}));
+    const BgraImage wideImg = ReadbackBgra(gpu, glass.OffscreenTarget());
+    EXPECT_TRUE(wideImg.AllPremultipliedValid());
+    const BgraPixel wideCenter = wideImg.At(128, 48);
+    EXPECT_EQ(wideCenter.r, 0);
+    EXPECT_GT(wideCenter.g, 170);
+    EXPECT_GE(wideCenter.b, 253);
+
+    // Off-monitor ROI coordinates clamp safely on FP16 textures, and switching back to SDR BGRA stays coherent.
+    const auto sdrScaledFp16 =
+        MakeSolidFp16Texture(gpu, kFrameW, kFrameH, SrgbByteToLinear(180) * 2.0f, SrgbByteToLinear(100) * 2.0f, SrgbByteToLinear(50) * 2.0f);
+    for (const POINT origin : {POINT{-20, -20}, POINT{kFrameW - 100, kFrameH - 40}, POINT{-400, -400}}) {
+        glass.UpdateBackdrop(sdrScaledFp16.get(), origin.x, origin.y, 2.0f);
+        EXPECT_TRUE(glass.Present(params, {}));
+        const BgraImage edgeImg = ReadbackBgra(gpu, glass.OffscreenTarget());
+        EXPECT_TRUE(edgeImg.AllPremultipliedValid());
+        EXPECT_NEAR(edgeImg.At(128, 48).r, 180, 1);
+        EXPECT_NEAR(edgeImg.At(128, 48).g, 100, 1);
+        EXPECT_NEAR(edgeImg.At(128, 48).b, 50, 1);
+    }
+
+    const auto sdrBg = MakeSolidBgraTexture(gpu, kFrameW, kFrameH, {40, 120, 200, 255});
+    glass.UpdateBackdrop(sdrBg.get(), 64, 64);
+    const std::optional<atrium::Readback> rb = PollGlassReadback(gpu, glass);
+    if (!rb) {
+        ADD_FAILURE() << "expected SDR transition readback";
+        return;
+    }
+    EXPECT_TRUE(rb->changed);
+    EXPECT_TRUE(glass.Present(params, {}));
+    const BgraImage sdrImg = ReadbackBgra(gpu, glass.OffscreenTarget());
+    EXPECT_EQ(sdrImg.At(128, 48).r, 200);
+    EXPECT_EQ(sdrImg.At(128, 48).g, 120);
+    EXPECT_EQ(sdrImg.At(128, 48).b, 40);
 }
 
 } // namespace

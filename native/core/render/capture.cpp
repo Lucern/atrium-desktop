@@ -7,6 +7,7 @@
 #include <windows.graphics.directx.direct3d11.interop.h>
 
 #include <utility>
+#include <vector>
 
 namespace wgc = winrt::Windows::Graphics::Capture;
 namespace wgd = winrt::Windows::Graphics::DirectX;
@@ -16,6 +17,7 @@ namespace atrium {
 namespace {
 
 constexpr int kBuffers = 1;
+constexpr ULONGLONG kColorRefreshIntervalMs = 1000;
 
 // SetWindowCompositionAttribute: documented, not recommended, no header.
 // WCA_EXCLUDED_FROM_DDA (Windows 10 1709): the window is left out of
@@ -34,7 +36,69 @@ SetCompositionFn SetComposition()
     return fn;
 }
 
+bool RefreshCaptureColorInfo(HMONITOR monitor, bool baselineAdvancedColor, float& sdrWhiteScale, ULONGLONG& colorCheckedMs, bool& lost)
+{
+    if (!monitor)
+        return true;
+    const ULONGLONG now = GetTickCount64();
+    if (now - colorCheckedMs < kColorRefreshIntervalMs)
+        return true;
+    colorCheckedMs = now;
+    const MonitorColorInfo info = QueryMonitorColorInfo(monitor);
+    sdrWhiteScale = info.sdrWhiteScale;
+    if (info.advancedColor != baselineAdvancedColor) {
+        lost = true;
+        Log(L"capture: monitor color mode changed (advancedColor %d -> %d); restarting capture", baselineAdvancedColor ? 1 : 0, info.advancedColor ? 1 : 0);
+        return false;
+    }
+    return true;
+}
+
 } // namespace
+
+MonitorColorInfo QueryMonitorColorInfo(HMONITOR monitor)
+{
+    if (!monitor)
+        return {};
+    MONITORINFOEXW mi{};
+    mi.cbSize = sizeof(mi);
+    if (!GetMonitorInfoW(monitor, &mi))
+        return {};
+    UINT32 pathCount = 0, modeCount = 0;
+    if (GetDisplayConfigBufferSizes(QDC_ONLY_ACTIVE_PATHS, &pathCount, &modeCount) != ERROR_SUCCESS || pathCount == 0)
+        return {};
+    std::vector<DISPLAYCONFIG_PATH_INFO> paths(pathCount);
+    std::vector<DISPLAYCONFIG_MODE_INFO> modes(modeCount);
+    if (QueryDisplayConfig(QDC_ONLY_ACTIVE_PATHS, &pathCount, paths.data(), &modeCount, modes.data(), nullptr) != ERROR_SUCCESS)
+        return {};
+    for (UINT32 i = 0; i < pathCount; ++i) {
+        DISPLAYCONFIG_SOURCE_DEVICE_NAME source{};
+        source.header.type = DISPLAYCONFIG_DEVICE_INFO_GET_SOURCE_NAME;
+        source.header.size = sizeof(source);
+        source.header.adapterId = paths[i].sourceInfo.adapterId;
+        source.header.id = paths[i].sourceInfo.id;
+        if (DisplayConfigGetDeviceInfo(&source.header) != ERROR_SUCCESS || wcscmp(source.viewGdiDeviceName, mi.szDevice) != 0)
+            continue;
+        DISPLAYCONFIG_GET_ADVANCED_COLOR_INFO adv{};
+        adv.header.type = DISPLAYCONFIG_DEVICE_INFO_GET_ADVANCED_COLOR_INFO;
+        adv.header.size = sizeof(adv);
+        adv.header.adapterId = paths[i].targetInfo.adapterId;
+        adv.header.id = paths[i].targetInfo.id;
+        if (DisplayConfigGetDeviceInfo(&adv.header) != ERROR_SUCCESS)
+            return {};
+        if (adv.advancedColorEnabled && !adv.wideColorEnforced) {
+            DISPLAYCONFIG_SDR_WHITE_LEVEL whiteLevel{};
+            whiteLevel.header.type = DISPLAYCONFIG_DEVICE_INFO_GET_SDR_WHITE_LEVEL;
+            whiteLevel.header.size = sizeof(whiteLevel);
+            whiteLevel.header.adapterId = paths[i].targetInfo.adapterId;
+            whiteLevel.header.id = paths[i].targetInfo.id;
+            const ULONG raw = DisplayConfigGetDeviceInfo(&whiteLevel.header) == ERROR_SUCCESS ? whiteLevel.SDRWhiteLevel : 0;
+            return ResolveMonitorColorInfo(true, false, raw);
+        }
+        return ResolveMonitorColorInfo(adv.advancedColorEnabled != 0, adv.wideColorEnforced != 0, 0);
+    }
+    return {};
+}
 
 bool PreferPowerSavingGpu()
 {
@@ -111,9 +175,15 @@ bool MonitorCapture::Start(bool throwOnError)
                 winrt::check_hresult(E_FAIL);
             return false;
         }
+        const MonitorColorInfo color = QueryMonitorColorInfo(monitor_);
+        baselineAdvancedColor_ = color.advancedColor;
+        advancedColor_ = color.advancedColor;
+        sdrWhiteScale_ = color.sdrWhiteScale;
+        colorCheckedMs_ = GetTickCount64();
+        const auto format = advancedColor_ ? wgd::DirectXPixelFormat::R16G16B16A16Float : wgd::DirectXPixelFormat::B8G8R8A8UIntNormalized;
         // One buffer: each frame is closed right after its ROI is copied, and a
-        // full-monitor buffer costs 4 bytes per pixel (25 MB at 3200x2000).
-        pool_ = wgc::Direct3D11CaptureFramePool::CreateFreeThreaded(device_, wgd::DirectXPixelFormat::B8G8R8A8UIntNormalized, kBuffers, size_);
+        // full-monitor buffer costs 4 bytes per pixel (8 bytes under FP16 HDR).
+        pool_ = wgc::Direct3D11CaptureFramePool::CreateFreeThreaded(device_, format, kBuffers, size_);
         active_ = std::make_shared<std::atomic<bool>>(true);
         token_ = pool_.FrameArrived([active = active_, frameEvent = frameEvent_](auto&&, auto&&) {
             if (active->load(std::memory_order_acquire))
@@ -127,7 +197,8 @@ bool MonitorCapture::Start(bool throwOnError)
             Log(L"capture: IsBorderRequired(false) rejected: 0x%08X", static_cast<unsigned>(e.code()));
         }
         session_.StartCapture();
-        Log(L"capture: monitor %dx%d started (Windows.Graphics.Capture)", size_.Width, size_.Height);
+        Log(L"capture: monitor %dx%d started (Windows.Graphics.Capture, %s, hdr %d, sdrWhiteScale %.2f)", size_.Width, size_.Height,
+            advancedColor_ ? L"R16G16B16A16F" : L"B8G8R8A8", color.hdr ? 1 : 0, sdrWhiteScale_);
         return true;
     } catch (const winrt::hresult_error& e) {
         Stop();
@@ -179,6 +250,8 @@ ID3D11Texture2D* MonitorCapture::Acquire()
     Release();
     if (paused_ || !pool_)
         return nullptr;
+    if (!RefreshCaptureColorInfo(monitor_, baselineAdvancedColor_, sdrWhiteScale_, colorCheckedMs_, lost_))
+        return nullptr;
     wgc::Direct3D11CaptureFrame latest{nullptr};
     try {
         while (auto f = pool_.TryGetNextFrame()) {
@@ -196,7 +269,8 @@ ID3D11Texture2D* MonitorCapture::Acquire()
         if (cs.Width != size_.Width || cs.Height != size_.Height) {
             // Resolution changed: later frames come at the new size.
             size_ = cs;
-            pool_.Recreate(device_, wgd::DirectXPixelFormat::B8G8R8A8UIntNormalized, kBuffers, size_);
+            const auto format = advancedColor_ ? wgd::DirectXPixelFormat::R16G16B16A16Float : wgd::DirectXPixelFormat::B8G8R8A8UIntNormalized;
+            pool_.Recreate(device_, format, kBuffers, size_);
             Log(L"capture: monitor resized to %dx%d", size_.Width, size_.Height);
         }
         frame_ = latest;
@@ -268,12 +342,31 @@ std::unique_ptr<DuplicationCapture> DuplicationCapture::Create(const Gpu& gpu, H
         why = DXGI_ERROR_NOT_FOUND;
         return nullptr;
     }
-    // Plain 8-bit BGRA, as the glass reads Windows.Graphics.Capture's frames
-    // (an HDR desktop is converted by DXGI).
+    MonitorColorInfo color = QueryMonitorColorInfo(monitor);
+    const bool baselineAdvancedColor = color.advancedColor;
+    if (auto o6 = output.try_as<IDXGIOutput6>()) {
+        DXGI_OUTPUT_DESC1 d1{};
+        if (SUCCEEDED(o6->GetDesc1(&d1))) {
+            if (d1.ColorSpace == DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020) {
+                color.advancedColor = true;
+                color.hdr = true;
+            } else if (d1.ColorSpace == DXGI_COLOR_SPACE_RGB_FULL_G10_NONE_P709) {
+                color.advancedColor = true;
+            }
+        }
+    }
+    // Capture FP16 linear scRGB on HDR / Advanced Color displays so Desktop
+    // Duplication does not hard-clip highlights or apply uncalibrated SDR scaling;
+    // keep plain SDR displays on 8-bit BGRA.
     winrt::com_ptr<IDXGIOutputDuplication> dup;
     if (auto o5 = output.try_as<IDXGIOutput5>()) {
-        const DXGI_FORMAT formats[] = {DXGI_FORMAT_B8G8R8A8_UNORM};
-        why = o5->DuplicateOutput1(gpu.device.get(), 0, 1, formats, dup.put());
+        if (color.advancedColor) {
+            const DXGI_FORMAT formats[] = {DXGI_FORMAT_R16G16B16A16_FLOAT, DXGI_FORMAT_B8G8R8A8_UNORM};
+            why = o5->DuplicateOutput1(gpu.device.get(), 0, static_cast<UINT>(std::size(formats)), formats, dup.put());
+        } else {
+            const DXGI_FORMAT formats[] = {DXGI_FORMAT_B8G8R8A8_UNORM};
+            why = o5->DuplicateOutput1(gpu.device.get(), 0, 1, formats, dup.put());
+        }
     } else {
         why = output.as<IDXGIOutput1>()->DuplicateOutput(gpu.device.get(), dup.put());
     }
@@ -287,7 +380,13 @@ std::unique_ptr<DuplicationCapture> DuplicationCapture::Create(const Gpu& gpu, H
     }
     auto c = std::make_unique<DuplicationCapture>(Tag{});
     c->dup_ = std::move(dup);
-    Log(L"capture: monitor %ux%u started (DXGI Desktop Duplication)", desc.ModeDesc.Width, desc.ModeDesc.Height);
+    c->monitor_ = monitor;
+    c->baselineAdvancedColor_ = baselineAdvancedColor;
+    c->sdrWhiteScale_ = color.sdrWhiteScale;
+    c->colorCheckedMs_ = GetTickCount64();
+    const wchar_t* fmtName = desc.ModeDesc.Format == DXGI_FORMAT_R16G16B16A16_FLOAT ? L"R16G16B16A16F" : L"B8G8R8A8";
+    Log(L"capture: monitor %ux%u started (DXGI Desktop Duplication, %s, hdr %d, sdrWhiteScale %.2f)", desc.ModeDesc.Width, desc.ModeDesc.Height, fmtName,
+        color.hdr ? 1 : 0, c->sdrWhiteScale_);
     why = S_OK;
     return c;
 }
@@ -313,6 +412,8 @@ ID3D11Texture2D* DuplicationCapture::Acquire()
 {
     Release();
     if (paused_ || lost_ || !dup_)
+        return nullptr;
+    if (!RefreshCaptureColorInfo(monitor_, baselineAdvancedColor_, sdrWhiteScale_, colorCheckedMs_, lost_))
         return nullptr;
 
     DXGI_OUTDUPL_FRAME_INFO info{};

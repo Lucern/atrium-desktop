@@ -198,15 +198,17 @@ bool PanelGlassHost::HasAnyVisibleScreenPanel(const std::vector<GlassPanel>& pan
     return std::ranges::any_of(panels, [](const GlassPanel& p) { return p.visible && !p.desktop; });
 }
 
-bool PanelGlassHost::KeepFrame(ID3D11Texture2D* frame, bool hasScreenPanel)
+bool PanelGlassHost::KeepFrame(ID3D11Texture2D* frame, bool hasScreenPanel, float sdrWhiteScale)
 {
     if (!frame)
         return false;
     const double now = ClockMs();
     const double minInterval = BackupKeepIntervalMs(hasScreenPanel, now - panelMovedMs_);
-    if (now - keptMs_ < minInterval)
+    const bool whiteScaleChanged = std::fabs(sdrWhiteScale - lastFrameSdrWhiteScale_) > 0.01f;
+    if (!whiteScaleChanged && now - keptMs_ < minInterval)
         return false;
     keptMs_ = now;
+    lastFrameSdrWhiteScale_ = sdrWhiteScale;
     D3D11_TEXTURE2D_DESC d{};
     frame->GetDesc(&d);
     D3D11_TEXTURE2D_DESC have{};
@@ -347,6 +349,7 @@ PanelGlassHost::StepResult PanelGlassHost::AcquirePanelCaptures(const std::vecto
         extra.fresh = frame && !(debugCapturable_ && extra.texture);
         if (extra.fresh) {
             extra.emptySinceMs = 0.0;
+            extra.sdrWhiteScale = extra.source->SdrWhiteScale();
             D3D11_TEXTURE2D_DESC desc{}, previous{};
             frame->GetDesc(&desc);
             if (extra.texture)
@@ -413,8 +416,8 @@ void PanelGlassHost::FlushIdleBursts(double now)
     }
 }
 
-void PanelGlassHost::UpdatePanelBackdrop(PanelState& ps, const GlassPanel& p, ID3D11Texture2D* source, RECT monitorRect, double now, bool moved, bool changed,
-                                         bool& newDesktop, bool& moving, bool& gpuSubmitted)
+void PanelGlassHost::UpdatePanelBackdrop(PanelState& ps, const GlassPanel& p, ID3D11Texture2D* source, float primarySdrWhiteScale, RECT monitorRect, double now,
+                                         bool moved, bool changed, bool& newDesktop, bool& moving, bool& gpuSubmitted)
 {
     GlassRenderer& r = *ps.renderer;
     if (p.desktop) {
@@ -457,7 +460,7 @@ void PanelGlassHost::UpdatePanelBackdrop(PanelState& ps, const GlassPanel& p, ID
             ps.uncoveredSinceMs = 0.0;
         }
         if (decision.updateBackdrop) {
-            r.UpdateBackdrop(picture.texture.get(), p.window.left - picture.bounds.left, p.window.top - picture.bounds.top);
+            r.UpdateBackdrop(picture.texture.get(), p.window.left - picture.bounds.left, p.window.top - picture.bounds.top, picture.sdrWhiteScale);
             gpuSubmitted = true;
         }
         return;
@@ -465,8 +468,14 @@ void PanelGlassHost::UpdatePanelBackdrop(PanelState& ps, const GlassPanel& p, ID
     const bool inkOnly = !PanelHasVisibleGlass(p);
     if (inkOnly && r.HasBackdrop() && !moved && (now - ps.inkBackdropMs) < 250.0)
         return;
-    if (ID3D11Texture2D* below = source ? source : (moved || !r.HasBackdrop()) ? lastFrame_.get() : nullptr) {
-        r.UpdateBackdrop(below, p.window.left - monitorRect.left, p.window.top - monitorRect.top);
+    ID3D11Texture2D* below = source;
+    float sdrWhiteScale = primarySdrWhiteScale;
+    if (!below && (moved || !r.HasBackdrop())) {
+        below = lastFrame_.get();
+        sdrWhiteScale = lastFrameSdrWhiteScale_;
+    }
+    if (below) {
+        r.UpdateBackdrop(below, p.window.left - monitorRect.left, p.window.top - monitorRect.top, sdrWhiteScale);
         ps.inkBackdropMs = now;
         gpuSubmitted = true;
     }
@@ -533,7 +542,8 @@ void PanelGlassHost::RecordPanelPresent(PanelState& ps, const GlassPanel& p, int
 }
 
 PanelGlassHost::StepResult PanelGlassHost::RenderSinglePanel(const GlassPanel& p, const Settings& settings, RECT monitorRect, float barScale,
-                                                             ID3D11Texture2D* source, uint64_t tick, double now, bool& moving, bool& gpuSubmitted)
+                                                             ID3D11Texture2D* source, float primarySdrWhiteScale, uint64_t tick, double now, bool& moving,
+                                                             bool& gpuSubmitted)
 {
     const int w = p.window.right - p.window.left, h = p.window.bottom - p.window.top;
     if (w <= 0 || h <= 0 || !IsWindow(p.hwnd) || !IsWindowVisible(p.hwnd))
@@ -567,7 +577,7 @@ PanelGlassHost::StepResult PanelGlassHost::RenderSinglePanel(const GlassPanel& p
     if (moved && !p.desktop && MonitorFromRect(&p.window, MONITOR_DEFAULTTONEAREST) == captureMonitor_)
         panelMovedMs_ = now;
     r.Resize(bufferW, bufferH);
-    UpdatePanelBackdrop(ps, p, source, monitorRect, now, moved, changed, newDesktop, moving, gpuSubmitted);
+    UpdatePanelBackdrop(ps, p, source, primarySdrWhiteScale, monitorRect, now, moved, changed, newDesktop, moving, gpuSubmitted);
     PanelParams(settings, panelScale, p, gp_);
     UpdatePanelInk(ps, p.hwnd, settings, p.material, panelScale, w, h, now, changed, under);
     if (p.pop != ps.pop) {
@@ -640,7 +650,7 @@ PanelGlassHost::StepResult PanelGlassHost::RenderSinglePanel(const GlassPanel& p
 }
 
 PanelGlassHost::RenderResult PanelGlassHost::Render(const std::vector<GlassPanel>& panels, const Settings& settings, RECT monitorRect, float barScale,
-                                                    ID3D11Texture2D* source, uint64_t tick, bool barKeepsOwnWindowsOut)
+                                                    ID3D11Texture2D* source, uint64_t tick, bool barKeepsOwnWindowsOut, float primarySdrWhiteScale)
 {
     inkDue_ = false;
     if (const StepResult cap = SyncPanelCaptures(panels, barKeepsOwnWindowsOut, settings.widgetBackdrop); cap != StepResult::Ok)
@@ -661,7 +671,7 @@ PanelGlassHost::RenderResult PanelGlassHost::Render(const std::vector<GlassPanel
     FlushIdleBursts(now);
     bool moving = false;
     for (const GlassPanel& p : panels) {
-        const StepResult res = RenderSinglePanel(p, settings, monitorRect, barScale, source, tick, now, moving, gpuSubmitted);
+        const StepResult res = RenderSinglePanel(p, settings, monitorRect, barScale, source, primarySdrWhiteScale, tick, now, moving, gpuSubmitted);
         if (res != StepResult::Ok)
             return {res, moving, gpuSubmitted};
     }

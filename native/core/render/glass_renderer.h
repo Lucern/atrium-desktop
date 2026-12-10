@@ -115,7 +115,8 @@ public:
 
     // Copies the backdrop under the surface (monitor-relative px) into the ROI
     // and queues its comparison with the ROI used for the last present (D04).
-    void UpdateBackdrop(ID3D11Texture2D* monitorFrame, int x, int y);
+    // When `monitorFrame` is linear scRGB FP16, `sdrWhiteScale` normalizes it to sRGB SDR.
+    void UpdateBackdrop(ID3D11Texture2D* monitorFrame, int x, int y, float sdrWhiteScale = 1.0f);
     bool HasPresented() const { return hasPresented_; }
     bool HasBackdrop() const { return hasBackdrop_; }
     // Runs PopVisual on this surface's visual.
@@ -148,6 +149,7 @@ private:
     void CreateSizeDependent();
     void PrepareBackdrop();
     void ExtendBackdropEdges(ID3D11Texture2D* frame, const D3D11_TEXTURE2D_DESC& source, int x, int y);
+    void ConvertHdrBackdrop(ID3D11Texture2D* frame, const D3D11_TEXTURE2D_DESC& source, int x0, int y0, float sdrWhiteScale);
     void EnsureBackBufferRtv();
     void EnsureGlassCache();
     void NormalizeShapes(std::span<const GlassParams> shapes);
@@ -177,6 +179,11 @@ private:
     winrt::com_ptr<ID3D11RenderTargetView> roiRtv_;
     winrt::com_ptr<ID3D11Texture2D> edgeSource_;
     winrt::com_ptr<ID3D11ShaderResourceView> edgeSourceSrv_;
+    winrt::com_ptr<ID3D11PixelShader> hdrPs_;
+    winrt::com_ptr<ID3D11Buffer> hdrCb_;
+    winrt::com_ptr<ID3D11Texture2D> hdrSource_;
+    winrt::com_ptr<ID3D11ShaderResourceView> hdrSourceSrv_;
+    bool hdrFormatWarned_ = false;
     winrt::com_ptr<ID3D11ComputeShader> cs_;
     // Readback ring: comparison counters and a small mip (luminance grid).
     struct Slot {

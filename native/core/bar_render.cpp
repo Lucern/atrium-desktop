@@ -415,11 +415,12 @@ struct BarRender {
         ID3D11Texture2D* panelSource = hidden.get();
         if (!panelSource && panelHost.HasAnyVisibleScreenPanel(snap.panels) && !panelHost.BackupFrame())
             panelSource = freeze ? frozen.get() : (capture ? capture->Again() : nullptr);
+        const float sdrWhiteScale = capture ? capture->SdrWhiteScale() : 1.0f;
         const bool copiedBackup =
-            !freeze && panelHost.KeepFrame(frame ? frame : panelSource, panelHost.HasVisibleGlassScreenPanelOnCaptureMonitor(snap.panels));
+            !freeze && panelHost.KeepFrame(frame ? frame : panelSource, panelHost.HasVisibleGlassScreenPanelOnCaptureMonitor(snap.panels), sdrWhiteScale);
         const double p0 = ElapsedMs(t0);
-        const PanelGlassHost::RenderResult pr =
-            panelHost.Render(snap.panels, snap.settings, snap.monitor, snap.scale, panelSource, tick, capture ? capture->KeepsOwnWindowsOut() : true);
+        const PanelGlassHost::RenderResult pr = panelHost.Render(snap.panels, snap.settings, snap.monitor, snap.scale, panelSource, tick,
+                                                                 capture ? capture->KeepsOwnWindowsOut() : true, sdrWhiteScale);
         panelsMoving = pr.moving;
         if (!snap.panels.empty())
             stats.panelsMs.push_back(ElapsedMs(t0) - p0);
@@ -605,11 +606,12 @@ struct BarRender {
         ID3D11Texture2D* panelSource = source.get();
         if (!panelSource && panelHost.HasAnyVisibleScreenPanel(snap.panels) && !panelHost.BackupFrame())
             panelSource = freeze ? frozen.get() : capture.Again();
+        const float sdrWhiteScale = (source && source.get() == panelHost.BackupFrame()) ? panelHost.BackupSdrWhiteScale() : capture.SdrWhiteScale();
         const bool copiedBackup =
-            !freeze && panelHost.KeepFrame(frame ? frame : panelSource, panelHost.HasVisibleGlassScreenPanelOnCaptureMonitor(snap.panels));
+            !freeze && panelHost.KeepFrame(frame ? frame : panelSource, panelHost.HasVisibleGlassScreenPanelOnCaptureMonitor(snap.panels), sdrWhiteScale);
         const double p0 = ElapsedMs(t0);
         const PanelGlassHost::RenderResult pr =
-            panelHost.Render(snap.panels, snap.settings, snap.monitor, snap.scale, panelSource, tick, capture.KeepsOwnWindowsOut());
+            panelHost.Render(snap.panels, snap.settings, snap.monitor, snap.scale, panelSource, tick, capture.KeepsOwnWindowsOut(), sdrWhiteScale);
         panelsMoving = pr.moving;
         if (!snap.panels.empty())
             stats.panelsMs.push_back(ElapsedMs(t0) - p0);
@@ -733,7 +735,8 @@ struct BarRender {
         const bool hadBackdrop = source != nullptr;
         const bool forceGlass = !renderer.HasPresented() || drawnGeneration == 0 || missedFrame || !EqualRect(&backdropAt, &snap.window);
         if (source) {
-            renderer.UpdateBackdrop(source.get(), snap.window.left - snap.monitor.left, snap.window.top - snap.monitor.top);
+            const float barSdrWhiteScale = (source.get() == panelHost.BackupFrame()) ? panelHost.BackupSdrWhiteScale() : capture->SdrWhiteScale();
+            renderer.UpdateBackdrop(source.get(), snap.window.left - snap.monitor.left, snap.window.top - snap.monitor.top, barSdrWhiteScale);
             backdropAt = snap.window;
             missedFrame = false;
         }

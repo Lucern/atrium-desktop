@@ -80,9 +80,14 @@ public:
     bool HasScreenPanelOnCaptureMonitor(const std::vector<GlassPanel>& panels) const;
     bool HasVisibleGlassScreenPanelOnCaptureMonitor(const std::vector<GlassPanel>& panels) const;
     bool HasAnyVisibleScreenPanel(const std::vector<GlassPanel>& panels) const;
-    bool KeepFrame(ID3D11Texture2D* frame, bool hasScreenPanel);
+    bool KeepFrame(ID3D11Texture2D* frame, bool hasScreenPanel, float sdrWhiteScale = 1.0f);
     ID3D11Texture2D* BackupFrame() const { return lastFrame_.get(); }
-    void ReleaseBackupFrame() { lastFrame_ = nullptr; }
+    float BackupSdrWhiteScale() const { return lastFrameSdrWhiteScale_; }
+    void ReleaseBackupFrame()
+    {
+        lastFrame_ = nullptr;
+        lastFrameSdrWhiteScale_ = 1.0f;
+    }
     unsigned TakeBackupCopyCount();
 
     bool InkDue() const { return inkDue_; }
@@ -95,7 +100,7 @@ public:
     void NoteOwnWindowsVisible(bool visible) { mayShowInCapture_ = visible; }
 
     RenderResult Render(const std::vector<GlassPanel>& panels, const Settings& settings, RECT monitorRect, float barScale, ID3D11Texture2D* source,
-                        uint64_t tick, bool barKeepsOwnWindowsOut);
+                        uint64_t tick, bool barKeepsOwnWindowsOut, float primarySdrWhiteScale = 1.0f);
 
 private:
     struct PanelState {
@@ -138,6 +143,7 @@ private:
         RECT bounds{};
         RECT copyBounds{};
         double emptySinceMs = 0.0;
+        float sdrWhiteScale = 1.0f;
         bool fresh = false;
         bool partialCopy = false;
     };
@@ -146,10 +152,10 @@ private:
     StepResult AcquirePanelCaptures(const std::vector<GlassPanel>& panels);
     StepResult SeedStaticSecondaryCapture(HMONITOR monitor, PanelCapture& extra, bool hasVisiblePanel);
     void FlushIdleBursts(double now);
-    StepResult RenderSinglePanel(const GlassPanel& p, const Settings& settings, RECT monitorRect, float barScale, ID3D11Texture2D* source, uint64_t tick,
-                                 double now, bool& moving, bool& gpuSubmitted);
-    void UpdatePanelBackdrop(PanelState& ps, const GlassPanel& p, ID3D11Texture2D* source, RECT monitorRect, double now, bool moved, bool changed,
-                             bool& newDesktop, bool& moving, bool& gpuSubmitted);
+    StepResult RenderSinglePanel(const GlassPanel& p, const Settings& settings, RECT monitorRect, float barScale, ID3D11Texture2D* source,
+                                 float primarySdrWhiteScale, uint64_t tick, double now, bool& moving, bool& gpuSubmitted);
+    void UpdatePanelBackdrop(PanelState& ps, const GlassPanel& p, ID3D11Texture2D* source, float primarySdrWhiteScale, RECT monitorRect, double now, bool moved,
+                             bool changed, bool& newDesktop, bool& moving, bool& gpuSubmitted);
     void UpdatePanelInk(PanelState& ps, HWND hwnd, const Settings& settings, MaterialSurface surface, float panelScale, int w, int h, double now, bool& changed,
                         bool& under);
     void RecordPanelPresent(PanelState& ps, const GlassPanel& p, int w, int h, double now, double t0, double created, double t1, bool moved, bool newDesktop,
@@ -167,6 +173,7 @@ private:
     std::map<HWND, PanelState> panels_;
     std::map<HMONITOR, PanelCapture> panelCaptures_;
     winrt::com_ptr<ID3D11Texture2D> lastFrame_;
+    float lastFrameSdrWhiteScale_ = 1.0f;
     double panelMovedMs_ = -1e9;
     double keptMs_ = -1e9;
     double slowLogged_ = -1e9;
