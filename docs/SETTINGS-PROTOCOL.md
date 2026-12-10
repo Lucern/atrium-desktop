@@ -88,7 +88,7 @@
 | `dockDisplayMode` | string | `primary` / `follow` / `fixed` / `all` | `follow` | 单个 Dock 在其他屏幕底边停留后唤出（默认，只有接了两块以上屏幕时才查看指针）；仅主屏；固定屏幕；或每个扩展显示器常驻一条任务栏 |
 | `dockDisplayDelay` | number | 100–2000 ms | 450 | 跨屏唤出的连续停留时间；拖动图标、文件或使用弹出面板时不切屏 |
 | `dockDisplay` | string | 显示器设备接口 ID，或空字符串 | `""` | `fixed` 模式的目标；空值跟随系统主屏；断开后临时使用主屏，保留 ID 供重连恢复 |
-| `desktopDisplay` | string | 显示器设备接口 ID，或空字符串 | `""` | 小组件以及 `stageDisplayMode` 为 `desktop` 时台前调度使用的屏幕，独立于 Dock；空值跟随系统主屏；切换前恢复原屏幕中台前调度收起的窗口 |
+| `desktopDisplay` | string | 显示器设备接口 ID，或空字符串 | `""` | `widgetDisplayMode` 为 `desktop` 时小组件以及 `stageDisplayMode` 为 `desktop` 时台前调度使用的屏幕，独立于 Dock；空值跟随系统主屏；切换前恢复原屏幕中台前调度收起的窗口 |
 | `taskbarApps` | string | `all` / `primaryAndWindow` / `window` | `all` | 运行中的应用分别显示在所有任务栏、系统主屏和窗口所在屏、或仅窗口所在屏；固定应用保留，运行标记和预览只使用符合规则的窗口 |
 | `taskbarRightPrimaryOnly` | bool | | false | 仅在系统主屏显示任务栏右侧元素；副屏隐藏托盘、状态圆环、时钟日期、通知入口及分隔线，不保留占位；各元素原有的显示开关保持不变，也适用于跨屏唤出和固定显示器模式 |
 | `windowsContextMenu` | bool | | true | 图标右键菜单显示 Windows 风格的内容：程序自己的跳转列表（已固定、常用、最近使用的文件夹和工作区、任务），以及“以管理员身份运行”“属性”；关闭后恢复 Atrium 原来的菜单。旧配置没有这一项时为开启 |
@@ -114,6 +114,7 @@
 | `barBadges` | bool | | true | 在任务栏图标右上角显示未读消息角标（微信、网页应用及在标题中给出未读数的邮件和聊天软件） |
 | `bar` | bool | | true | 玻璃任务栏模块：关闭时栏的窗口隐藏，开始菜单、托盘、控制中心、日历与通知中心随之关闭，通知来源停止接收（Windows 自己的横幅照常出现），`hideTaskbar` 与 `hideBanners` 不再生效；渲染线程继续为小组件与菜单绘制玻璃。与 `widgets`、`stageManager` 互不依赖 |
 | `widgets` | bool | | true | 桌面小组件；布局由 Core 存于 `widgets.json`（D35）。中号时钟和中号数字时钟的世界时钟城市可在小组件右键菜单“更改城市…”里逐个换，存为该小组件的 `cities`（城市名数组，按显示顺序；没有这一项时用北京、东京、伦敦、纽约，数字时钟用后三个） |
+| `widgetDisplayMode` | string | `all` / `desktop` | `all` | 桌面小组件的多显示器模式：`all`（默认，每个已连接显示器各自独立显示小组件，首次接入的显示器从桌面显示器复制初始布局与内容，之后独立维护，拔出隐藏保留、重连恢复）；`desktop`（仅在 `desktopDisplay` 指定的桌面显示器上显示，其余显示器的小组件隐藏保留） |
 | `widgetsOnRight` | bool | | false | 小组件逻辑网格从右侧排布；切换时镜像现有列，不改写 `widgets.json` |
 | `widgetBackdrop` | string | `desktop` / `wallpaper` | `desktop` | 小组件玻璃的背景：实时抓取桌面窗口，或直接读取壁纸图片（省电）；都不含上层窗口（D38） |
 | `widgetMaterial` | string | `glass` / `dusk` / `color` | `glass` | 小组件的样子：玻璃（`materialWidgets`，没有时为全局材质；墨色随玻璃变化）；暮色（同一块玻璃压上 22% 的黑，文字与图标全白，单色）；原色（不渲染玻璃，不透明的白底与浅色模式强调色，天气小组件为随天气变化的天空渐变） |

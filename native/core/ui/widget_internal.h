@@ -16,6 +16,8 @@ struct DesktopWidgets::Widget {
     int col = 0, row = 0, downCol = 0;
     int savedCol = 0, savedRow = 0;
     bool overflowHidden = false;
+    std::wstring display;
+    bool displayActive = true;
     std::unique_ptr<Surface> surface;
     bool down = false, dragging = false;
     bool hover = false;    // the mouse is over it: the resize grip shows

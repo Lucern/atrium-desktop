@@ -1155,6 +1155,8 @@
   "Read local database (experimental)": "读取本地数据库（实验性）",
   "Reads WeChat 4.x's local encrypted session and contact databases in memory (read-only) for chat names and message previews, including on WeChat 4.2.1.11+ or when closed to the tray. Decrypted data never touches disk. Off by default.": "在内存中只读解密微信 4.x 本地会话与联系人数据库，以获取会话名称和消息预览（支持微信 4.2.1.11+ 及关闭到托盘状态）。解密数据不会写入磁盘，默认关闭。",
   "Widgets and desktop display": "小组件与桌面显示器",
+  "Widgets display mode": "桌面小组件显示方式",
+  "On every display": "在每个显示器上",
   "Stage Manager display mode": "台前调度显示方式",
   "Independent on each display": "在每个显示器上各自独立",
   "Only on the desktop display": "仅在桌面显示器上",

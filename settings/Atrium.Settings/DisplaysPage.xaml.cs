@@ -17,6 +17,8 @@ public sealed partial class DisplaysPage : UserControl
     internal RadioButton PrimaryRadio => DockDisplayPrimary;
     internal RadioButton FixedRadio => DockDisplayFixed;
     internal RadioButton AllRadio => DockDisplayAll;
+    internal RadioButton WidgetsAllRadio => WidgetsDisplayAll;
+    internal RadioButton WidgetsDesktopRadio => WidgetsDisplayDesktop;
     internal RadioButton StageAllRadio => StageDisplayAll;
     internal RadioButton StageDesktopRadio => StageDisplayDesktop;
     internal ComboBox DockPicker => DockDisplayPicker;
@@ -29,6 +31,7 @@ public sealed partial class DisplaysPage : UserControl
     internal event RoutedEventHandler? RefreshClicked;
     internal event RoutedEventHandler? SystemDisplaysClicked;
     internal event RoutedEventHandler? DisplayModeChecked;
+    internal event RoutedEventHandler? WidgetDisplayModeChecked;
     internal event RoutedEventHandler? StageDisplayModeChecked;
     internal event SelectionChangedEventHandler? DockDisplayChanged;
     internal event SelectionChangedEventHandler? DesktopDisplayChanged;
@@ -38,6 +41,7 @@ public sealed partial class DisplaysPage : UserControl
     private void OnRefresh(object sender, RoutedEventArgs e) => RefreshClicked?.Invoke(sender, e);
     private void OnSystemDisplays(object sender, RoutedEventArgs e) => SystemDisplaysClicked?.Invoke(sender, e);
     private void OnDisplayMode(object sender, RoutedEventArgs e) => DisplayModeChecked?.Invoke(sender, e);
+    private void OnWidgetDisplayMode(object sender, RoutedEventArgs e) => WidgetDisplayModeChecked?.Invoke(sender, e);
     private void OnStageDisplayMode(object sender, RoutedEventArgs e) => StageDisplayModeChecked?.Invoke(sender, e);
     private void OnDockDisplay(object sender, SelectionChangedEventArgs e) => DockDisplayChanged?.Invoke(sender, e);
     private void OnDesktopDisplay(object sender, SelectionChangedEventArgs e) => DesktopDisplayChanged?.Invoke(sender, e);

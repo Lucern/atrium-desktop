@@ -152,6 +152,7 @@ internal sealed partial class BarSettings
     public bool BarBadges { get; set; } = true;        // unread count badges on taskbar icons
     public bool Bar { get; set; } = true;              // the glass bar module (off: Windows' taskbar and banners)
     public bool Widgets { get; set; } = true;          // desktop widgets (their layout is the core's widgets.json)
+    public string WidgetDisplayMode { get; set; } = "all"; // all | desktop
     public bool WidgetsOnRight { get; set; }
     public string WidgetBackdrop { get; set; } = "desktop"; // desktop (captured live) | wallpaper (the files, least work)
     public bool StageManager { get; set; }             // the app in front on the stage, the others in a strip at the side
@@ -303,7 +304,7 @@ internal sealed partial class BarSettings
         WeChatBlockOfficial == o.WeChatBlockOfficial && WeChatReadDb == o.WeChatReadDb && NotifyFeishu == o.NotifyFeishu &&
         NotifyQQ == o.NotifyQQ && NotifyWeCom == o.NotifyWeCom && NotifyDingTalk == o.NotifyDingTalk &&
         AttentionLight == o.AttentionLight && AttentionBounce == o.AttentionBounce && BarBadges == o.BarBadges && Bar == o.Bar && Widgets == o.Widgets &&
-        WidgetsOnRight == o.WidgetsOnRight && WidgetBackdrop == o.WidgetBackdrop &&
+        WidgetDisplayMode == o.WidgetDisplayMode && WidgetsOnRight == o.WidgetsOnRight && WidgetBackdrop == o.WidgetBackdrop &&
         StageManager == o.StageManager && StageDisplayMode == o.StageDisplayMode && StageOnRight == o.StageOnRight && StageOuterEdge == o.StageOuterEdge &&
         StageAutoHide == o.StageAutoHide && StageMinimize == o.StageMinimize &&
         StageDragMerge == o.StageDragMerge && StageCloseButton == o.StageCloseButton &&

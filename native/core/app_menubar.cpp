@@ -11,6 +11,7 @@
 #include "ui/calendar_panel.h"
 #include "ui/control_center.h"
 #include "ui/glass_menu.h"
+#include "ui/desktop_widgets.h"
 #include "ui/menu_bar.h"
 #include "ui/notifications.h"
 #include "ui/tray_panel.h"
@@ -211,7 +212,11 @@ void ConfigureMenuBar(MenuBar& bar)
         if (g_app.extras)
             g_app.extras->ToggleNowPlaying(anchor, strip);
     };
-    bar.onAtrium = [] { OpenSettings(); }; // as macOS's apple menu opens the system's settings
+    bar.onAtrium = [] {
+        if (g_app.widgets)
+            g_app.widgets->ClearAddTarget();
+        OpenSettings();
+    }; // as macOS's apple menu opens the system's settings
     bar.onApp = OpenKeptApp;
     bar.appIdentity = KeptAppIdentity;
     bar.trayIconFor = KeptAppTrayIcon;

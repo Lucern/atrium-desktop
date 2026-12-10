@@ -145,7 +145,11 @@ void HandleTrayCallback(WPARAM w, LPARAM l)
     }
     case NIN_SELECT:
     case NIN_KEYSELECT:
-    case WM_LBUTTONDBLCLK: OpenSettings(); return;
+    case WM_LBUTTONDBLCLK:
+        if (g_app.widgets)
+            g_app.widgets->ClearAddTarget();
+        OpenSettings();
+        return;
     default: break;
     }
 }
@@ -856,6 +860,8 @@ bool HandleUiAndStatusMessage(HWND h, UINT m, WPARAM w, LPARAM l, LRESULT& resul
     case WM_OPEN_SETTINGS:
     case WM_OPEN_SETTINGS_QUEUED:
         return DispatchOpenSettingsMessage(m, g_app.openSettingsQueue, [](bool quiet, const wchar_t* target) {
+            if (g_app.widgets)
+                g_app.widgets->ClearAddTarget();
             if (quiet)
                 OpenSettingsQuiet(target);
             else

@@ -182,9 +182,15 @@ TEST(DisplaySettingsTest, SettingsRoundTripAndDefaults)
         EXPECT_TRUE(Settings::FromJson(settings.ToJson(), Settings{}, parsed) && parsed.taskbarApps == mode) << "every task distribution mode survives saving";
     }
     EXPECT_TRUE(Settings::FromJson(LR"({"height":64})", Settings{}, parsed) && parsed.dockDisplayMode == L"follow" && parsed.taskbarApps == L"all" &&
-                parsed.dockDisplayDelay == 450 && !parsed.taskbarRightPrimaryOnly && parsed.notifyPlacement == L"dock" &&
+                parsed.dockDisplayDelay == 450 && !parsed.taskbarRightPrimaryOnly && parsed.notifyPlacement == L"dock" && parsed.widgetDisplayMode == L"all" &&
                 parsed.stageDisplayMode == L"desktop" && !parsed.stageOuterEdge)
-        << "old settings retain right-side elements, stage display defaults, and default dock notifications";
+        << "old settings retain right-side elements, widget and stage display defaults, and default dock notifications";
+    settings.widgetDisplayMode = L"desktop";
+    EXPECT_TRUE(Settings::FromJson(settings.ToJson(), Settings{}, parsed) && parsed.widgetDisplayMode == L"desktop") << "widgetDisplayMode survives saving";
+    EXPECT_TRUE(Settings::FromJson(LR"({"widgetDisplayMode":"bad"})", settings, parsed) && parsed.widgetDisplayMode == L"all")
+        << "invalid widgetDisplayMode normalizes to all";
+    EXPECT_TRUE(Settings::FromJson(LR"({"widgetDisplayMode":123})", settings, parsed) && parsed.widgetDisplayMode == L"desktop")
+        << "malformed widgetDisplayMode retains current value";
     EXPECT_TRUE(Settings::FromJson(LR"({"notifyPlacement":"bad"})", Settings{}, parsed) && parsed.notifyPlacement == L"dock")
         << "invalid notification placement uses the default";
     EXPECT_TRUE(Settings::FromJson(LR"({"notifyPlacement":false})", settings, parsed) && parsed.notifyPlacement == L"topRight")

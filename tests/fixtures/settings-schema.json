@@ -102,6 +102,7 @@
     "barBadges": {"type": "bool", "default": true},
     "bar": {"type": "bool", "default": true},
     "widgets": {"type": "bool", "default": true},
+    "widgetDisplayMode": {"type": "enum", "default": "all", "values": ["all", "desktop"], "fallback": "all"},
     "widgetsOnRight": {"type": "bool", "default": false},
     "widgetBackdrop": {"type": "enum", "default": "desktop", "values": ["desktop", "wallpaper"], "fallback": "desktop"},
     "widgetMaterial": {"type": "enum", "default": "glass", "values": ["glass", "dusk", "color"], "fallback": "glass"},

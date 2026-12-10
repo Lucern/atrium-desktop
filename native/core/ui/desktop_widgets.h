@@ -21,6 +21,7 @@
 #include <functional>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <thread>
 #include <vector>
@@ -45,6 +46,56 @@ struct WidgetLocationConfig {
     bool operator==(const WidgetLocationConfig&) const = default;
 };
 
+struct WidgetDisplay {
+    std::wstring id;
+    HMONITOR monitor = nullptr;
+    RECT bounds{};
+    RECT work{};
+    bool primary = false;
+    // Stage Manager's strip on this display (-1 left, +1 right, 0 none): the grid leaves it room (#255).
+    int stageSide = 0;
+    std::optional<BarEdge> barEdge = BarEdge::Bottom;
+    float scale = 0.f; // <= 0: resolved via PopupScale(work)
+};
+
+struct WidgetRecord {
+    WidgetKind kind = WidgetKind::Clock;
+    WidgetSize size = WidgetSize::Small;
+    int col = 0, row = 0;
+    std::wstring display;
+    WidgetContent content;
+};
+
+struct WidgetLayoutData {
+    std::vector<WidgetRecord> widgets;
+    std::vector<std::wstring> seededDisplays;
+};
+
+struct WidgetPlacement {
+    std::wstring display;
+    WidgetSize size = WidgetSize::Small;
+    int col = 0, row = 0;
+};
+
+struct WidgetDropTarget {
+    std::wstring display;
+    int col = 0, row = 0;
+    bool changed = false;
+};
+
+RECT WidgetDisplayWorkArea(const WidgetDisplay& display);
+float WidgetDisplayScale(const WidgetDisplay& display);
+int WidgetDisplayCols(const WidgetDisplay& display);
+int WidgetDisplayRows(const WidgetDisplay& display);
+RECT WidgetDisplayCellRect(const WidgetDisplay& display, int col, int row, WidgetSize size, bool onRight);
+WidgetContent CopyWidgetContent(const WidgetContent& src);
+bool ParseWidgetLayoutJson(const std::wstring& text, const std::wstring& desktopDisplayId, WidgetLayoutData& out);
+std::wstring SerializeWidgetLayoutJson(const WidgetLayoutData& data);
+bool SeedMissingWidgetDisplays(std::vector<WidgetRecord>& widgets, std::vector<std::wstring>& seededDisplays, const std::vector<WidgetDisplay>& displays,
+                               const std::wstring& desktopDisplayId, bool allDisplays);
+WidgetDropTarget ResolveWidgetDropTarget(const std::vector<WidgetDisplay>& activeDisplays, const std::wstring& sourceDisplay, int sourceCol, int sourceRow,
+                                         WidgetSize size, RECT droppedRect, POINT releasePoint, bool onRight, const std::vector<WidgetPlacement>& occupied);
+
 class DesktopWidgets {
 public:
     explicit DesktopWidgets(HINSTANCE instance);
@@ -55,17 +106,16 @@ public:
     void SetEnabled(bool on);
     void SetStatus(const SystemStatus& status);
     void SetOnRight(bool onRight);
-    void SetBarEdge(BarEdge edge);
-    // Stage Manager's strip on that side (-1 left, +1 right, 0 none): the grid leaves it room (#255).
-    void SetStageSide(int side);
-    // The bar's monitor: the widgets live in its work area, where its capture gives them glass.
-    void SetMonitor(HMONITOR monitor, bool refresh = false);
+    // Connected displays with per-display stage side and bar edge, the resolved desktop display ID,
+    // and whether widgets appear on every connected display ("all") or only the desktop display ("desktop").
+    void SetDisplays(std::vector<WidgetDisplay> displays, std::wstring desktopDisplayId, bool allDisplays, bool refresh = false);
     void SetMaterial(WidgetMaterial material);
     void SetLocation(const WidgetLocationConfig& location);
     // A language change: the weather's labels are fetched, so fetch them again and repaint.
     void ReloadLanguage();
-    // Adds a widget in the first free place; false when there is no room.
-    bool Add(WidgetKind kind, WidgetSize size);
+    // Adds a widget in the first free place on `displayId` (or pending widget-menu target / desktop display); false when there is no room.
+    bool Add(WidgetKind kind, WidgetSize size, const std::wstring& displayId = {});
+    void ClearAddTarget();
     void OnShellRestart();
     static bool ParseNames(const std::wstring& kind, const std::wstring& size, WidgetKind& outKind, WidgetSize& outSize);
 
@@ -93,26 +143,28 @@ private:
     SYSTEMTIME ResolveWidgetClockTime() const;
     std::wstring ResolveWidgetCity() const;
     void Build();
+    void BuildWidget(Widget& w);
     void Clear();
+    void EnsureDisplays();
     void Load();
-    bool AddLoadedWidget(WidgetKind kind, WidgetSize size, int col, int row, const WidgetContent& content);
+    bool SeedActiveDisplays();
+    bool AddLoadedWidget(WidgetKind kind, WidgetSize size, int col, int row, const std::wstring& display, const WidgetContent& content);
     bool LoadFromJson(const std::wstring& text);
     void LoadDefaults();
     void Save() const;
     void SaveSoon(); // while typing
-    Widget& Create(WidgetKind kind, WidgetSize size, int col, int row);
+    Widget& Create(WidgetKind kind, WidgetSize size, int col, int row, const std::wstring& display);
     bool Has(const Widget* w) const;
     void Remove(Widget& w);
     void RemoveNow(Widget& w);
     void Resize(Widget& w, WidgetSize size);
-    // The grid in the work area of the bar's monitor.
-    float Scale() const;
-    RECT WorkArea() const;
-    int Cols() const;
-    int Rows() const;
-    RECT CellRect(int col, int row, WidgetSize size) const; // screen px
-    bool Fits(int col, int row, WidgetSize size, const Widget* except) const; // on the grid, over no widget but `except`
-    bool FreeCellNear(float col, float row, WidgetSize size, const Widget* except, int& outCol, int& outRow) const;
+    const WidgetDisplay* FindDisplay(const std::wstring& id) const;
+    const WidgetDisplay* FindActiveDisplay(const std::wstring& id) const;
+    bool IsDisplayActive(const std::wstring& id) const;
+    float ScaleFor(const std::wstring& id) const;
+    float MaxActiveScale() const;
+    bool Fits(const WidgetDisplay& display, int col, int row, WidgetSize size, const Widget* except) const;
+    bool FreeCellNear(const WidgetDisplay& display, float col, float row, WidgetSize size, const Widget* except, int& outCol, int& outRow) const;
     void Place(Widget& w, bool glide);
     void RefitToGrid(bool glide);
     void Glide();
@@ -203,9 +255,12 @@ private:
     HWINEVENTHOOK hook_ = nullptr, minHook_ = nullptr, showHook_ = nullptr, uncloakHook_ = nullptr;
     bool enabled_ = false;
     bool onRight_ = false;
-    int stageSide_ = 0;
-    BarEdge barEdge_ = BarEdge::Bottom;
-    HMONITOR monitor_ = nullptr;
+    bool allDisplays_ = false;
+    std::wstring desktopDisplayId_;
+    std::vector<WidgetDisplay> displays_;
+    std::vector<std::wstring> seededDisplays_;
+    std::wstring addTargetDisplay_;
+    HWND addTargetWindow_ = nullptr;
     bool oleReady_ = false;
     std::vector<std::unique_ptr<Widget>> widgets_;
     WidgetWorld world_;

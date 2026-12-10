@@ -144,17 +144,37 @@ void ApplyDesktopIcons(const Settings& s, const std::vector<DisplayInfo>& displa
     g_app.desktopIcons->Set(std::move(blocked));
 }
 
+std::wstring ResolveDisplayId(const std::vector<DisplayInfo>& displays, const std::wstring& savedId)
+{
+    const HMONITOR mon = ResolveDisplay(displays, savedId);
+    if (auto it = std::ranges::find(displays, mon, &DisplayInfo::monitor); it != displays.end())
+        return it->id;
+    return displays.empty() ? savedId : displays.front().id;
+}
+
+std::vector<WidgetDisplay> BuildWidgetDisplays(const Settings& s, const std::vector<DisplayInfo>& displays)
+{
+    const HMONITOR fixed = s.dockDisplayMode == L"fixed" ? ResolveDisplay(displays, s.dockDisplay) : nullptr;
+    const BarEdge edge = ParseBarEdge(s.barEdge);
+    std::vector<WidgetDisplay> out;
+    out.reserve(displays.size());
+    for (const DisplayInfo& d : displays) {
+        const bool hasBar = s.bar && (s.dockDisplayMode != L"primary" || d.primary) && (!fixed || d.monitor == fixed);
+        out.push_back({d.id, d.monitor, d.bounds, d.work, d.primary, g_app.stage ? g_app.stage->StageSideOnMonitor(d.monitor) : 0,
+                       hasBar ? std::optional<BarEdge>(edge) : std::nullopt, 0.f});
+    }
+    return out;
+}
+
 void ApplyDesktopAndSystemSettings(const Settings& s)
 {
     const auto& displays = CachedDisplays();
-    const HMONITOR desktop = ResolveDisplay(displays, s.desktopDisplay);
-    g_app.widgets->SetMonitor(desktop);
-    g_app.widgets->SetOnRight(s.widgetsOnRight);
     SetUserGames(s.stageExcluded);
     Settings stageSettings = s;
     stageSettings.stageManager = g_app.userSettings.stageManager;
     g_app.stage->ApplySettings(stageSettings, displays, g_app.gamePause.paused);
-    g_app.widgets->SetStageSide(g_app.stage->StageSideOnMonitor(desktop));
+    g_app.widgets->SetDisplays(BuildWidgetDisplays(s, displays), ResolveDisplayId(displays, s.desktopDisplay), s.widgetDisplayMode == L"all");
+    g_app.widgets->SetOnRight(s.widgetsOnRight);
     const GenieTiming gt = GenieTimingForSpeed(s.genieSpeed);
     g_app.genie->SetTiming(gt.flightMs, gt.dissolveMs);
     g_app.genie->SetEnabled(s.genieMinimize && s.bar);
@@ -838,7 +858,6 @@ void SyncDisplayBars(const Settings& settings, bool refresh, bool workAreaOnly)
         SyncMenuBars(settings, refresh);
     SyncDesktopBackdropPause();
     const BarEdge edge = ParseBarEdge(settings.barEdge);
-    g_app.widgets->SetBarEdge(edge);
     g_app.stage->SetBarEdge(edge);
     g_app.notes->PanelsChanged();
     SyncDesktopDropBars();
@@ -860,10 +879,9 @@ void SyncDesktopDropBars()
 void UpdateDesktopMonitor(bool notify)
 {
     const auto& displays = CachedDisplays();
-    const HMONITOR desktop = ResolveDisplay(displays, g_app.desktopDisplay);
-    g_app.widgets->SetMonitor(desktop, true);
     g_app.stage->SyncDisplays(displays, true);
-    g_app.widgets->SetStageSide(g_app.stage->StageSideOnMonitor(desktop));
+    g_app.widgets->SetDisplays(BuildWidgetDisplays(g_app.displaySettings, displays), ResolveDisplayId(displays, g_app.desktopDisplay),
+                               g_app.displaySettings.widgetDisplayMode == L"all", true);
     if (notify)
         g_app.notes->PanelsChanged();
 }

@@ -103,6 +103,7 @@ internal sealed partial class BarSettings
             ["barBadges"] = BarBadges,
             ["bar"] = Bar,
             ["widgets"] = Widgets,
+            ["widgetDisplayMode"] = WidgetDisplayMode,
             ["widgetsOnRight"] = WidgetsOnRight,
             ["widgetBackdrop"] = WidgetBackdrop,
             ["stageManager"] = StageManager,
@@ -310,6 +311,8 @@ internal sealed partial class BarSettings
         s.BarBadges = Flag("barBadges", f.BarBadges);
         s.Bar = Flag("bar", f.Bar);
         s.Widgets = Flag("widgets", f.Widgets);
+        string widgetDisplayMode = Str("widgetDisplayMode", f.WidgetDisplayMode);
+        s.WidgetDisplayMode = widgetDisplayMode == "desktop" ? "desktop" : "all";
         s.WidgetsOnRight = Flag("widgetsOnRight", f.WidgetsOnRight);
         string widgetBackdrop = Str("widgetBackdrop", f.WidgetBackdrop);
         s.WidgetBackdrop = widgetBackdrop == "wallpaper" ? "wallpaper" : "desktop";

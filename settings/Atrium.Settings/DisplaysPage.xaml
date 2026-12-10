@@ -63,6 +63,15 @@
         </Border>
         <Border Style="{StaticResource TileStyle}">
             <StackPanel Spacing="16">
+                <TextBlock Text="Widgets display mode" Style="{StaticResource SectionStyle}" />
+                <RadioButton x:Name="WidgetsDisplayAll" Content="On every display" Tag="all" GroupName="widgetsdisplay"
+                             Checked="OnWidgetDisplayMode" />
+                <RadioButton x:Name="WidgetsDisplayDesktop" Content="Only on the desktop display" Tag="desktop" GroupName="widgetsdisplay"
+                             Checked="OnWidgetDisplayMode" />
+            </StackPanel>
+        </Border>
+        <Border Style="{StaticResource TileStyle}">
+            <StackPanel Spacing="16">
                 <TextBlock Text="Stage Manager display mode" Style="{StaticResource SectionStyle}" />
                 <RadioButton x:Name="StageDisplayDesktop" Content="Only on the desktop display" Tag="desktop" GroupName="stagedisplay"
                              Checked="OnStageDisplayMode" />

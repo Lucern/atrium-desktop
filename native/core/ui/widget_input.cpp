@@ -86,7 +86,7 @@ int DesktopWidgets::GripAt(const Widget& w, POINT screen) const
     if (!w.surface || !Resizable(w.kind))
         return 0;
     RECT r = w.surface->Rect();
-    int g = int(std::lround(kGrip * Scale()));
+    int g = int(std::lround(kGrip * w.surface->Scale()));
     if (screen.y < r.bottom - g || !PtInRect(&r, screen))
         return 0;
     return screen.x < r.left + g ? -1 : screen.x >= r.right - g ? 1 : 0;
@@ -96,7 +96,10 @@ int DesktopWidgets::GripAt(const Widget& w, POINT screen) const
 // and that fit where it stands; it glides there at once, as the sizes of the menu do.
 void DesktopWidgets::DragSize(Widget& w, POINT screen)
 {
-    float s = Scale();
+    const WidgetDisplay* display = FindActiveDisplay(w.display);
+    if (!display)
+        return;
+    const float s = WidgetDisplayScale(*display);
     const RECT& d = w.downRect; // the edges that stay: the top, and the side away from the grip
     float width = float(w.growLeft ? d.right - screen.x : screen.x - d.left) / s;
     float height = float(screen.y - d.top) / s;
@@ -117,9 +120,9 @@ void DesktopWidgets::DragSize(Widget& w, POINT screen)
     int col = -1;
     LONG best = LONG(std::lround((kWidgetCell + kWidgetGap) * s / 2));
     for (int c = std::max(0, w.downCol - 2); c <= w.downCol + 2; ++c) {
-        if (!Fits(c, w.row, size, &w))
+        if (!Fits(*display, c, w.row, size, &w))
             continue;
-        RECT r = CellRect(c, w.row, size);
+        RECT r = WidgetDisplayCellRect(*display, c, w.row, size, onRight_);
         LONG off = std::abs(w.growLeft ? r.right - d.right : r.left - d.left);
         if (off <= best) {
             best = off;
@@ -156,7 +159,7 @@ bool DesktopWidgets::UpdateCursor(const Widget& w, LPARAM lp, LRESULT& r) const
     return true;
 }
 
-bool DesktopWidgets::ShouldStayVisible(const Widget& w) const { return enabled_ && !w.overflowHidden && w.surface && w.surface->Visible(); }
+bool DesktopWidgets::ShouldStayVisible(const Widget& w) const { return enabled_ && w.displayActive && !w.overflowHidden && w.surface && w.surface->Visible(); }
 
 bool DesktopWidgets::OnWindowPosChanging(Widget& w, WINDOWPOS* pos)
 {
@@ -302,21 +305,22 @@ bool DesktopWidgets::OnMouseMove(Widget& w)
         DragSize(w, p);
         return true;
     }
+    const float s = w.surface->Scale();
     int dx = p.x - w.downAt.x, dy = p.y - w.downAt.y;
     if (!w.shelfDragPath.empty()) {
-        if (!w.shelfDragging && std::abs(dx) + std::abs(dy) > int(6 * Scale()))
+        if (!w.shelfDragging && std::abs(dx) + std::abs(dy) > int(6 * s))
             w.shelfDragging = true;
         if (w.shelfDragging) {
             const POINT c = w.surface->ScreenToContent(p);
             w.content.dragPath = w.shelfDragPath;
-            w.content.dragAt = D2D1::Point2F(float(c.x) / Scale(), float(c.y) / Scale());
+            w.content.dragAt = D2D1::Point2F(float(c.x) / s, float(c.y) / s);
             UpdateShelfTarget(w, ClockMs());
             SetTimer(host_, kShelfDragTimer, 30, nullptr);
             w.surface->Invalidate();
         }
         return true;
     }
-    if (!w.dragging && std::abs(dx) + std::abs(dy) > int(6 * Scale())) {
+    if (!w.dragging && std::abs(dx) + std::abs(dy) > int(6 * s)) {
         w.dragging = true;
         w.glideMs = 0;
         EndEdit(w);
@@ -344,22 +348,30 @@ void DesktopWidgets::FinishResize(Widget& w)
 
 void DesktopWidgets::FinishDrag(Widget& w)
 {
-    // Snaps to the nearest free place of the grid and glides there.
-    RECT cur = w.surface->Rect(), wa = WorkArea();
-    float s = Scale();
-    // Counted from the edge the grid hugs, as CellRect places it.
-    const float col = onRight_ ? (float(wa.right - cur.right) / s - kMargin) / (kWidgetCell + kWidgetGap) :
-                                 (float(cur.left - wa.left) / s - kMargin) / (kWidgetCell + kWidgetGap);
-    float row = (float(cur.top - wa.top) / s - kMargin) / (kWidgetCell + kWidgetGap);
-    int c = w.col, rr = w.row;
-    if (FreeCellNear(col, row, w.size, &w, c, rr)) {
-        w.col = c;
-        w.row = rr;
-    }
+    // Snaps to the nearest free place on the release display (or returns if none) and glides there.
+    const RECT cur = w.surface->Rect();
+    POINT releasePt{};
+    GetCursorPos(&releasePt);
+    std::vector<WidgetDisplay> active;
+    for (const WidgetDisplay& d : displays_)
+        if (IsDisplayActive(d.id))
+            active.push_back(d);
+    std::vector<WidgetPlacement> occupied;
+    occupied.reserve(widgets_.size());
+    for (const auto& other : widgets_)
+        if (other.get() != &w && other->displayActive && !other->overflowHidden)
+            occupied.push_back({other->display, other->size, other->col, other->row});
+    const WidgetDropTarget drop = ResolveWidgetDropTarget(active, w.display, w.col, w.row, w.size, cur, releasePt, onRight_, occupied);
+    const bool displayChanged = drop.display != w.display;
+    w.display = drop.display;
+    w.col = drop.col;
+    w.row = drop.row;
     w.savedCol = w.col;
     w.savedRow = w.row;
     w.overflowHidden = false;
     Place(w, true);
+    if (displayChanged && w.kind == WidgetKind::Photos)
+        LoadPhoto(w, false);
     Save();
     Restack();
     Log(L"widgets: %s moved to %d,%d", NameOf(w.kind), w.col, w.row);
@@ -1165,8 +1177,11 @@ void DesktopWidgets::Menu(Widget& w)
     POINT p;
     GetCursorPos(&p);
     Widget* target = &w;
-    menu->Open(std::move(entries), p, MenuPlace::Below, [this, target, p, caret, anchor, unpin](int cmd) {
+    std::wstring display = w.display;
+    menu->Open(std::move(entries), p, MenuPlace::Below, [this, target, display, p, caret, anchor, unpin](int cmd) {
         if (cmd == kAdd) {
+            addTargetDisplay_ = display;
+            addTargetWindow_ = nullptr;
             if (onAddWidgets)
                 onAddWidgets();
             return;

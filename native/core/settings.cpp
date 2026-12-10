@@ -519,6 +519,7 @@ void WriteSystemJson(const json::JsonObject& o, const Settings& s)
     flag(L"barBadges", s.barBadges);
     flag(L"bar", s.bar);
     flag(L"widgets", s.widgets);
+    str(L"widgetDisplayMode", s.widgetDisplayMode);
     flag(L"widgetsOnRight", s.widgetsOnRight);
     str(L"widgetBackdrop", s.widgetBackdrop);
     str(L"widgetMaterial", s.widgetMaterial);
@@ -598,6 +599,8 @@ void NormalizeLaunchers(Settings& s)
 
 void NormalizeWidgetSettings(Settings& s)
 {
+    if (s.widgetDisplayMode != L"desktop")
+        s.widgetDisplayMode = L"all";
     if (s.widgetBackdrop != L"wallpaper")
         s.widgetBackdrop = L"desktop";
     if (s.widgetMaterial != L"dusk" && s.widgetMaterial != L"color")
@@ -727,6 +730,7 @@ bool Settings::FromJson(const std::wstring& text, const Settings& base, Settings
         if (o.HasKey(key) && o.GetNamedValue(key).ValueType() == json::JsonValueType::String)
             value = std::wstring(o.GetNamedString(key));
     };
+    str(L"widgetDisplayMode", s.widgetDisplayMode);
     str(L"widgetBackdrop", s.widgetBackdrop);
     str(L"widgetMaterial", s.widgetMaterial);
     str(L"widgetLocationMode", s.widgetLocationMode);

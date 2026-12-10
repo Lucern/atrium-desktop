@@ -145,7 +145,11 @@ void MakeExtras(HINSTANCE instance)
 {
     g_app.extras = std::make_unique<ExtrasHost>(instance, *g_app.catalog, [](const std::function<void(Bar&)>& each) { ForBars(each); });
     g_app.extras->onPanelsChanged = [] { g_app.notes->PanelsChanged(); };
-    g_app.extras->onOpenSettings = [](const wchar_t* page) { OpenSettings(page); };
+    g_app.extras->onOpenSettings = [](const wchar_t* page) {
+        if (g_app.widgets)
+            g_app.widgets->ClearAddTarget();
+        OpenSettings(page);
+    };
     g_app.extras->SetAppMenu(ShowCatalogMenu, g_app.menu.get());
 }
 
@@ -448,7 +452,11 @@ AppMenuEnv MenuEnv()
         g_app.server.get(),
         g_app.stage.get(),
         []() -> Bar& { return ActiveBar(); },
-        [](const wchar_t* page) { OpenSettings(page); },
+        [](const wchar_t* page) {
+            if (g_app.widgets)
+                g_app.widgets->ClearAddTarget();
+            OpenSettings(page);
+        },
         [] { return g_app.userSettings.bar; },
         [] { return g_app.userSettings.widgets; },
         [] { return g_app.userSettings.stageManager; },
@@ -466,7 +474,11 @@ NoticeActionEnv NoticeEnv()
         g_app.tray.get(),
         g_app.tasks.get(),
         g_app.wechat.get(),
-        [](const wchar_t* page) { OpenSettings(page); },
+        [](const wchar_t* page) {
+            if (g_app.widgets)
+                g_app.widgets->ClearAddTarget();
+            OpenSettings(page);
+        },
     };
 }
 
