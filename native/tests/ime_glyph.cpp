@@ -1,5 +1,6 @@
 #include "render/ime_glyph.h"
 #include "render/ime_glyph_data.h"
+#include "ui/surface.h"
 
 #include <d3d11.h>
 #include <dxgi1_2.h>
@@ -95,11 +96,12 @@ TEST(ImeGlyphTest, DrawAndCacheReleasesComRefs)
     const D2D1_RECT_F area = D2D1::RectF(0, 0, 32, 32);
     DrawImeGlyph(d2d.get(), dwrite.get(), format.get(), L"中", area, brush.get(), D2D1::ColorF(1, 1, 1, 1), 1.f, &cache);
     DrawImeGlyph(d2d.get(), dwrite.get(), format.get(), L"A", area, brush.get(), D2D1::ColorF(1, 1, 1, 1), 1.f, &cache);
+    DrawImeGlyph(d2d.get(), dwrite.get(), format.get(), L"a", area, brush.get(), D2D1::ColorF(1, 1, 1, 1), 1.f, &cache);
     DrawImeGlyph(d2d.get(), dwrite.get(), format.get(), L"р", area, brush.get(), D2D1::ColorF(1, 1, 1, 1), 1.f, &cache);
     DrawImeGlyph(d2d.get(), dwrite.get(), format.get(), L"あ", area, brush.get(), D2D1::ColorF(1, 1, 1, 1), 1.f, nullptr);
     EXPECT_TRUE(SUCCEEDED(d2d->EndDraw())) << "DrawImeGlyph renders outlines and fallback text";
     EXPECT_EQ(cache.factory.get(), factory.get()) << "ImeGlyphCache binds to the device factory";
-    EXPECT_TRUE(cache.byLetter.size() == 2 && cache.byLetter.contains(L'中') && cache.byLetter.contains(L'A'))
+    EXPECT_TRUE(cache.byLetter.size() == 3 && cache.byLetter.contains(L'中') && cache.byLetter.contains(L'A') && cache.byLetter.contains(L'a'))
         << "ImeGlyphCache stores only outline glyphs drawn through it";
     d2d->SetTarget(nullptr);
     brush = nullptr;
@@ -111,6 +113,49 @@ TEST(ImeGlyphTest, DrawAndCacheReleasesComRefs)
     factory->AddRef();
     const ULONG refs = factory->Release();
     EXPECT_EQ(refs, 1ul) << "no thread_local COM reference keeps the D2D factory alive";
+}
+
+TEST(ImeGlyphTest, CanvasImeGlyphRendersLowercaseAAndReleasesComRefs)
+{
+    winrt::com_ptr<ID3D11Device> d3d;
+    const D3D_FEATURE_LEVEL levels[] = {D3D_FEATURE_LEVEL_11_0, D3D_FEATURE_LEVEL_10_0};
+    if (FAILED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, D3D11_CREATE_DEVICE_BGRA_SUPPORT, levels, 2, D3D11_SDK_VERSION, d3d.put(), nullptr,
+                                 nullptr)))
+        GTEST_SKIP() << "WARP D3D11 device unavailable";
+
+    winrt::com_ptr<IDXGIDevice> dxgi;
+    winrt::com_ptr<ID2D1Factory1> factory;
+    winrt::com_ptr<ID2D1Device> d2dDevice;
+    winrt::com_ptr<ID2D1DeviceContext> d2d;
+    if (!d3d.try_as(dxgi) || FAILED(D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, factory.put())) ||
+        FAILED(factory->CreateDevice(dxgi.get(), d2dDevice.put())) || FAILED(d2dDevice->CreateDeviceContext(D2D1_DEVICE_CONTEXT_OPTIONS_NONE, d2d.put())))
+        GTEST_SKIP() << "D2D device creation unavailable";
+
+    const D2D1_BITMAP_PROPERTIES1 bp =
+        D2D1::BitmapProperties1(D2D1_BITMAP_OPTIONS_TARGET, D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED));
+    winrt::com_ptr<ID2D1Bitmap1> target;
+    ASSERT_TRUE(SUCCEEDED(d2d->CreateBitmap(D2D1::SizeU(64, 24), nullptr, 0, &bp, target.put())));
+
+    d2d->SetTarget(target.get());
+    {
+        Surface surface(GetModuleHandleW(nullptr), L"Atrium ImeGlyph Test", false, 0);
+        Canvas c(surface, d2d.get(), 1.f);
+        c.theme = Theme::For(true);
+        c.halo = true;
+        d2d->BeginDraw();
+        c.ImeGlyph(L"a", D2D1::RectF(0, 0, 30, 24), 13.f, c.theme.text, DWRITE_FONT_WEIGHT_MEDIUM);
+        c.BeginGroup(0.5f, 1.f, 15.f, 12.f);
+        c.ImeGlyph(L"р", D2D1::RectF(30, 0, 60, 24), 13.f, c.theme.text, DWRITE_FONT_WEIGHT_MEDIUM);
+        c.EndGroup();
+        EXPECT_TRUE(SUCCEEDED(d2d->EndDraw())) << "#392: Canvas::ImeGlyph renders lowercase 'a' outline and fallback text";
+    }
+    d2d->SetTarget(nullptr);
+    target = nullptr;
+    d2d = nullptr;
+    d2dDevice = nullptr;
+    factory->AddRef();
+    const ULONG refs = factory->Release();
+    EXPECT_EQ(refs, 1ul) << "Surface destruction drops cached IME glyph COM objects";
 }
 
 } // namespace

@@ -652,6 +652,7 @@ void Surface::ResetDevice()
     roundedMask_ = nullptr;
     blur_ = nullptr; // an effect belongs to the device context that made it
     bitmaps_.clear();
+    imeGlyphs_.Clear();
     bufW_ = bufH_ = 0;
     if (shared_)
         shared_->dcomp->Commit();

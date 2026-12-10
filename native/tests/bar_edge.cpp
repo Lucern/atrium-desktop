@@ -448,6 +448,31 @@ TEST(BarEdgeTest, DecideMenuBarPosChangedDisabledGuard)
     EXPECT_EQ(DecideMenuBarPosChanged(true, false), MenuBarPosChangedAction::RePlace);
     EXPECT_EQ(DecideMenuBarPosChanged(false, true), MenuBarPosChangedAction::RemoveAppBar)
         << "#373-3: disabled MenuBar still registered removes AppBar instead of re-placing";
-    EXPECT_EQ(DecideMenuBarPosChanged(false, false), MenuBarPosChangedAction::Ignore) << "#373-3: disabled unregistered MenuBar ignores ABN_POSCHANGED";
+    EXPECT_EQ(DecideMenuBarPosChanged(false, false), MenuBarPosChangedAction::RemoveAppBar)
+        << "#384: disabled MenuBar removes AppBar on ABN_POSCHANGED even if local appBar_ desynced";
+}
+
+TEST(BarEdgeTest, ConfirmMenuBarAppBarRemovalCases)
+{
+    const HWND trayA = reinterpret_cast<HWND>(static_cast<uintptr_t>(0x1001));
+    const HWND trayB = reinterpret_cast<HWND>(static_cast<uintptr_t>(0x2002));
+
+    // Delivered and non-zero SHAppBarMessage return confirms removal, even if shell HWND is absent or unchanged.
+    EXPECT_TRUE(ConfirmMenuBarAppBarRemoval(true, 1, trayA, 100, trayA, 100));
+    EXPECT_TRUE(ConfirmMenuBarAppBarRemoval(true, 1, nullptr, 0, trayA, 100));
+
+    // Transient Explorer absence (!currentTray) must keep retry pending.
+    EXPECT_FALSE(ConfirmMenuBarAppBarRemoval(false, 0, nullptr, 0, trayA, 100)) << "#384: transient missing Shell_TrayWnd must not clear appBarRemovePending_";
+    EXPECT_FALSE(ConfirmMenuBarAppBarRemoval(true, 0, nullptr, 0, trayA, 100));
+
+    // Delivered with out == 0 on same shell keeps retry pending.
+    EXPECT_FALSE(ConfirmMenuBarAppBarRemoval(true, 0, trayA, 100, trayA, 100)) << "#384: ABM_REMOVE returning 0 on the same shell must keep retry pending";
+    EXPECT_FALSE(ConfirmMenuBarAppBarRemoval(false, 1, trayA, 100, trayA, 100));
+    EXPECT_FALSE(ConfirmMenuBarAppBarRemoval(false, 0, trayB, 0, trayA, 100)) << "#384: replacement shell without a live PID does not confirm removal";
+
+    // Confirmed live replacement shell (new HWND or new PID) clears retry.
+    EXPECT_TRUE(ConfirmMenuBarAppBarRemoval(false, 0, trayB, 100, trayA, 100)) << "#384: live replacement shell HWND confirms old registration is gone";
+    EXPECT_TRUE(ConfirmMenuBarAppBarRemoval(true, 0, trayA, 200, trayA, 100)) << "#384: live replacement shell PID confirms old registration is gone";
+    EXPECT_TRUE(ConfirmMenuBarAppBarRemoval(false, 0, trayB, 200, nullptr, 100));
 }
 } // namespace

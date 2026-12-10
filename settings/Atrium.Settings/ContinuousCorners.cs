@@ -53,6 +53,10 @@ public sealed partial class ContinuousCorners : DependencyObject
         "ClipChildren", typeof(bool), typeof(ContinuousCorners), new PropertyMetadata(false));
     public static bool GetClipChildren(DependencyObject value) => (bool)value.GetValue(ClipChildrenProperty);
     public static void SetClipChildren(DependencyObject value, bool clip) => value.SetValue(ClipChildrenProperty, clip);
+    public static readonly DependencyProperty ExcludeProperty = DependencyProperty.RegisterAttached(
+        "Exclude", typeof(bool), typeof(ContinuousCorners), new PropertyMetadata(false));
+    public static bool GetExclude(DependencyObject value) => (bool)value.GetValue(ExcludeProperty);
+    public static void SetExclude(DependencyObject value, bool exclude) => value.SetValue(ExcludeProperty, exclude);
     private static readonly ConditionalWeakTable<FrameworkElement, State> States = [];
     private static readonly ConditionalWeakTable<Control, FocusChrome> FocusOwners = [];
     private static readonly SolidColorBrush Transparent = new(Colors.Transparent);
@@ -70,6 +74,7 @@ public sealed partial class ContinuousCorners : DependencyObject
 
     internal static void Install(FrameworkElement root)
     {
+        if (IsExcluded(root)) return;
         if (!root.IsLoaded)
         {
             if (!GetEnabled(root)) SetEnabled(root, true);
@@ -78,8 +83,16 @@ public sealed partial class ContinuousCorners : DependencyObject
         Visit(root);
     }
 
+    private static bool IsExcluded(DependencyObject? node)
+    {
+        for (var current = node; current != null; current = VisualTreeHelper.GetParent(current))
+            if (GetExclude(current) || current is ColorPicker) return true;
+        return false;
+    }
+
     private static void Visit(DependencyObject node)
     {
+        if (GetExclude(node) || node is ColorPicker) return;
         if (node is FrameworkElement element && !States.TryGetValue(element, out _) && State.Radius(element) > 0)
             States.Add(element, new State(element));
         int count = VisualTreeHelper.GetChildrenCount(node);
@@ -262,6 +275,8 @@ public sealed partial class ContinuousCorners : DependencyObject
 
         private void ApplyNativeClip()
         {
+            if (!_element.IsLoaded || _element.XamlRoot == null || _element.ActualWidth <= 0 || _element.ActualHeight <= 0)
+                return;
             var next = (_element.ActualWidth, _element.ActualHeight, Corner);
             if (_nativeClip != null && _clipGeometry == next)
             {
@@ -335,6 +350,7 @@ public sealed partial class ContinuousCorners : DependencyObject
         }
         internal void Update(double radius)
         {
+            if (!_owner.IsLoaded || !_control.IsLoaded) return;
             var margin = _control.FocusVisualMargin;
             double w = Math.Max(0, _owner.ActualWidth - margin.Left - margin.Right);
             double h = Math.Max(0, _owner.ActualHeight - margin.Top - margin.Bottom);
@@ -347,8 +363,15 @@ public sealed partial class ContinuousCorners : DependencyObject
             _inner.Offset = new Vector3((float)_primaryWidth, (float)_primaryWidth, 0);
             _inner.Opacity = _secondaryWidth > 0 ? 1 : 0;
             _outer.Opacity = _primaryWidth > 0 ? 1 : 0;
-            var position = _owner.TransformToVisual(_control).TransformPoint(default);
-            _visual.Offset = new Vector3((float)(position.X + margin.Left), (float)(position.Y + margin.Top), 0);
+            try
+            {
+                var position = _owner.TransformToVisual(_control).TransformPoint(default);
+                _visual.Offset = new Vector3((float)(position.X + margin.Left), (float)(position.Y + margin.Top), 0);
+            }
+            catch (Exception ex) when (ex is ArgumentException or System.Runtime.InteropServices.COMException)
+            {
+                // Visual tree detachment during flyout teardown can invalidate TransformToVisual.
+            }
         }
         private void Show() => _visual.Opacity = _control.FocusState == FocusState.Keyboard ? 1 : 0;
     }

@@ -9,6 +9,7 @@
 
 #include "icon_image.h"
 #include "render/glass_panel.h"
+#include "render/ime_glyph.h"
 #include "ui/popup_theme.h"
 
 #include <windows.h>
@@ -107,6 +108,7 @@ public:
     // Text in `r`; align: 0 left, 1 centre, 2 right. One line, trimmed with an ellipsis unless wrap.
     void Text(const std::wstring& s, D2D1_RECT_F r, float size, D2D1_COLOR_F c, DWRITE_FONT_WEIGHT w = DWRITE_FONT_WEIGHT_NORMAL, int align = 0,
               bool wrap = false);
+    void ImeGlyph(const std::wstring& s, D2D1_RECT_F r, float size, D2D1_COLOR_F c, DWRITE_FONT_WEIGHT w = DWRITE_FONT_WEIGHT_MEDIUM);
     void Glyph(const std::wstring& g, D2D1_RECT_F r, float size, D2D1_COLOR_F c);
     // The iPhone's Wi-Fi symbol (wifi_glyph) centred on (cx, cy), `radius` DIP high; `lit` steps 0..3 in `c`, the rest faint.
     void WifiFan(float cx, float cy, float radius, int lit, D2D1_COLOR_F c);
@@ -331,6 +333,7 @@ private:
     float roundedMaskRadius_ = 0;
     std::map<std::tuple<int, int, bool, int, bool>, winrt::com_ptr<IDWriteTextFormat>> formats_;
     std::map<std::wstring, winrt::com_ptr<ID2D1Bitmap>> bitmaps_;
+    ImeGlyphCache imeGlyphs_;
 };
 
 } // namespace atrium

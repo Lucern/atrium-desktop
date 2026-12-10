@@ -4,6 +4,7 @@
 #include "render/battery_glyph.h"
 #include "render/callout_profile.h"
 #include "render/continuous_corners.h"
+#include "render/ime_glyph.h"
 #include "render/round_stroke.h"
 #include "render/ui_font.h"
 #include "render/wifi_glyph.h"
@@ -293,6 +294,29 @@ void Canvas::Text(const std::wstring& s, D2D1_RECT_F r, float size, D2D1_COLOR_F
         }
         DrawUiText(d2d_, s_.dwrite_.get(), s, f, p, Brush(c), D2D1_DRAW_TEXT_OPTIONS_CLIP);
     }
+}
+
+void Canvas::ImeGlyph(const std::wstring& s, D2D1_RECT_F r, float size, D2D1_COLOR_F c, DWRITE_FONT_WEIGHT w)
+{
+    if (s.empty() || !d2d_)
+        return;
+    IDWriteTextFormat* fmt = Format(size * scale, GlassWeight(size, w), false, 1, false);
+    if (!fmt)
+        return;
+    D2D1_COLOR_F haloInk{};
+    c = InkAt(r, c, haloInk);
+    ID2D1SolidColorBrush* brush = Brush(c);
+    if (!brush)
+        return;
+    const D2D1_RECT_F pxRect = Px(r);
+    if (halo && haloInk.a > 0) {
+        const float o = std::max(1.0f, scale * 0.6f);
+        D2D1_COLOR_F haloColor = haloInk;
+        haloColor.a *= c.a;
+        DrawImeGlyph(d2d_, s_.dwrite_.get(), fmt, s, D2D1::RectF(pxRect.left, pxRect.top + o, pxRect.right, pxRect.bottom + o), brush, haloColor, alpha_,
+                     &s_.imeGlyphs_);
+    }
+    DrawImeGlyph(d2d_, s_.dwrite_.get(), fmt, s, pxRect, brush, c, alpha_, &s_.imeGlyphs_);
 }
 
 void Canvas::WifiFan(float cx, float cy, float radius, int lit, D2D1_COLOR_F c)

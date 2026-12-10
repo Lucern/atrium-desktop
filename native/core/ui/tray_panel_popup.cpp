@@ -309,10 +309,8 @@ void TrayPanel::StartMenuSession(const TrayIcon& icon)
     sessionMode_ = SessionMode::Menu, menuObserved_ = false, menuSessionAt_ = GetTickCount64();
     menuPid_ = icon.pid ? icon.pid : tray::RecordPid(icon.recordId);
     menuExe_ = icon.exe, hoverPopupHwnd_ = nullptr;
-    if (HWND hwnd = surface_.Hwnd()) {
-        mouseWatcherToken_ = KeyboardHook::Instance().AddMouseDownWatcher(hwnd, kOutsideClickMsg);
+    if (HWND hwnd = surface_.Hwnd())
         SetTimer(hwnd, kMenuTimer, kMenuPollMs, nullptr);
-    }
 }
 
 void TrayPanel::StartHoverSession(const TrayIcon& icon, HWND popup)
@@ -321,18 +319,12 @@ void TrayPanel::StartHoverSession(const TrayIcon& icon, HWND popup)
     sessionMode_ = SessionMode::Hover, menuObserved_ = true, menuSessionAt_ = GetTickCount64();
     menuPid_ = icon.pid ? icon.pid : tray::RecordPid(icon.recordId);
     menuExe_ = icon.exe, hoverPopupHwnd_ = popup;
-    if (HWND hwnd = surface_.Hwnd()) {
-        mouseWatcherToken_ = KeyboardHook::Instance().AddMouseDownWatcher(hwnd, kOutsideClickMsg);
+    if (HWND hwnd = surface_.Hwnd())
         SetTimer(hwnd, kMenuTimer, kMenuPollMs, nullptr);
-    }
 }
 
 void TrayPanel::EndPopupSession()
 {
-    if (mouseWatcherToken_ > 0) {
-        KeyboardHook::Instance().RemoveMouseDownWatcher(mouseWatcherToken_);
-        mouseWatcherToken_ = 0;
-    }
     if (HWND hwnd = surface_.Hwnd())
         KillTimer(hwnd, kMenuTimer);
     sessionMode_ = SessionMode::None, menuObserved_ = false, hoverSettle_ = false, menuSessionAt_ = 0, panelReenterUntil_ = 0, menuPid_ = 0,
@@ -455,16 +447,32 @@ void TrayPanel::HandleSettleTimer()
     wchar_t cls[64] = {};
     if (fg)
         GetClassNameW(fg, cls, 64);
-    if (sessionMode_ == SessionMode::None && fg != surface_.Hwnd() && !IsShellTrayClass(cls))
-        Close();
+    const ULONGLONG now = GetTickCount64();
+    const ULONGLONG doubleClickMs = GetDoubleClickTime();
+    const ULONGLONG elapsed = lastClick_ && now >= lastWhen_ ? now - lastWhen_ : doubleClickMs;
+    switch (DecideTraySettle(sessionMode_ != SessionMode::None, fg == surface_.Hwnd(), fg && IsShellTrayClass(cls), lastClick_.has_value(), elapsed,
+                             doubleClickMs)) {
+    case TraySettleAction::KeepOpen: break;
+    case TraySettleAction::Defer: SetTimer(surface_.Hwnd(), kSettleTimer, kSettleMs, nullptr); break;
+    case TraySettleAction::Close: Close(); break;
+    }
 }
 
 void TrayPanel::OnOutsideMouseDown(LPARAM l)
 {
-    if (!surface_.Visible() || sessionMode_ == SessionMode::None)
+    if (!surface_.Visible())
         return;
     const POINT screenPt{GET_X_LPARAM(l), GET_Y_LPARAM(l)};
     const RECT panelRect = surface_.Rect();
+    if (sessionMode_ == SessionMode::None) {
+        if (PtInRect(&panelRect, screenPt))
+            return;
+        RECT tipRect{};
+        if (tip_ && IsWindowVisible(tip_) && GetWindowRect(tip_, &tipRect) && PtInRect(&tipRect, screenPt))
+            return;
+        Close();
+        return;
+    }
     if (PtInRect(&panelRect, screenPt)) {
         panelReenterUntil_ = GetTickCount64() + 300;
         return;

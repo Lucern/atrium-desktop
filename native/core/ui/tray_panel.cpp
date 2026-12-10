@@ -4,6 +4,7 @@
 #include "localization.h"
 #include "log.h"
 #include "motion.h"
+#include "shell/keyboard_hook.h"
 #include "shell/task_rules.h"
 
 #include <commctrl.h>
@@ -70,6 +71,10 @@ TrayPanel::TrayPanel(HINSTANCE instance, TrayModel& model) : surface_(instance, 
 
 TrayPanel::~TrayPanel()
 {
+    if (mouseWatcherToken_ > 0) {
+        KeyboardHook::Instance().RemoveMouseDownWatcher(mouseWatcherToken_);
+        mouseWatcherToken_ = 0;
+    }
     EndPopupSession();
     StopMenuFollow();
 }
@@ -118,11 +123,18 @@ void TrayPanel::Open(RECT anchor, RECT bar, HWND previous)
     model_.SetHostPlaces(anchor);
     SetTimer(surface_.Hwnd(), kRefreshTimer, 1500, nullptr);
     Place();
+    if (!mouseWatcherToken_)
+        if (HWND hwnd = surface_.Hwnd())
+            mouseWatcherToken_ = KeyboardHook::Instance().AddMouseDownWatcher(hwnd, kOutsideClickMsg);
     Log(L"tray: panel opened (%zu icons)", icons_.size());
 }
 
 void TrayPanel::Close()
 {
+    if (mouseWatcherToken_ > 0) {
+        KeyboardHook::Instance().RemoveMouseDownWatcher(mouseWatcherToken_);
+        mouseWatcherToken_ = 0;
+    }
     yieldedTopmost_ = false, hoverSettle_ = false;
     EndPopupSession();
     model_.Hover(nullptr);

@@ -32,6 +32,18 @@ inline bool TrayFollowCancelled(DWORD inputTime, DWORD clickInput, DWORD synthet
     return std::abs(cursor.x - anchor.x) > doubleClickRect.cx / 2 || std::abs(cursor.y - anchor.y) > doubleClickRect.cy / 2;
 }
 
+enum class TraySettleAction { KeepOpen, Defer, Close };
+
+inline TraySettleAction DecideTraySettle(bool inPopupSession, bool isSelfForeground, bool isShellTrayForeground, bool hasRecentClick,
+                                         ULONGLONG elapsedSinceClickMs, ULONGLONG doubleClickMs)
+{
+    if (inPopupSession || isSelfForeground)
+        return TraySettleAction::KeepOpen;
+    if (isShellTrayForeground && hasRecentClick && elapsedSinceClickMs < doubleClickMs)
+        return TraySettleAction::Defer;
+    return TraySettleAction::Close;
+}
+
 class TrayPanel {
 public:
     TrayPanel(HINSTANCE instance, TrayModel& model);

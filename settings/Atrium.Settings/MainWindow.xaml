@@ -218,8 +218,15 @@
                                                     <Flyout Placement="BottomEdgeAlignedRight" FlyoutPresenterStyle="{StaticResource AtriumFlyoutStyle}">
                                                         <StackPanel Spacing="8">
                                                             <TextBlock x:Name="TintHex" Style="{StaticResource ValueStyle}" TextAlignment="Left" />
-                                                            <ColorPicker x:Name="TintPicker" IsAlphaEnabled="False" IsMoreButtonVisible="True"
-                                                                         ColorChanged="OnTintChanged" />
+                                                            <ColorPicker x:Name="TintPicker" local:ContinuousCorners.Exclude="True"
+                                                                         IsAlphaEnabled="False" IsMoreButtonVisible="True"
+                                                                         ColorChanged="OnTintChanged">
+                                                                <ColorPicker.Resources>
+                                                                    <CornerRadius x:Key="ControlCornerRadius">4</CornerRadius>
+                                                                    <Style TargetType="ComboBox" BasedOn="{StaticResource DefaultComboBoxStyle}" />
+                                                                    <Style TargetType="Button" BasedOn="{StaticResource DefaultButtonStyle}" />
+                                                                </ColorPicker.Resources>
+                                                            </ColorPicker>
                                                         </StackPanel>
                                                     </Flyout>
                                                 </Button.Flyout>

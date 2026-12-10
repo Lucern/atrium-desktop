@@ -336,4 +336,40 @@ TEST(WindowSnapshotTest, CornerBoundsAndStop)
     EXPECT_TRUE(stopped) << "SignalStop + WaitStop timed out";
 }
 
+TEST(WindowSnapshotTest, RequestIdPropagationAndUrgentFollowUp)
+{
+    constexpr UINT kMsg = WM_APP + 79;
+    NotifyWindowGuard notify{CreateWindowExW(0, L"STATIC", L"", 0, 0, 0, 0, 0, HWND_MESSAGE, nullptr, GetModuleHandleW(nullptr), nullptr)};
+    ASSERT_NE(notify.hwnd, nullptr) << "CreateWindowExW message-only window failed";
+
+    atrium::WindowSnapshots snapshots(notify.hwnd, kMsg);
+    snapshots.Request(notify.hwnd, 64, 48, 4.f, 0, true, 77);
+    const auto firstBatch = WaitForSnapshotBatch(snapshots, notify.hwnd, kMsg, 2000);
+    ASSERT_EQ(firstBatch.size(), 1u);
+    EXPECT_EQ(firstBatch[0].window, notify.hwnd);
+    EXPECT_EQ(firstBatch[0].requestId, 77u);
+
+    // A non-urgent Watch() request followed immediately by an urgent Minimize() request on the same HWND
+    // must always deliver a result with requestId == 202 (coalesced in queue or queued behind in-flight capture).
+    snapshots.Request(notify.hwnd, 64, 48, 4.f, 0, false, 101);
+    snapshots.Request(notify.hwnd, 64, 48, 4.f, 0, true, 202);
+
+    bool saw202 = false;
+    const ULONGLONG deadline = GetTickCount64() + 3000;
+    while (!saw202 && GetTickCount64() < deadline) {
+        const ULONGLONG now = GetTickCount64();
+        const DWORD remaining = now < deadline ? static_cast<DWORD>(deadline - now) : 0;
+        const auto batch = WaitForSnapshotBatch(snapshots, notify.hwnd, kMsg, remaining);
+        if (batch.empty())
+            break;
+        for (const auto& r : batch) {
+            EXPECT_EQ(r.window, notify.hwnd);
+            EXPECT_TRUE(r.requestId == 101u || r.requestId == 202u) << "unexpected requestId: " << r.requestId;
+            if (r.requestId == 202u)
+                saw202 = true;
+        }
+    }
+    EXPECT_TRUE(saw202) << "urgent follow-up requestId 202 was never delivered";
+}
+
 } // namespace

@@ -70,6 +70,7 @@ struct MergedTrayView {
     std::vector<size_t> extraExplorer;
 };
 bool IsShellExplorerExe(const std::wstring& exe);
+bool IsBuiltInShellStatusGuid(const std::wstring& exe, const std::wstring& guidOrId);
 std::optional<ShellTrayKnown> KnownShellTray(const std::wstring& guidOrId);
 std::wstring RepairMojibakeTip(const std::wstring& tip);
 std::wstring FallbackRecordTip(const Record& r);

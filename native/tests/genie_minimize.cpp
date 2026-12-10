@@ -1,5 +1,7 @@
 #include "ui/genie_minimize.h"
 
+#include "shell/process_integrity.h"
+
 #include <dwmapi.h>
 #include <gtest/gtest.h>
 
@@ -117,6 +119,80 @@ TEST(GenieMinimizeTest, LiveHwndMinimizableChecks)
     const BOOL cloakOn = TRUE;
     if (SUCCEEDED(DwmSetWindowAttribute(cloaked.hwnd, DWMWA_CLOAK, &cloakOn, sizeof(cloakOn))))
         EXPECT_FALSE(IsGenieMinimizableWindow(cloaked.hwnd));
+}
+
+TEST(GenieMinimizeTest, FailedSnapshotImmediateFallback)
+{
+    const HWND pending = reinterpret_cast<HWND>(static_cast<uintptr_t>(0x1234));
+    const HWND other = reinterpret_cast<HWND>(static_cast<uintptr_t>(0x5678));
+
+    // Failed capture matching the active pending window and requestId triggers RunPending() immediately.
+    EXPECT_TRUE(ShouldRunPendingOnSnapshotFailure(pending, pending, 42, 42, false));
+
+    // Stale Watch() (requestId == 0), older requestIds, and unset pendingRequestId must not trigger fallback.
+    EXPECT_FALSE(ShouldRunPendingOnSnapshotFailure(pending, pending, 0, 42, false));
+    EXPECT_FALSE(ShouldRunPendingOnSnapshotFailure(pending, pending, 41, 42, false));
+    EXPECT_FALSE(ShouldRunPendingOnSnapshotFailure(pending, pending, 42, 0, false));
+    EXPECT_FALSE(ShouldRunPendingOnSnapshotFailure(pending, pending, 0, 0, false));
+
+    // Successful captures, unrelated windows, and null handles must not trigger the failure fallback.
+    EXPECT_FALSE(ShouldRunPendingOnSnapshotFailure(pending, pending, 42, 42, true));
+    EXPECT_FALSE(ShouldRunPendingOnSnapshotFailure(other, pending, 42, 42, false));
+    EXPECT_FALSE(ShouldRunPendingOnSnapshotFailure(nullptr, pending, 42, 42, false));
+    EXPECT_FALSE(ShouldRunPendingOnSnapshotFailure(pending, nullptr, 42, 42, false));
+    EXPECT_FALSE(ShouldRunPendingOnSnapshotFailure(nullptr, nullptr, 42, 42, false));
+}
+
+TEST(GenieMinimizeTest, HigherIntegrityGateCachesAndResets)
+{
+    const HWND window = reinterpret_cast<HWND>(static_cast<uintptr_t>(0x2468));
+    bool integrityChecked = false;
+    bool higherIntegrity = false;
+    int probeCalls = 0;
+
+    auto probeTrue = [&](HWND h) {
+        EXPECT_EQ(h, window);
+        ++probeCalls;
+        return true;
+    };
+    EXPECT_TRUE(CheckHigherIntegrityGate(window, integrityChecked, higherIntegrity, probeTrue));
+    EXPECT_TRUE(integrityChecked);
+    EXPECT_TRUE(higherIntegrity);
+    EXPECT_EQ(probeCalls, 1);
+
+    // Cached result avoids repeated OpenProcess / token probes on Watch() ticks.
+    EXPECT_TRUE(CheckHigherIntegrityGate(window, integrityChecked, higherIntegrity, probeTrue));
+    EXPECT_EQ(probeCalls, 1);
+
+    // Simulating EnsureProcessMeta reset when HWND is reused by another process.
+    integrityChecked = false;
+    higherIntegrity = false;
+    auto probeFalse = [&](HWND h) {
+        EXPECT_EQ(h, window);
+        ++probeCalls;
+        return false;
+    };
+    EXPECT_FALSE(CheckHigherIntegrityGate(window, integrityChecked, higherIntegrity, probeFalse));
+    EXPECT_TRUE(integrityChecked);
+    EXPECT_FALSE(higherIntegrity);
+    EXPECT_EQ(probeCalls, 2);
+
+    // Null HWND never probes.
+    EXPECT_FALSE(CheckHigherIntegrityGate(nullptr, integrityChecked, higherIntegrity, probeTrue));
+    EXPECT_FALSE(ShouldBypassGenieForHigherIntegrity(nullptr, probeTrue));
+    EXPECT_EQ(probeCalls, 2);
+
+    EXPECT_TRUE(ShouldBypassGenieForHigherIntegrity(window, probeTrue));
+    EXPECT_FALSE(ShouldBypassGenieForHigherIntegrity(window, probeFalse));
+    EXPECT_EQ(probeCalls, 4);
+}
+
+TEST(GenieMinimizeTest, SameProcessWindowNotHigherIntegrity)
+{
+    const HINSTANCE inst = GetModuleHandleW(nullptr);
+    ScopedHwnd sameProc{CreateWindowExW(0, L"STATIC", L"SameProc", WS_POPUP, -30000, -30000, 200, 200, nullptr, nullptr, inst, nullptr)};
+    ASSERT_NE(sameProc.hwnd, nullptr);
+    EXPECT_FALSE(WindowHasHigherIntegrity(sameProc.hwnd));
 }
 
 } // namespace

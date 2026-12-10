@@ -201,6 +201,8 @@ void MenuBar::Apply(bool on, MenuBarStyle style, const std::vector<std::wstring>
         SyncAppSlots();
     }
     if (on == on_) {
+        if (!on_ && (appBar_ || appBarRemovePending_))
+            UpdateAppBar(false);
         if (on && changed) {
             UpdateSources();
             ApplyBackdrop();
@@ -212,6 +214,8 @@ void MenuBar::Apply(bool on, MenuBarStyle style, const std::vector<std::wstring>
     on_ = on;
     if (on) {
         KillTimer(surface_.Hwnd(), kRemoveRetryTimer);
+        appBarRemovePending_ = false;
+        appBarRemoveRetries_ = 0;
         // A full-screen app coming to the front: the bar steps aside (UpdateShown).
         const DWORD evs[] = {EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_MOVESIZEEND};
         for (int i = 0; i < 2; ++i)
@@ -331,12 +335,14 @@ void MenuBar::RefreshDisplays()
 {
     if (on_)
         Place();
+    else if (appBar_ || appBarRemovePending_)
+        UpdateAppBar(false);
 }
 
 void MenuBar::OnTaskbarCreated()
 {
     if (!on_) {
-        if (appBar_)
+        if (appBar_ || appBarRemovePending_)
             UpdateAppBar(false);
         return;
     }
@@ -628,26 +634,40 @@ void MenuBar::UpdateAppBar(bool on, bool reRegister)
 {
     APPBARDATA abd{sizeof(abd)};
     abd.hWnd = surface_.Hwnd();
+    if (!abd.hWnd)
+        return;
     UINT_PTR out = 0;
     HWND currentTray = ShellTaskbar();
     DWORD currentPid = 0;
     if (currentTray)
         GetWindowThreadProcessId(currentTray, &currentPid);
     if (!on) {
-        if (appBar_) {
-            const bool shellReplaced = !currentTray || currentTray != appBarShellTray_ || (appBarShellPid_ != 0 && currentPid != appBarShellPid_);
+        if (appBar_ || appBarRemovePending_ || appBarEverAttempted_) {
             const bool removed = TryAppBarMessage(ABM_REMOVE, abd, out);
-            if (removed || shellReplaced) {
+            if (ConfirmMenuBarAppBarRemoval(removed, out, currentTray, currentPid, appBarShellTray_, appBarShellPid_)) {
                 appBar_ = false;
+                appBarRemovePending_ = false;
                 appBarNeedsReRegister_ = false;
+                appBarEverAttempted_ = false;
+                appBarRemoveRetries_ = 0;
                 appBarShellTray_ = nullptr;
                 appBarShellPid_ = 0;
                 KillTimer(surface_.Hwnd(), kRemoveRetryTimer);
             } else {
-                SetTimer(surface_.Hwnd(), kRemoveRetryTimer, kRemoveRetryMs, nullptr);
+                ++appBarRemoveRetries_;
+                if (appBar_ || appBarRemoveRetries_ < kMaxRemoveRetries) {
+                    appBarRemovePending_ = true;
+                    SetTimer(surface_.Hwnd(), kRemoveRetryTimer, kRemoveRetryMs, nullptr);
+                } else {
+                    appBarRemovePending_ = false;
+                    appBarEverAttempted_ = false;
+                    appBarRemoveRetries_ = 0;
+                    KillTimer(surface_.Hwnd(), kRemoveRetryTimer);
+                }
             }
         } else {
             appBarNeedsReRegister_ = false;
+            appBarRemoveRetries_ = 0;
             appBarShellTray_ = nullptr;
             appBarShellPid_ = 0;
             KillTimer(surface_.Hwnd(), kRemoveRetryTimer);
@@ -657,13 +677,26 @@ void MenuBar::UpdateAppBar(bool on, bool reRegister)
     if (!on_)
         return;
     KillTimer(surface_.Hwnd(), kRemoveRetryTimer);
+    appBarRemovePending_ = false;
+    appBarRemoveRetries_ = 0;
     const bool sameConfirmedShell =
         appBar_ && appBarShellTray_ != nullptr && currentTray == appBarShellTray_ && currentPid != 0 && currentPid == appBarShellPid_;
     if (!sameConfirmedShell || reRegister || appBarNeedsReRegister_) {
         abd.uCallbackMessage = AppBarNotice();
+        appBarEverAttempted_ = true;
         if (!TryAppBarMessage(ABM_NEW, abd, out)) {
             appBarNeedsReRegister_ = true;
             return;
+        }
+        if (out == 0 && !sameConfirmedShell && currentTray != nullptr) {
+            UINT_PTR removeOut = 0;
+            TryAppBarMessage(ABM_REMOVE, abd, removeOut);
+            abd.uCallbackMessage = AppBarNotice();
+            out = 0;
+            if (!TryAppBarMessage(ABM_NEW, abd, out)) {
+                appBarNeedsReRegister_ = true;
+                return;
+            }
         }
         if (out != 0) {
             appBar_ = true;
@@ -1008,7 +1041,7 @@ void MenuBar::PaintEntry(Canvas& c, const Item& it, D2D1_COLOR_F ink)
     else if (it.key == L"#clock")
         c.Text(clock_, all, kTextPx, ink, DWRITE_FONT_WEIGHT_NORMAL, 1);
     else if (it.key == L"#ime")
-        c.Text(ime_, all, kTextPx, ink, DWRITE_FONT_WEIGHT_MEDIUM, 1);
+        c.ImeGlyph(ime_, all, kTextPx, ink, DWRITE_FONT_WEIGHT_MEDIUM);
     else if (it.key == L"#bluetooth")
         c.Glyph(L"\uE702", glyph, kGlyphPx, btOn_ ? ink : faint);
     else if (it.key == L"#weather") {
@@ -1053,7 +1086,11 @@ bool MenuBar::Message(UINT m, WPARAM w, LPARAM l, LRESULT& result)
     if (m == AppBarNotice() && AppBarNotice()) {
         if (w == ABN_POSCHANGED) {
             switch (DecideMenuBarPosChanged(on_, appBar_)) {
-            case MenuBarPosChangedAction::RemoveAppBar: UpdateAppBar(false); break;
+            case MenuBarPosChangedAction::RemoveAppBar:
+                appBarRemovePending_ = true;
+                appBarRemoveRetries_ = 0;
+                UpdateAppBar(false);
+                break;
             case MenuBarPosChangedAction::RePlace:
                 Place();
                 GuardStacking();
@@ -1145,7 +1182,7 @@ bool MenuBar::TimerMessage(WPARAM w)
         return true;
     }
     if (w == kRemoveRetryTimer) {
-        if (!on_ && appBar_)
+        if (!on_ && (appBar_ || appBarRemovePending_))
             UpdateAppBar(false);
         else
             KillTimer(surface_.Hwnd(), kRemoveRetryTimer);

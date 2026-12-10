@@ -57,13 +57,19 @@ inline bool ShouldEnableImeWatcher(bool barOn, bool imeStatus, bool menuBarOn, c
 
 enum class MenuBarPosChangedAction { Ignore, RemoveAppBar, RePlace };
 
-// #373-3: a disabled MenuBar never places or reserves workarea on ABN_POSCHANGED; if an
-// earlier ABM_REMOVE failed while Explorer was busy, it retries removal instead.
+// #373-3 / #384: a disabled MenuBar never places or reserves workarea on ABN_POSCHANGED;
+// even if local appBar_ desynced, Explorer sending ABN_POSCHANGED means it still holds surface_.Hwnd().
 inline MenuBarPosChangedAction DecideMenuBarPosChanged(bool on, bool appBarRegistered)
 {
-    if (on)
-        return MenuBarPosChangedAction::RePlace;
-    return appBarRegistered ? MenuBarPosChangedAction::RemoveAppBar : MenuBarPosChangedAction::Ignore;
+    (void)appBarRegistered;
+    return on ? MenuBarPosChangedAction::RePlace : MenuBarPosChangedAction::RemoveAppBar;
+}
+
+inline bool ConfirmMenuBarAppBarRemoval(bool delivered, UINT_PTR out, HWND currentTray, DWORD currentPid, HWND regTray, DWORD regPid)
+{
+    if (delivered && out != 0)
+        return true;
+    return currentTray != nullptr && currentPid != 0 && ((regTray != nullptr && currentTray != regTray) || (regPid != 0 && currentPid != regPid));
 }
 
 class MenuBar {
@@ -171,8 +177,12 @@ private:
     bool systemLight_ = true;                  // Windows' theme, for MenuBarStyle::System
     MenuBarStyle Look() const { return style_ != MenuBarStyle::System ? style_ : systemLight_ ? MenuBarStyle::Light : MenuBarStyle::Dark; }
     std::vector<std::wstring> shownItems_;
+    static constexpr int kMaxRemoveRetries = 10;
     bool appBar_ = false;
     bool appBarNeedsReRegister_ = false;
+    bool appBarRemovePending_ = false;
+    bool appBarEverAttempted_ = false;
+    int appBarRemoveRetries_ = 0;
     HWND appBarShellTray_ = nullptr;
     DWORD appBarShellPid_ = 0;
     RECT rect_{};    // screen px

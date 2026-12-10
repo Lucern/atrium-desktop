@@ -483,6 +483,7 @@ void WindowSnapshots::SignalStop()
         queue_.clear();
         shrinkQueue_.clear();
         pending_.clear();
+        inFlightWindow_ = nullptr;
     }
     if (stopEvent_)
         SetEvent(stopEvent_);
@@ -491,7 +492,23 @@ void WindowSnapshots::SignalStop()
 
 bool WindowSnapshots::WaitStop(DWORD timeoutMs) const { return !doneEvent_ || WaitForSingleObject(doneEvent_, timeoutMs) == WAIT_OBJECT_0; }
 
-void WindowSnapshots::Request(HWND window, int maxWidth, int maxHeight, float radius, int largeMax, bool urgent)
+void WindowSnapshots::ErasePendingIfInactive(HWND window)
+{
+    const bool stillQueued = std::ranges::any_of(queue_, [window](const Job& j) { return j.window == window; });
+    if (!stillQueued && window != inFlightWindow_)
+        pending_.erase(window);
+}
+
+void WindowSnapshots::EvictBackIfFull()
+{
+    if (queue_.size() < 32)
+        return;
+    const HWND evicted = queue_.back().window;
+    queue_.pop_back();
+    ErasePendingIfInactive(evicted);
+}
+
+void WindowSnapshots::Request(HWND window, int maxWidth, int maxHeight, float radius, int largeMax, bool urgent, uint64_t requestId)
 {
     // PrintWindow waits for the window's thread: a hung one would hold the worker and its bitmap for good.
     if (!window || IsIconic(window) || IsHungAppWindow(window))
@@ -512,21 +529,24 @@ void WindowSnapshots::Request(HWND window, int maxWidth, int maxHeight, float ra
                 job.largeMax = largeMax;
                 job.radius = radius;
                 job.key = snapKey;
+                job.requestId = requestId;
                 queue_.erase(it);
                 queue_.push_front(job);
-                break;
+                return;
             }
         }
+        EvictBackIfFull();
+        queue_.push_front(Job{window, maxWidth, maxHeight, largeMax, radius, snapKey, requestId});
+        lk.unlock();
+        cv_.notify_one();
         return;
     }
     if (!urgent && queue_.size() >= 32)
         return;
-    if (urgent && queue_.size() >= 32) {
-        pending_.erase(queue_.back().window);
-        queue_.pop_back();
-    }
+    if (urgent)
+        EvictBackIfFull();
     pending_.insert(window);
-    const Job job{window, maxWidth, maxHeight, largeMax, radius, snapKey};
+    const Job job{window, maxWidth, maxHeight, largeMax, radius, snapKey, requestId};
     if (urgent)
         queue_.push_front(job);
     else
@@ -583,6 +603,7 @@ void WindowSnapshots::Worker()
                 isCapture = true;
                 job = queue_.front();
                 queue_.pop_front();
+                inFlightWindow_ = job.window;
             } else {
                 sjob = std::move(shrinkQueue_.front());
                 shrinkQueue_.pop_front();
@@ -591,10 +612,11 @@ void WindowSnapshots::Worker()
         if (isCapture) {
             WindowPicture large, p = Capture(job.window, job.maxWidth, job.maxHeight, job.radius, job.largeMax, &large, loggedFailures, capturer, stopEvent_);
             std::lock_guard g(lock_);
-            pending_.erase(job.window);
+            inFlightWindow_ = nullptr;
+            ErasePendingIfInactive(job.window);
             if (stop_ || !notify_)
                 break;
-            done_.push_back(Result{job.window, std::move(p), std::move(large), 0, job.key});
+            done_.push_back(Result{job.window, std::move(p), std::move(large), 0, job.key, job.requestId});
             PostMessageW(notify_, message_, 0, 0);
         } else {
             WindowPicture shrunk = Smaller(*sjob.large, sjob.largeMax);

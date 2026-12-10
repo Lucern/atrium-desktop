@@ -43,7 +43,9 @@ bool IsShellExplorerExe(const std::wstring& exe)
     }
     return true;
 }
-std::optional<ShellTrayKnown> KnownShellTray(const std::wstring& guidOrId)
+namespace {
+
+std::wstring NormalizeGuid(const std::wstring& guidOrId)
 {
     std::wstring norm;
     for (wchar_t c : guidOrId) {
@@ -53,6 +55,23 @@ std::optional<ShellTrayKnown> KnownShellTray(const std::wstring& guidOrId)
     }
     if (norm.starts_with(L"GUID:"))
         norm.erase(0, 5);
+    return norm;
+}
+
+} // namespace
+
+bool IsBuiltInShellStatusGuid(const std::wstring& exe, const std::wstring& guidOrId)
+{
+    if (!IsShellExplorerExe(exe))
+        return false;
+    const std::wstring norm = NormalizeGuid(guidOrId);
+    return norm == L"7820AE73-23E3-4229-82C1-E41CB67D5B9C" || norm == L"7820AE74-23E3-4229-82C1-E41CB67D5B9C" ||
+           norm == L"7820AE77-23E3-4229-82C1-E41CB67D5B9C";
+}
+
+std::optional<ShellTrayKnown> KnownShellTray(const std::wstring& guidOrId)
+{
+    const std::wstring norm = NormalizeGuid(guidOrId);
     if (norm == L"6DA68F06-00F1-4E6E-8158-7F1FFD4F9DB9")
         return ShellTrayKnown{{L"蓝牙设备", L"Bluetooth Devices", L"Bluetooth"}, L"bthprops.cpl"};
     if (norm == L"7820AE78-23E3-4229-82C1-E41CB67D5B9C")
@@ -167,6 +186,8 @@ std::vector<size_t> CollectLiveRecords(const std::vector<Record>& records, Resul
     std::vector<size_t> live;
     for (size_t r : sorted) {
         if (!records[r].live || records[r].identity.empty())
+            continue;
+        if (IsBuiltInShellStatusGuid(records[r].exe, records[r].identity) || IsBuiltInShellStatusGuid(records[r].exe, records[r].id))
             continue;
         const auto [it, fresh] = identities.try_emplace(records[r].identity, r);
         out.aliases[r] = it->second;

@@ -161,6 +161,7 @@ public sealed partial class MainWindow : Window, IDisposable
         SetWindowSubclass(hwnd, _updateMessage, 1, UIntPtr.Zero);
         Closed += (_, _) =>
         {
+            TintButton.Flyout?.Hide();
             Dispose();
             RemoveProp(hwnd, App.WindowProp);
             RemoveWindowSubclass(hwnd, _updateMessage, 1);
@@ -247,6 +248,7 @@ public sealed partial class MainWindow : Window, IDisposable
     // still open; release the core pipe first so the new window can connect.
     internal void ReleaseForReload()
     {
+        TintButton.Flyout?.Hide();
         RemoveProp(WinRT.Interop.WindowNative.GetWindowHandle(this), App.WindowProp);
         _updatesClosed = true;
         UnsubscribeTheme();

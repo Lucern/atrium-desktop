@@ -107,7 +107,7 @@ public:
 
     // Pictures `window` at most maxWidth x maxHeight px, corners of `radius` px; with largeMax, also
     // a large one (at most largeMax px either way, the window's own corners, no shadow).
-    void Request(HWND window, int maxWidth, int maxHeight, float radius, int largeMax = 0, bool urgent = false);
+    void Request(HWND window, int maxWidth, int maxHeight, float radius, int largeMax = 0, bool urgent = false, uint64_t requestId = 0);
     // Downsamples an existing `large` snapshot on the worker thread, announcing completion with `shrinkGen == gen`.
     void RequestShrink(HWND window, unsigned gen, std::shared_ptr<const WindowPicture> large, int largeMax);
     void SignalStop();
@@ -118,6 +118,7 @@ public:
         WindowPicture large; // ok only if asked for and taken
         unsigned shrinkGen = 0;
         WindowSnapshotKey key{};
+        uint64_t requestId = 0;
     };
     std::vector<Result> Take();
 
@@ -127,6 +128,7 @@ private:
         int maxWidth = 0, maxHeight = 0, largeMax = 0;
         float radius = 0.0f;
         WindowSnapshotKey key{};
+        uint64_t requestId = 0;
     };
     struct ShrinkJob {
         HWND window = nullptr;
@@ -134,6 +136,8 @@ private:
         std::shared_ptr<const WindowPicture> large;
         int largeMax = 0;
     };
+    void ErasePendingIfInactive(HWND window);
+    void EvictBackIfFull();
     void Worker();
 
     std::mutex lock_;
@@ -141,6 +145,7 @@ private:
     std::deque<Job> queue_;
     std::deque<ShrinkJob> shrinkQueue_;
     std::unordered_set<HWND> pending_; // queued or in-flight capture jobs: at most one entry per window
+    HWND inFlightWindow_ = nullptr;
     std::vector<Result> done_;
     HWND notify_ = nullptr;
     UINT message_ = 0;

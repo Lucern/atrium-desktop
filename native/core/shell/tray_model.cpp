@@ -463,13 +463,17 @@ std::vector<int> MatchButtons(std::vector<Found>& buttons, std::vector<Record>& 
     for (size_t ri = 0; ri < initialRecords; ++ri) {
         auto& r = records[ri];
         tray::Record value{r.id, r.exe, r.tip, {}, false, r.promoted, r.order};
+        const std::wstring guid = GuidString(r.guid);
+        if (tray::IsBuiltInShellStatusGuid(r.exe, guid.empty() ? r.id : guid)) {
+            rs.push_back(std::move(value));
+            continue;
+        }
         RECT bounds{};
         const Program* matched = ProbeLiveIcon(r, running, bounds, value.identity, probe, claimed);
         value.live = matched != nullptr, value.bounds = rect(bounds);
         if (matched) {
             if (r.packageFamily.empty() && !matched->packageFamily.empty())
                 r.packageFamily = matched->packageFamily;
-            const std::wstring guid = GuidString(r.guid);
             FillRecordNames(r.exe, *matched, r.tip, guid.empty() ? r.id : guid, labels, version, value.names, value.firstTitle);
             CollectExtraMultiInstanceRecords(r, value, running, labels, version, probe, claimed, extraRecords, extraRs);
         }

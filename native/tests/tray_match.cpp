@@ -957,3 +957,46 @@ TEST(TrayMatchTest, DecodeIconSnapshotPngScalesOversizedAndRejectsInvalid)
     const std::vector<BYTE> garbage = {0x89, 0x50, 0x4E, 0x47, 0x00, 0x01};
     EXPECT_FALSE(atrium::tray_detail::DecodeIconSnapshotPng(garbage, out));
 }
+
+TEST(TrayMatchTest, FiltersBuiltInWin11StatusPlaceholders)
+{
+    const std::wstring explorer = L"C:\\Windows\\explorer.exe";
+    const std::wstring otherApp = L"C:\\Program Files\\Vendor\\app.exe";
+
+    EXPECT_TRUE(IsBuiltInShellStatusGuid(explorer, L"guid:{7820ae73-23e3-4229-82c1-e41cb67d5b9c}"));
+    EXPECT_TRUE(IsBuiltInShellStatusGuid(L"EXPLORER.EXE", L"{7820AE74-23E3-4229-82C1-E41CB67D5B9C}"));
+    EXPECT_TRUE(IsBuiltInShellStatusGuid(explorer, L" 7820ae77-23e3-4229-82c1-e41cb67d5b9c "));
+
+    EXPECT_FALSE(IsBuiltInShellStatusGuid(explorer, L"guid:{7820AE78-23E3-4229-82C1-E41CB67D5B9C}"))
+        << "#389: Safely Remove Hardware (7820AE78) must never be filtered";
+    EXPECT_FALSE(IsBuiltInShellStatusGuid(explorer, L"guid:{6DA68F06-00F1-4E6E-8158-7F1FFD4F9DB9}")) << "#389: Bluetooth (6DA68F06) must never be filtered";
+    EXPECT_FALSE(IsBuiltInShellStatusGuid(otherApp, L"guid:{7820AE73-23E3-4229-82C1-E41CB67D5B9C}")) << "#389: non-explorer executables must never be filtered";
+
+    auto makeExp = [&](size_t order, const std::wstring& guid, const std::wstring& tip) {
+        Record r;
+        r.id = std::to_wstring(order);
+        r.exe = explorer;
+        r.tip = tip;
+        r.identity = L"guid:" + guid;
+        r.live = true;
+        r.promoted = false;
+        r.order = order;
+        r.names = {tip};
+        return r;
+    };
+    Record nonExp = makeExp(4, L"{7820AE73-23E3-4229-82C1-E41CB67D5B9C}", L"ThirdParty");
+    nonExp.exe = otherApp;
+
+    const std::vector<Record> records{
+        makeExp(0, L"{7820AE73-23E3-4229-82C1-E41CB67D5B9C}", L"Network"),
+        makeExp(1, L"{7820AE74-23E3-4229-82C1-E41CB67D5B9C}", L"Volume"),
+        makeExp(2, L"{7820AE77-23E3-4229-82C1-E41CB67D5B9C}", L"Power"),
+        makeExp(3, L"{7820AE78-23E3-4229-82C1-E41CB67D5B9C}", L"Safely Remove Hardware"),
+        nonExp,
+    };
+
+    const Result res = Match({}, records);
+    ASSERT_EQ(res.items.size(), 2u) << "#389: live Network/Volume/Power explorer records filtered out";
+    EXPECT_EQ(res.items[0].record, 3u) << "Safely Remove Hardware remains visible";
+    EXPECT_EQ(res.items[1].record, 4u) << "non-explorer record remains visible";
+}

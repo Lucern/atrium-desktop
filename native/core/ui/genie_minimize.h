@@ -60,6 +60,30 @@ inline bool IsMinimizableWindowCandidate(LONG_PTR style, LONG_PTR exStyle, bool 
     return hasCaption || hasMinBox || isAppWindow || isResizableApp;
 }
 
+// Triggers the pending minimize fallback immediately when a capture fails or cannot be cached for the active pending request.
+inline bool ShouldRunPendingOnSnapshotFailure(HWND completedWindow, HWND pendingWindow, uint64_t completedRequestId, uint64_t pendingRequestId, bool ok)
+{
+    return !ok && completedWindow != nullptr && completedWindow == pendingWindow && pendingRequestId != 0 && completedRequestId == pendingRequestId;
+}
+
+// Caches higher-integrity isolation state once per process-bound window entry so Watch() skips repeated probes.
+template<class ProbeFn> inline bool CheckHigherIntegrityGate(HWND window, bool& integrityChecked, bool& higherIntegrity, ProbeFn&& probeHigherIntegrity)
+{
+    if (!window)
+        return false;
+    if (!integrityChecked) {
+        higherIntegrity = std::forward<ProbeFn>(probeHigherIntegrity)(window);
+        integrityChecked = true;
+    }
+    return higherIntegrity;
+}
+
+// Returns true when `window` belongs to a higher-integrity process and must bypass Genie immediately.
+template<class ProbeFn> inline bool ShouldBypassGenieForHigherIntegrity(HWND window, ProbeFn&& probeHigherIntegrity)
+{
+    return window != nullptr && std::forward<ProbeFn>(probeHigherIntegrity)(window);
+}
+
 bool IsGenieMinimizableWindow(HWND hwnd);
 
 // Ref-counted DWM transition-disable lease so nested holds/flights preserve the prior DWM state.
@@ -192,6 +216,8 @@ private:
         RECT frame{};        // where the window was, screen px
         uint64_t pictureId = 0;
         bool poured = false; // went down in front (into its icon or not; else a picture of it minimized is dropped)
+        bool higherIntegrity = false;
+        bool integrityChecked = false;
     };
     struct CachedPictureHit {
         std::shared_ptr<const WindowPicture> picture;
@@ -229,6 +255,8 @@ private:
     void EnsureOverlayWindow();
     void DestroyOverlayWindow();
     void Watch();                                              // kWatchTimer: the window in front, its picture, its animations
+    HWND ResolveWatchTarget() const;
+    void PruneWatchMeta(HWND root);
     void Release(HWND window, bool restoreTransitions = true); // its own animations back (unless another owner took it)
     void Hold(HWND window);                                    // its own animations off
     void AcquireTransitions(HWND window);
@@ -278,6 +306,8 @@ private:
     GenieFlightStateMachine stateMachine_;
     unsigned flightGen_ = 0;
     HWND pending_ = nullptr; // the bar's minimize, waiting for its picture
+    uint64_t nextSnapshotRequestId_ = 0;
+    uint64_t pendingRequestId_ = 0;
     HWND primed_ = nullptr;  // Prime()d, until primedUntil_ (GetTickCount64)
     uint64_t primedPicture_ = 0;
     RECT primedBounds_{};
