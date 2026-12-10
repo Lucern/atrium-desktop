@@ -20,6 +20,7 @@
 #include <cstdint>
 #include <functional>
 #include <map>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <thread>
@@ -28,10 +29,10 @@
 namespace atrium {
 
 inline constexpr DWORD kWpnDebounceMs = 200;
-inline constexpr ULONGLONG kWpnSelfEchoMs = 400;
+inline constexpr ULONGLONG kWpnSelfEchoMs = 2000;
 inline constexpr ULONGLONG kWpnIdleFallbackMs = 300000;
-inline constexpr ULONGLONG kWpnRecentFallbackMs = 30000;
-inline constexpr ULONGLONG kWpnNoWatchPollMs = 5000;
+inline constexpr ULONGLONG kWpnRecentFallbackMs = 60000;
+inline constexpr ULONGLONG kWpnNoWatchPollMs = 15000;
 inline constexpr ULONGLONG kWpnDeniedRetryMs = 30000;
 inline constexpr ULONGLONG kWpnWatchRetryMs = 60000;
 
@@ -124,10 +125,11 @@ struct WpnPendingDirState {
 inline void ApplyWpnWatchConsume(WpnPendingDirState& state, WpnWatchConsumeResult consume, ULONGLONG nowTick, ULONGLONG suppressDirUntil)
 {
     if (consume.rescanNeeded) {
+        const ULONGLONG dueAt = std::max(nowTick + kWpnDebounceMs, suppressDirUntil);
         if (!state.pendingRescan) {
             state.pendingRescan = true;
             state.hasPendingDirPoll = true;
-            state.pendingPollAt = nowTick + kWpnDebounceMs;
+            state.pendingPollAt = dueAt;
         }
         return;
     }
@@ -136,6 +138,15 @@ inline void ApplyWpnWatchConsume(WpnPendingDirState& state, WpnWatchConsumeResul
         state.pendingPollAt = nowTick + kWpnDebounceMs;
     }
 }
+
+struct WpnToastSignature {
+    uint64_t hash = 0;
+    int count = 0;
+    bool operator==(const WpnToastSignature&) const = default;
+};
+
+// Read-only fingerprint of toast rows in wpndatabase.db; returns nullopt if unavailable, locked, or schema differs.
+std::optional<WpnToastSignature> ReadWpnToastSignature(const std::wstring& dbPath);
 
 inline DWORD NextWpnWaitMs(ULONGLONG nowTick, bool watchActive, bool hasPendingDirPoll, ULONGLONG pendingPollAt, ULONGLONG lastPollAt, bool hasActiveToast)
 {

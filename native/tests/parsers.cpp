@@ -1,4 +1,5 @@
 // Pure parser and calendar unit tests (no network, disk profile, or UI).
+#include "localization.h"
 #include "shell/jump_list.h"
 #include "shell/lunar.h"
 #include "shell/start_layout.h"
@@ -74,21 +75,101 @@ TEST(ParsersTest, Lunar)
     EXPECT_EQ(atrium::DaysIn(2100, 2), 28) << "DaysIn";
     EXPECT_EQ(atrium::Weekday(2000, 1, 1), 5) << "Weekday";
     EXPECT_EQ(atrium::Weekday(2024, 2, 29), 3) << "Weekday";
+
+    struct LanguageGuard {
+        std::wstring prev = atrium::LanguageTag();
+        LanguageGuard() { atrium::SetLanguage(L"zh-Hans"); }
+        LanguageGuard(const LanguageGuard&) = delete;
+        LanguageGuard& operator=(const LanguageGuard&) = delete;
+        LanguageGuard(LanguageGuard&&) = delete;
+        LanguageGuard& operator=(LanguageGuard&&) = delete;
+        ~LanguageGuard() { atrium::SetLanguage(prev.empty() ? L"auto" : prev); }
+    } langGuard;
+
     atrium::ChineseCalendar cal;
-    if (cal.Available()) {
-        int lm = 0, ld = 0, cy = 0;
-        bool leap = false, fest = false, nonFest = false;
-        EXPECT_TRUE(cal.Lunar(2024, 2, 10, lm, ld, leap, cy)) << "Lunar CNY";
-        EXPECT_EQ(lm, 1) << "Lunar CNY";
-        EXPECT_EQ(ld, 1) << "Lunar CNY";
-        EXPECT_FALSE(leap) << "Lunar CNY";
-        EXPECT_FALSE(cal.Line(2024, 2, 10).empty()) << "Line/MonthDay";
-        EXPECT_FALSE(cal.MonthDay(2024, 2, 10).empty()) << "Line/MonthDay";
-        cal.DayLabel(2024, 2, 11, &nonFest);
-        EXPECT_FALSE(nonFest) << "DayLabel";
-        EXPECT_FALSE(cal.DayLabel(2024, 2, 10, &fest).empty()) << "DayLabel";
-        EXPECT_TRUE(fest) << "DayLabel";
-    }
+    ASSERT_TRUE(cal.Available());
+    int lm = 0, ld = 0, cy = 0;
+    bool leap = false, fest = false, nonFest = false;
+    EXPECT_TRUE(cal.Lunar(2024, 2, 10, lm, ld, leap, cy)) << "Lunar CNY";
+    EXPECT_EQ(lm, 1) << "Lunar CNY";
+    EXPECT_EQ(ld, 1) << "Lunar CNY";
+    EXPECT_FALSE(leap) << "Lunar CNY";
+    EXPECT_FALSE(cal.Line(2024, 2, 10).empty()) << "Line/MonthDay";
+    EXPECT_FALSE(cal.MonthDay(2024, 2, 10).empty()) << "Line/MonthDay";
+    cal.DayLabel(2024, 2, 11, &nonFest);
+    EXPECT_FALSE(nonFest) << "DayLabel";
+    EXPECT_FALSE(cal.DayLabel(2024, 2, 10, &fest).empty()) << "DayLabel";
+    EXPECT_TRUE(fest) << "DayLabel";
+
+    // #398: 2027 CNY is 2027-02-06 (2027-02-06 23:56 UTC+8); 2027-02-07 is 初二, not 正月/春节.
+    EXPECT_TRUE(cal.Lunar(2027, 2, 5, lm, ld, leap, cy));
+    EXPECT_EQ(lm, 12);
+    EXPECT_EQ(ld, 29);
+    EXPECT_FALSE(leap);
+    EXPECT_EQ(cy, 43);
+    EXPECT_EQ(cal.DayLabel(2027, 2, 5, &fest), L"除夕");
+    EXPECT_TRUE(fest);
+    EXPECT_EQ(cal.Line(2027, 2, 5), L"农历丙午年 腊月廿九");
+
+    EXPECT_TRUE(cal.Lunar(2027, 2, 6, lm, ld, leap, cy));
+    EXPECT_EQ(lm, 1);
+    EXPECT_EQ(ld, 1);
+    EXPECT_FALSE(leap);
+    EXPECT_EQ(cy, 44);
+    EXPECT_EQ(cal.DayLabel(2027, 2, 6, &fest), L"春节");
+    EXPECT_TRUE(fest);
+    EXPECT_EQ(cal.Line(2027, 2, 6), L"农历丁未年 正月初一");
+
+    EXPECT_TRUE(cal.Lunar(2027, 2, 7, lm, ld, leap, cy));
+    EXPECT_EQ(lm, 1);
+    EXPECT_EQ(ld, 2);
+    EXPECT_FALSE(leap);
+    EXPECT_EQ(cy, 44);
+    EXPECT_EQ(cal.DayLabel(2027, 2, 7, &fest), L"初二");
+    EXPECT_FALSE(fest);
+    EXPECT_EQ(cal.Line(2027, 2, 7), L"农历丁未年 正月初二");
+
+    EXPECT_TRUE(cal.Lunar(2027, 2, 20, lm, ld, leap, cy));
+    EXPECT_EQ(lm, 1);
+    EXPECT_EQ(ld, 15);
+    EXPECT_FALSE(leap);
+    EXPECT_EQ(cal.DayLabel(2027, 2, 20, &fest), L"元宵节");
+    EXPECT_TRUE(fest);
+
+    EXPECT_TRUE(cal.Lunar(2027, 3, 7, lm, ld, leap, cy));
+    EXPECT_EQ(lm, 1);
+    EXPECT_EQ(ld, 30);
+    EXPECT_FALSE(leap);
+    EXPECT_EQ(cal.DayLabel(2027, 3, 7, &fest), L"三十");
+    EXPECT_FALSE(fest);
+
+    EXPECT_TRUE(cal.Lunar(2027, 3, 8, lm, ld, leap, cy));
+    EXPECT_EQ(lm, 2);
+    EXPECT_EQ(ld, 1);
+    EXPECT_FALSE(leap);
+    EXPECT_EQ(cal.DayLabel(2027, 3, 8, &fest), L"二月");
+    EXPECT_FALSE(fest);
+
+    EXPECT_TRUE(cal.Lunar(2025, 7, 25, lm, ld, leap, cy));
+    EXPECT_EQ(lm, 6);
+    EXPECT_EQ(ld, 1);
+    EXPECT_TRUE(leap);
+    EXPECT_EQ(cal.DayLabel(2025, 7, 25, &fest), L"闰六月");
+
+    EXPECT_TRUE(cal.Lunar(2026, 2, 17, lm, ld, leap, cy));
+    EXPECT_EQ(lm, 1);
+    EXPECT_EQ(ld, 1);
+    EXPECT_FALSE(leap);
+    EXPECT_EQ(cy, 43);
+
+    EXPECT_TRUE(cal.Lunar(2033, 12, 22, lm, ld, leap, cy));
+    EXPECT_EQ(lm, 11);
+    EXPECT_EQ(ld, 1);
+    EXPECT_TRUE(leap);
+    EXPECT_EQ(cy, 50);
+    EXPECT_EQ(cal.DayLabel(2033, 12, 22, &fest), L"闰冬月");
+
+    EXPECT_FALSE(cal.Lunar(2027, 2, 29, lm, ld, leap, cy));
 }
 
 TEST(ParsersTest, JumpList)

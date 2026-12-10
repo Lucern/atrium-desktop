@@ -187,7 +187,7 @@ bool VolumeManager::ShouldAttachVolumeLocked(const VolumeInfo& info) const
     return !std::ranges::any_of(volumes_, [&info](const std::shared_ptr<ManagedVolume>& mv) { return mv && SameVolumeIdentity(mv->info, info); });
 }
 
-void VolumeManager::ProbeAndAttachCandidates(const std::vector<VolumeInfo>& candidates)
+void VolumeManager::ProbeAndAttachCandidates(const std::vector<VolumeInfo>& candidates, uint64_t expectedGeneration)
 {
     if (candidates.empty())
         return;
@@ -200,6 +200,11 @@ void VolumeManager::ProbeAndAttachCandidates(const std::vector<VolumeInfo>& cand
     std::unique_lock lock(volumesMutex_);
     if (WaitForSingleObject(stopEvent_, 0) != WAIT_TIMEOUT)
         return;
+    if (reconcileGeneration_ != expectedGeneration) {
+        if (reconcileEvent_ != nullptr)
+            SetEvent(reconcileEvent_);
+        return;
+    }
     for (size_t i = 0; i < candidates.size(); ++i) {
         const VolumeInfo& info = candidates[i];
         if (ShouldAttachVolumeLocked(info)) {
@@ -306,6 +311,7 @@ void VolumeManager::Stop()
     std::vector<std::shared_ptr<ManagedVolume>> toJoin;
     {
         std::unique_lock lock(volumesMutex_);
+        ++reconcileGeneration_;
         toJoin.swap(volumes_);
         toJoin.insert(toJoin.end(), std::make_move_iterator(retiringVolumes_.begin()), std::make_move_iterator(retiringVolumes_.end()));
         retiringVolumes_.clear();
@@ -345,6 +351,7 @@ void VolumeManager::DetachDrive(wchar_t driveLetter, bool isQueryRemove, bool wa
     std::vector<std::shared_ptr<ManagedVolume>> detachedList;
     {
         std::unique_lock lock(volumesMutex_);
+        ++reconcileGeneration_;
         for (auto it = volumes_.begin(); it != volumes_.end();) {
             const auto& mv = *it;
             if (mv && UpperDriveLetter(mv->info.driveLetter) == letter) {
@@ -386,6 +393,7 @@ void VolumeManager::NotifyVolumeQueryRemoveFailed(wchar_t driveLetter)
     const wchar_t letter = UpperDriveLetter(driveLetter);
     {
         std::unique_lock lock(volumesMutex_);
+        ++reconcileGeneration_;
         ejectedVolumes_.erase(letter);
     }
     if (reconcileEvent_ != nullptr)
@@ -398,6 +406,7 @@ void VolumeManager::NotifyVolumeRemoved(wchar_t driveLetter)
     DetachDrive(letter, false, false);
     {
         std::unique_lock lock(volumesMutex_);
+        ++reconcileGeneration_;
         ejectedVolumes_.erase(letter);
     }
     if (reconcileEvent_ != nullptr)
@@ -423,6 +432,12 @@ void VolumeManager::ReconcileVolumes()
     if (stopEvent_ == nullptr || WaitForSingleObject(stopEvent_, 0) != WAIT_TIMEOUT)
         return;
 
+    uint64_t genBeforeEnum = 0;
+    {
+        std::shared_lock lock(volumesMutex_);
+        genBeforeEnum = reconcileGeneration_;
+    }
+
     const std::vector<VolumeInfo> current = EnumerateCurrentVolumes();
     const ULONGLONG nowTick = GetTickCount64();
 
@@ -433,6 +448,11 @@ void VolumeManager::ReconcileVolumes()
         // Stop() may have begun since the check above: no volume is attached that it would not stop.
         if (WaitForSingleObject(stopEvent_, 0) != WAIT_TIMEOUT)
             return;
+        if (reconcileGeneration_ != genBeforeEnum) {
+            if (reconcileEvent_ != nullptr)
+                SetEvent(reconcileEvent_);
+            return;
+        }
 
         // Clear eject suppression once the drive is gone, replaced by another serial, or cooldown elapsed.
         for (auto it = ejectedVolumes_.begin(); it != ejectedVolumes_.end();) {
@@ -468,7 +488,7 @@ void VolumeManager::ReconcileVolumes()
         }
     }
 
-    ProbeAndAttachCandidates(attachCandidates);
+    ProbeAndAttachCandidates(attachCandidates, genBeforeEnum);
 
     for (auto& mv : removed) {
         if (mv && mv->worker.joinable())

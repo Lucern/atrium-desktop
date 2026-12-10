@@ -215,7 +215,7 @@ foreach ($rel in $files | Where-Object { $_ -match $text -and $_ -notmatch '^tes
     if (-not $hasBom -and $rel -in @('tools/Uninstall.ps1', 'tools/Update.ps1')) {
         Fail $rel 'bom' 'UTF-8 with BOM required for PowerShell 5.1'
     }
-    if ($bytes[-1] -ne 10) { Fail $rel 'final-newline' 'end the file with a newline' }
+    if ($bytes[-1] -ne 10 -and $rel -notmatch '(^|/)packages\.lock\.json$') { Fail $rel 'final-newline' 'end the file with a newline' }
     $content = [Text.Encoding]::UTF8.GetString($bytes)
     $crlf = $rel -match '\.(ps1|sln)$'
     $lines = ($content -replace '\n\z', '').Split("`n")

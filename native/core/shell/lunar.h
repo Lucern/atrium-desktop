@@ -1,6 +1,7 @@
 // Dates for the calendar panel and the calendar widgets: weekdays, month
-// lengths and the Chinese lunar calendar (from Windows' ICU), with the
-// festivals the calendar marks.
+// lengths and the Chinese lunar calendar (1901-2100 GB/T 33661-2017 table
+// with Windows ICU UTC+8 fallback outside that range), with the festivals
+// the calendar marks.
 #pragma once
 
 #include <string>
@@ -17,8 +18,8 @@ public:
     ChineseCalendar(const ChineseCalendar&) = delete;
     ChineseCalendar& operator=(const ChineseCalendar&) = delete;
 
-    bool Available() const { return gregorian_ && chinese_; }
-    // The lunar date of a day: month (1-12), day, leap month, year of the cycle; false without ICU.
+    bool Available() const { return true; }
+    // The lunar date of a day: month (1-12), day, leap month, year of the cycle; false out of range without ICU.
     bool Lunar(int y, int m, int d, int& lm, int& ld, bool& leap, int& cycleYear) const;
     std::wstring Line(int y, int m, int d) const;     // "农历丙午年 九月廿三"
     std::wstring MonthDay(int y, int m, int d) const; // "九月廿三"

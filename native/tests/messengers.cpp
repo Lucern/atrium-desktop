@@ -10,6 +10,8 @@
 
 #include <bcrypt.h>
 #include <gtest/gtest.h>
+#include <windows.h>
+#include <winsqlite/winsqlite3.h>
 
 #include <array>
 #include <cstring>
@@ -398,7 +400,7 @@ TEST(MessengersTest, MsixNoticeMatching)
 
 TEST(MessengersTest, WpnWatcherHelpers)
 {
-    EXPECT_EQ(kWpnSelfEchoMs, 400u) << "#246: self-echo guard is 400 ms";
+    EXPECT_EQ(kWpnSelfEchoMs, 2000u) << "#397: self-echo guard is 2000 ms";
     EXPECT_TRUE(IsWpnDatabaseFile(L"wpndatabase.db") && IsWpnDatabaseFile(L"WPNDATABASE.DB-WAL") && IsWpnDatabaseFile(L"sub\\wpndatabase.db-journal"))
         << "#246: IsWpnDatabaseFile recognizes WPN SQLite database files";
     EXPECT_TRUE(!IsWpnDatabaseFile(L"wpndatabase.db-shm") && !IsWpnDatabaseFile(L"wpndatabase.db.tmp") && !IsWpnDatabaseFile(L"other.db"))
@@ -437,10 +439,10 @@ TEST(MessengersTest, WpnWatcherHelpers)
     EXPECT_EQ(NextWpnWaitMs(1000, true, true, 1200, 500, false), 200u) << "#246: pending debounced dir poll waits until due tick";
     EXPECT_EQ(NextWpnWaitMs(1500, true, true, 1200, 500, false), 0u) << "#246: overdue pending dir poll runs immediately";
     EXPECT_EQ(NextWpnWaitMs(10000, true, false, 0, 9000, false), kWpnIdleFallbackMs - 1000) << "#246: idle watch uses 5m fallback";
-    EXPECT_EQ(NextWpnWaitMs(10000, true, false, 0, 9000, true), kWpnRecentFallbackMs - 1000) << "#246: active-toast watch uses 30s fallback";
-    EXPECT_EQ(NextWpnWaitMs(10000, false, false, 0, 9000, false), kWpnNoWatchPollMs - 1000) << "#246: inactive watch uses 5s fallback";
+    EXPECT_EQ(NextWpnWaitMs(10000, true, false, 0, 9000, true), kWpnRecentFallbackMs - 1000) << "#246: active-toast watch uses 60s fallback";
+    EXPECT_EQ(NextWpnWaitMs(10000, false, false, 0, 9000, false), kWpnNoWatchPollMs - 1000) << "#246: inactive watch uses 15s fallback";
 
-    // P2-5: WPN overflow rescan (ERROR_NOTIFY_ENUM_DIR or 0-byte completion) bypasses dir suppression without inflating noOpStreak.
+    // #397: WPN overflow rescan respects suppressDirUntil so self-echo bursts cannot spin a ~1 Hz poll loop.
     const WpnWatchConsumeResult zeroCompletion = ClassifyWpnWatchCompletion(0, false);
     EXPECT_TRUE(!zeroCompletion.dbChanged && zeroCompletion.rescanNeeded) << "P2-5: 0-byte successful completion classifies as rescanNeeded";
     const WpnWatchConsumeResult sizedCompletion = ClassifyWpnWatchCompletion(64, true);
@@ -457,20 +459,121 @@ TEST(MessengersTest, WpnWatcherHelpers)
 
     WpnPendingDirState overflow;
     ApplyWpnWatchConsume(overflow, zeroCompletion, 1500, 5000);
-    EXPECT_TRUE(overflow.hasPendingDirPoll && overflow.pendingRescan && overflow.pendingPollAt == 1500 + kWpnDebounceMs)
-        << "P2-5: 0-byte overflow rescan inside suppressDirUntil still schedules debounced poll";
+    EXPECT_TRUE(overflow.hasPendingDirPoll && overflow.pendingRescan && overflow.pendingPollAt == 5000)
+        << "#397: 0-byte overflow rescan inside suppressDirUntil defers until suppressDirUntil";
     ApplyWpnWatchConsume(overflow, {.dbChanged = false, .rescanNeeded = enumDir.rescanNeeded}, 1600, 5000);
-    EXPECT_EQ(overflow.pendingPollAt, 1500 + kWpnDebounceMs) << "P2-5: repeated overflow coalesces without pushing pendingPollAt";
-    EXPECT_EQ(NextWpnWaitMs(1500, true, overflow.hasPendingDirPoll, overflow.pendingPollAt, 1000, false), kWpnDebounceMs)
-        << "P2-5: overflow rescan wait uses kWpnDebounceMs when watch remains active";
-    EXPECT_EQ(NextWpnWaitMs(1500, false, overflow.hasPendingDirPoll, overflow.pendingPollAt, 1000, false), kWpnDebounceMs)
+    EXPECT_EQ(overflow.pendingPollAt, 5000u) << "P2-5: repeated overflow coalesces without pushing pendingPollAt";
+    EXPECT_EQ(NextWpnWaitMs(1500, true, overflow.hasPendingDirPoll, overflow.pendingPollAt, 1000, false), 3500u)
+        << "#397: overflow rescan wait honors suppressDirUntil when watch remains active";
+
+    WpnPendingDirState overflowAfterSuppress;
+    ApplyWpnWatchConsume(overflowAfterSuppress, zeroCompletion, 6000, 5000);
+    EXPECT_TRUE(overflowAfterSuppress.hasPendingDirPoll && overflowAfterSuppress.pendingRescan && overflowAfterSuppress.pendingPollAt == 6000 + kWpnDebounceMs)
+        << "P2-5: overflow rescan after suppressDirUntil schedules after kWpnDebounceMs";
+    EXPECT_EQ(NextWpnWaitMs(6000, false, overflowAfterSuppress.hasPendingDirPoll, overflowAfterSuppress.pendingPollAt, 1000, false), kWpnDebounceMs)
         << "P2-5: overflow rescan wait uses kWpnDebounceMs even when Reissue fails and watcher closes";
 
     int rescanStreak = 2;
-    EXPECT_TRUE(NextWpnSuppressUntil(1700, 5000, false, false, rescanStreak) == 5000 && rescanStreak == 2)
-        << "P2-5: no-op overflow rescan inside suppression does not increment noOpStreak";
-    EXPECT_TRUE(NextWpnSuppressUntil(1700, 5000, false, true, rescanStreak) == 1700 + kWpnSelfEchoMs && rescanStreak == 0)
+    EXPECT_TRUE(NextWpnSuppressUntil(1700, 5000, true, false, rescanStreak) == 1700 + 45000 && rescanStreak == 3)
+        << "#397: no-op overflow rescan increments noOpStreak and backs off instead of 1Hz looping";
+    EXPECT_TRUE(NextWpnSuppressUntil(1700, 5000, true, true, rescanStreak) == 1700 + kWpnSelfEchoMs && rescanStreak == 0)
         << "P2-5: changed overflow rescan resets noOpStreak";
+}
+
+TEST(MessengersTest, WpnToastSignaturePrecheck)
+{
+    wchar_t tempDir[MAX_PATH] = {};
+    ASSERT_GT(GetTempPathW(MAX_PATH, tempDir), 0u);
+    const std::wstring dbPath = std::wstring(tempDir) + L"atrium_wpn_sig_" + std::to_wstring(GetCurrentProcessId()) + L".db";
+    struct Cleanup {
+        std::wstring path;
+        explicit Cleanup(std::wstring p) : path(std::move(p)) {}
+        Cleanup(const Cleanup&) = delete;
+        Cleanup& operator=(const Cleanup&) = delete;
+        Cleanup(Cleanup&&) = delete;
+        Cleanup& operator=(Cleanup&&) = delete;
+        ~Cleanup()
+        {
+            DeleteFileW(path.c_str());
+            DeleteFileW((path + L"-wal").c_str());
+            DeleteFileW((path + L"-shm").c_str());
+        }
+    } cleanup{dbPath};
+    DeleteFileW(dbPath.c_str());
+
+    EXPECT_FALSE(ReadWpnToastSignature(L"").has_value());
+    EXPECT_FALSE(ReadWpnToastSignature(dbPath).has_value());
+
+    auto execSql = [&](const char* sql) {
+        const int needed = WideCharToMultiByte(CP_UTF8, 0, dbPath.data(), int(dbPath.size()), nullptr, 0, nullptr, nullptr);
+        ASSERT_GT(needed, 0);
+        std::string utf8(size_t(needed), '\0');
+        ASSERT_GT(WideCharToMultiByte(CP_UTF8, 0, dbPath.data(), int(dbPath.size()), utf8.data(), needed, nullptr, nullptr), 0);
+        sqlite3* db = nullptr;
+        ASSERT_EQ(sqlite3_open(utf8.c_str(), &db), SQLITE_OK);
+        char* err = nullptr;
+        const int rc = sqlite3_exec(db, sql, nullptr, nullptr, &err);
+        if (err) {
+            ADD_FAILURE() << err;
+            sqlite3_free(err);
+        }
+        EXPECT_EQ(rc, SQLITE_OK);
+        sqlite3_close(db);
+    };
+
+    execSql(
+        "CREATE TABLE NotificationHandler (RecordId INTEGER PRIMARY KEY, PrimaryId TEXT);"
+        "CREATE TABLE Notification ([Order] INTEGER PRIMARY KEY, Id INTEGER, HandlerId INTEGER, Type TEXT, Payload BLOB, ArrivalTime INT64, DataVersion INT64);"
+        "INSERT INTO NotificationHandler VALUES (1, 'app.a');"
+        "INSERT INTO Notification VALUES (1, 101, 1, 'toast', X'3C746F6173742F3E', 1000, 1);");
+
+    const auto sig1 = ReadWpnToastSignature(dbPath);
+    if (!sig1.has_value()) {
+        ADD_FAILURE() << "expected initial toast signature";
+        return;
+    }
+    EXPECT_EQ(sig1->count, 1);
+
+    // Rewriting NotificationHandler and non-toast rows must not alter the toast signature (#397).
+    execSql("DELETE FROM NotificationHandler;"
+            "INSERT INTO NotificationHandler VALUES (1, 'app.a'), (2, 'app.b');"
+            "INSERT INTO Notification VALUES (2, 102, 2, 'badge', X'3C62616467652F3E', 1001, 1);"
+            "INSERT INTO Notification VALUES (3, 103, 2, 'tile', X'3C74696C652F3E', 1002, 1);");
+    const auto sigAfterHandlerRewrite = ReadWpnToastSignature(dbPath);
+    if (!sigAfterHandlerRewrite.has_value()) {
+        ADD_FAILURE() << "expected signature after handler rewrite";
+        return;
+    }
+    EXPECT_EQ(*sigAfterHandlerRewrite, *sig1);
+
+    // Adding a toast row changes the signature.
+    execSql("INSERT INTO Notification VALUES (4, 104, 1, 'toast', X'3C746F617374322F3E', 1003, 1);");
+    const auto sig2 = ReadWpnToastSignature(dbPath);
+    if (!sig2.has_value()) {
+        ADD_FAILURE() << "expected signature after toast insert";
+        return;
+    }
+    EXPECT_EQ(sig2->count, 2);
+    EXPECT_NE(*sig2, *sig1);
+
+    // Updating a toast payload in place changes the signature even with the same count and Id.
+    execSql("UPDATE Notification SET Payload = X'3C746F6173743275702F3E', DataVersion = 2 WHERE Id = 104;");
+    const auto sig3 = ReadWpnToastSignature(dbPath);
+    if (!sig3.has_value()) {
+        ADD_FAILURE() << "expected signature after toast update";
+        return;
+    }
+    EXPECT_EQ(sig3->count, 2);
+    EXPECT_NE(*sig3, *sig2);
+
+    // Deleting a toast row changes the signature.
+    execSql("DELETE FROM Notification WHERE Id = 104;");
+    const auto sig4 = ReadWpnToastSignature(dbPath);
+    if (!sig4.has_value()) {
+        ADD_FAILURE() << "expected signature after toast delete";
+        return;
+    }
+    EXPECT_EQ(*sig4, *sig1);
 }
 
 TEST(MessengersTest, NoticeSourceGate)

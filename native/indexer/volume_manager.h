@@ -93,7 +93,7 @@ private:
     void LogMessage(std::wstring_view msg) const;
     std::vector<VolumeInfo> EnumerateCurrentVolumes() const;
     bool ShouldAttachVolumeLocked(const VolumeInfo& info) const;
-    void ProbeAndAttachCandidates(const std::vector<VolumeInfo>& candidates);
+    void ProbeAndAttachCandidates(const std::vector<VolumeInfo>& candidates, uint64_t expectedGeneration);
     void AttachVolumeLocked(const VolumeInfo& info, bool useDirIndex);
     void DetachDrive(wchar_t driveLetter, bool isQueryRemove, bool waitForHandles);
     void ReconcileVolumes();
@@ -119,6 +119,7 @@ private:
     std::vector<std::shared_ptr<ManagedVolume>> volumes_;
     std::vector<std::shared_ptr<ManagedVolume>> retiringVolumes_;
     std::unordered_map<wchar_t, EjectedVolumeState> ejectedVolumes_;
+    uint64_t reconcileGeneration_ = 0;
     std::atomic<uint32_t> pendingInitialVolumes_{0};
     std::atomic<uint32_t> state_{static_cast<uint32_t>(IndexerState::Idle)};
     std::atomic<uint32_t> lastError_{0};
