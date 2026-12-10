@@ -177,6 +177,9 @@ std::wstring ResolveAppName(const std::wstring& appId, std::unordered_map<std::w
         if (!name.empty() && std::iswlower(static_cast<wint_t>(name.front())))
             name.front() = static_cast<wchar_t>(std::towupper(static_cast<wint_t>(name.front())));
     }
+    constexpr size_t kMaxAppNameCache = 256;
+    if (cache.size() >= kMaxAppNameCache)
+        cache.clear();
     cache[appId] = name;
     return name;
 }

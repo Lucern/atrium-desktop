@@ -6,6 +6,7 @@
 #include "volume_store.h"
 
 #include <gtest/gtest.h>
+#include <sddl.h>
 
 #include <filesystem>
 #include <string>
@@ -423,8 +424,104 @@ TEST(IndexProtocolTest, ReadsVersionInfoFromBuiltIndexerExecutable)
             break;
         }
     }
-    if (!foundExe.empty())
-        EXPECT_EQ(ReadIndexerBuildFromExecutable(foundExe), kIndexerBuild) << foundExe;
+    ASSERT_FALSE(foundExe.empty()) << "AtriumIndexer.exe not found in sibling build directories";
+    EXPECT_EQ(ReadIndexerBuildFromExecutable(foundExe), kIndexerBuild) << foundExe;
+}
+
+TEST(IndexProtocolTest, BuildIndexerPipeSddlEnforcesExactDaclAndMediumIntegritySacl)
+{
+    const std::wstring sddl = BuildIndexerPipeSddl();
+    PSECURITY_DESCRIPTOR sd = nullptr;
+    ASSERT_TRUE(ConvertStringSecurityDescriptorToSecurityDescriptorW(sddl.c_str(), SDDL_REVISION_1, &sd, nullptr));
+    ASSERT_NE(sd, nullptr);
+    struct SdGuard {
+        PSECURITY_DESCRIPTOR ptr = nullptr;
+        explicit SdGuard(PSECURITY_DESCRIPTOR p) noexcept : ptr(p) {}
+        SdGuard(const SdGuard&) = delete;
+        SdGuard& operator=(const SdGuard&) = delete;
+        ~SdGuard()
+        {
+            if (ptr != nullptr)
+                LocalFree(ptr);
+        }
+    } sdGuard{sd};
+
+    BOOL daclPresent = FALSE;
+    BOOL daclDefaulted = FALSE;
+    PACL dacl = nullptr;
+    ASSERT_TRUE(GetSecurityDescriptorDacl(sd, &daclPresent, &dacl, &daclDefaulted));
+    ASSERT_TRUE(daclPresent);
+    ASSERT_NE(dacl, nullptr);
+
+    auto makeWellKnownSid = [](WELL_KNOWN_SID_TYPE type) {
+        std::vector<uint8_t> buf(SECURITY_MAX_SID_SIZE);
+        DWORD sz = static_cast<DWORD>(buf.size());
+        EXPECT_TRUE(CreateWellKnownSid(type, nullptr, buf.data(), &sz));
+        buf.resize(sz);
+        return buf;
+    };
+    const auto sidSystem = makeWellKnownSid(WinLocalSystemSid);
+    const auto sidAdmins = makeWellKnownSid(WinBuiltinAdministratorsSid);
+    const auto sidInteractive = makeWellKnownSid(WinInteractiveSid);
+    const auto sidAuthUsers = makeWellKnownSid(WinAuthenticatedUserSid);
+    const auto sidWorld = makeWellKnownSid(WinWorldSid);
+
+    bool seenSystem = false;
+    bool seenAdmins = false;
+    bool seenInteractive = false;
+    bool seenAuthUsers = false;
+
+    for (WORD i = 0; i < dacl->AceCount; ++i) {
+        LPVOID rawAce = nullptr;
+        ASSERT_TRUE(GetAce(dacl, i, &rawAce));
+        const auto* hdr = static_cast<const ACE_HEADER*>(rawAce);
+        ASSERT_EQ(hdr->AceType, ACCESS_ALLOWED_ACE_TYPE);
+        const auto* ace = static_cast<const ACCESS_ALLOWED_ACE*>(rawAce);
+        PSID aceSid = const_cast<DWORD*>(&ace->SidStart);
+
+        EXPECT_FALSE(EqualSid(aceSid, const_cast<uint8_t*>(sidWorld.data())));
+        if (EqualSid(aceSid, const_cast<uint8_t*>(sidSystem.data()))) {
+            seenSystem = true;
+            EXPECT_EQ(ace->Mask, static_cast<ACCESS_MASK>(GENERIC_ALL));
+        } else if (EqualSid(aceSid, const_cast<uint8_t*>(sidAdmins.data()))) {
+            seenAdmins = true;
+            EXPECT_EQ(ace->Mask, static_cast<ACCESS_MASK>(GENERIC_ALL));
+        } else if (EqualSid(aceSid, const_cast<uint8_t*>(sidInteractive.data()))) {
+            seenInteractive = true;
+            EXPECT_EQ(ace->Mask, kIndexerPipeClientAccess);
+            EXPECT_EQ(ace->Mask & FILE_CREATE_PIPE_INSTANCE, 0u);
+            EXPECT_EQ(ace->Mask & (WRITE_DAC | WRITE_OWNER | GENERIC_ALL), 0u);
+        } else if (EqualSid(aceSid, const_cast<uint8_t*>(sidAuthUsers.data()))) {
+            seenAuthUsers = true;
+            EXPECT_EQ(ace->Mask, kIndexerPipeClientAccess);
+            EXPECT_EQ(ace->Mask & FILE_CREATE_PIPE_INSTANCE, 0u);
+            EXPECT_EQ(ace->Mask & (WRITE_DAC | WRITE_OWNER | GENERIC_ALL), 0u);
+        } else {
+            ADD_FAILURE() << "Unexpected SID in pipe DACL";
+        }
+    }
+    EXPECT_TRUE(seenSystem);
+    EXPECT_TRUE(seenAdmins);
+    EXPECT_TRUE(seenInteractive);
+    EXPECT_TRUE(seenAuthUsers);
+
+    BOOL saclPresent = FALSE;
+    BOOL saclDefaulted = FALSE;
+    PACL sacl = nullptr;
+    ASSERT_TRUE(GetSecurityDescriptorSacl(sd, &saclPresent, &sacl, &saclDefaulted));
+    ASSERT_TRUE(saclPresent);
+    ASSERT_NE(sacl, nullptr);
+    ASSERT_EQ(sacl->AceCount, 1);
+    LPVOID saclAce = nullptr;
+    ASSERT_TRUE(GetAce(sacl, 0, &saclAce));
+    const auto* mlAce = static_cast<const SYSTEM_MANDATORY_LABEL_ACE*>(saclAce);
+    EXPECT_EQ(mlAce->Header.AceType, SYSTEM_MANDATORY_LABEL_ACE_TYPE);
+    EXPECT_EQ(mlAce->Mask, static_cast<ACCESS_MASK>(SYSTEM_MANDATORY_LABEL_NO_WRITE_UP));
+    SID_IDENTIFIER_AUTHORITY mlAuth = SECURITY_MANDATORY_LABEL_AUTHORITY;
+    PSID mediumSid = nullptr;
+    ASSERT_TRUE(AllocateAndInitializeSid(&mlAuth, 1, SECURITY_MANDATORY_MEDIUM_RID, 0, 0, 0, 0, 0, 0, 0, &mediumSid));
+    EXPECT_TRUE(EqualSid(const_cast<DWORD*>(&mlAce->SidStart), mediumSid));
+    FreeSid(mediumSid);
 }
 
 TEST(PipeServerTest, OpenedRequestBoostsSubsequentQueriesAndPersistsPerClientSid)
@@ -509,6 +606,79 @@ TEST(PipeServerTest, OpenedRequestBoostsSubsequentQueriesAndPersistsPerClientSid
     server.Stop();
     std::error_code ec;
     std::filesystem::remove_all(cacheDir, ec);
+}
+
+TEST(PipeServerTest, EnforcesPerSidActiveConnectionCap)
+{
+    const std::wstring pipeName = L"\\\\.\\pipe\\AtriumIndexerSidCapTest." + std::to_wstring(GetCurrentProcessId()) + L"." + std::to_wstring(GetTickCount64());
+    PipeServerConfig cfg;
+    cfg.pipeName = pipeName;
+    cfg.useProductionSecurity = false;
+    cfg.workerCount = 3;
+    cfg.maxConnectionsPerSid = 2;
+    cfg.onStatus = []() { return StatusReplyMsg{IndexerState::Ready, 1, 10, 0}; };
+
+    PipeServer server(std::move(cfg));
+    ASSERT_TRUE(server.Start());
+
+    auto openClient = [&]() {
+        for (int attempt = 0; attempt < 10; ++attempt) {
+            HANDLE h = CreateFileW(pipeName.c_str(), kIndexerPipeClientAccess, 0, nullptr, OPEN_EXISTING,
+                                   FILE_FLAG_OVERLAPPED | SECURITY_SQOS_PRESENT | SECURITY_IMPERSONATION, nullptr);
+            if (h != INVALID_HANDLE_VALUE) {
+                DWORD mode = PIPE_READMODE_MESSAGE;
+                SetNamedPipeHandleState(h, &mode, nullptr, nullptr);
+                return h;
+            }
+            if (GetLastError() != ERROR_PIPE_BUSY || !WaitNamedPipeW(pipeName.c_str(), 1000))
+                break;
+        }
+        return INVALID_HANDLE_VALUE;
+    };
+
+    HANDLE ioEv = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+    ASSERT_NE(ioEv, nullptr);
+    OVERLAPPED ov{};
+    ov.hEvent = ioEv;
+
+    std::vector<uint8_t> req;
+    std::vector<uint8_t> rep;
+    ASSERT_TRUE(EncodeStatusRequest(req));
+
+    HANDLE p1 = openClient();
+    ASSERT_NE(p1, INVALID_HANDLE_VALUE);
+    ASSERT_TRUE(PipeRoundTrip(p1, ov, req, rep));
+
+    HANDLE p2 = openClient();
+    ASSERT_NE(p2, INVALID_HANDLE_VALUE);
+    ASSERT_TRUE(PipeRoundTrip(p2, ov, req, rep));
+
+    // Third concurrent connection from the same SID exceeds maxConnectionsPerSid=2 and is disconnected.
+    HANDLE p3 = openClient();
+    if (p3 != INVALID_HANDLE_VALUE) {
+        EXPECT_FALSE(PipeRoundTrip(p3, ov, req, rep));
+        CloseHandle(p3);
+    }
+
+    // Releasing one slot allows a subsequent client from the same SID to connect and query once the server worker observes EOF.
+    CloseHandle(p1);
+    bool p4Succeeded = false;
+    const ULONGLONG deadline = GetTickCount64() + 2000;
+    while (GetTickCount64() < deadline) {
+        HANDLE p4 = openClient();
+        if (p4 != INVALID_HANDLE_VALUE) {
+            p4Succeeded = PipeRoundTrip(p4, ov, req, rep);
+            CloseHandle(p4);
+            if (p4Succeeded)
+                break;
+        }
+        SwitchToThread();
+    }
+    EXPECT_TRUE(p4Succeeded);
+
+    CloseHandle(p2);
+    CloseHandle(ioEv);
+    server.Stop();
 }
 
 } // namespace

@@ -45,20 +45,24 @@ public sealed partial class MainWindow
         if (_downloadTimer == null)
         {
             _downloadTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(1) };
-            _downloadTimer.Tick += async (_, _) => await RefreshDownloadAsync();
+            _downloadTimer.Tick += async (_, _) =>
+            {
+                try { await RefreshDownloadAsync(); }
+                catch (Exception ex) { App.LogCrash(ex); }
+            };
         }
         _downloadTimer.Start();
     }
 
     private async Task RefreshDownloadAsync()
     {
-        if (_downloadRefreshBusy || _updatesClosed) return;
+        if (_downloadRefreshBusy || _updatesClosed || _session.Closed) return;
         _downloadRefreshBusy = true;
         try
         {
             var state = await Task.Run(() => (Transfer: ReleaseInstaller.ReadTransferStatus(),
                 Ready: ReleaseInstaller.ReadPreparedRecovering(typeof(MainWindow).Assembly.GetName().Version!)));
-            if (_updatesClosed) return;
+            if (_updatesClosed || _session.Closed) return;
             _preparedRelease = state.Ready;
             _transferStatus = state.Transfer;
             if (_preparedRelease != null)
@@ -85,7 +89,7 @@ public sealed partial class MainWindow
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or COMException or JsonException)
         {
-            if (!_updatesClosed) MainAbout.UpdateStatusText.Text = Loc.F("Could not read download progress: {0}", error.Message);
+            if (!_updatesClosed && !_session.Closed) MainAbout.UpdateStatusText.Text = Loc.F("Could not read download progress: {0}", error.Message);
             _downloadTimer?.Stop();
         }
         finally { _downloadRefreshBusy = false; }
@@ -94,7 +98,7 @@ public sealed partial class MainWindow
     private async Task QueueDownloadAsync(ReleaseInfo? release, bool isAuto = false)
     {
         if (_queueingDownload) return;
-        if (isAuto && (!_session.Saved.AutoUpdate || _updatesClosed)) return;
+        if (isAuto && (!_session.Saved.AutoUpdate || _updatesClosed || _session.Closed)) return;
         _queueingDownload = true;
         ShowInstallAction();
         try
@@ -102,35 +106,54 @@ public sealed partial class MainWindow
             using var worker = release != null ? ReleaseInstaller.StartBackgroundDownload(release) : ReleaseInstaller.ResumeBackgroundDownload();
             using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(45));
             await worker.WaitForExitAsync(cts.Token); // closing this window never cancels the transfer
-            if (_updatesClosed) return;
+            if (_updatesClosed || _session.Closed) return;
             await RefreshDownloadAsync();
-            if (worker.ExitCode != 0 && _transferStatus == null) MainAbout.UpdateStatusText.Text = Loc.T("Could not start the background download. Try again.");
+            if (!_updatesClosed && !_session.Closed && worker.ExitCode != 0 && _transferStatus == null)
+                MainAbout.UpdateStatusText.Text = Loc.T("Could not start the background download. Try again.");
         }
         catch (OperationCanceledException)
         {
-            if (!_updatesClosed) MainAbout.UpdateStatusText.Text = Loc.T("Could not start the background download. Try again.");
+            if (!_updatesClosed && !_session.Closed) MainAbout.UpdateStatusText.Text = Loc.T("Could not start the background download. Try again.");
         }
         catch (Exception error) when (error is IOException or System.ComponentModel.Win32Exception)
-        { if (!_updatesClosed) MainAbout.UpdateStatusText.Text = Loc.F("Could not start the background download: {0}", error.Message); }
-        finally { _queueingDownload = false; if (!_updatesClosed) ShowInstallAction(); }
+        { if (!_updatesClosed && !_session.Closed) MainAbout.UpdateStatusText.Text = Loc.F("Could not start the background download: {0}", error.Message); }
+        finally { _queueingDownload = false; if (!_updatesClosed && !_session.Closed) ShowInstallAction(); }
     }
 
     private async void OnInstallRelease(object sender, RoutedEventArgs e)
     {
-        if (_updateCheck != null || _queueingDownload) return;
-        if (_preparedRelease != null)
+        try
         {
-            _restartUpdate = _preparedRelease;
-            await CloseRequestedAsync();
-            return;
+            if (_updatesClosed || _session.Closed || _updateCheck != null || _queueingDownload) return;
+            if (_preparedRelease != null)
+            {
+                _restartUpdate = _preparedRelease;
+                await CloseRequestedAsync();
+                return;
+            }
+            if (_latestRelease?.Download == null && _transferStatus == null) return;
+            await QueueDownloadAsync(_latestRelease);
         }
-        if (_latestRelease?.Download == null && _transferStatus == null) return;
-        await QueueDownloadAsync(_latestRelease);
+        catch (Exception ex)
+        {
+            App.LogCrash(ex);
+        }
     }
 
     private void OnOpenUpdate(object sender, RoutedEventArgs e) => SelectPage(9);
 
-    private async void OnCheckForUpdates(object sender, RoutedEventArgs e) => await CheckForUpdatesAsync();
+    private async void OnCheckForUpdates(object sender, RoutedEventArgs e)
+    {
+        try
+        {
+            if (_updatesClosed || _session.Closed) return;
+            await CheckForUpdatesAsync();
+        }
+        catch (Exception ex)
+        {
+            App.LogCrash(ex);
+        }
+    }
 
     private async Task CheckForUpdatesAsync(bool isAuto = false)
     {
@@ -147,7 +170,7 @@ public sealed partial class MainWindow
         {
             failText = ReleaseInstaller.ReadFailure() is { } failure ? Loc.F("Update not installed: {0}", failure) : null;
             await RefreshDownloadAsync();
-            if (cancel.IsCancellationRequested) return;
+            if (cancel.IsCancellationRequested || _updatesClosed || _session.Closed) return;
             if (_preparedRelease != null)
             {
                 UpdateAvailableButton.Visibility = MainAbout.ReleaseLinksPanel.Visibility = Visibility.Visible;
@@ -158,8 +181,9 @@ public sealed partial class MainWindow
             }
             if (failText != null) UpdateAvailableButton.Visibility = Visibility.Visible;
             else if (_transferStatus is { CanRetry: false }) await QueueDownloadAsync(null, isAuto);
+            if (cancel.IsCancellationRequested || _updatesClosed || _session.Closed) return;
             var release = await ReleaseInfo.FetchLatestAsync(cancel.Token);
-            if (cancel.IsCancellationRequested) return;
+            if (cancel.IsCancellationRequested || _updatesClosed || _session.Closed) return;
             if (release == null)
             {
                 UpdateAvailableButton.Visibility = failText != null ? Visibility.Visible : Visibility.Collapsed;

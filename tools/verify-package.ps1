@@ -28,7 +28,7 @@ try {
     Add-Type -AssemblyName System.IO.Compression.FileSystem
     [IO.Compression.ZipFile]::ExtractToDirectory($ZipPath, $temp)
     $pkg = Join-Path $temp 'Atrium'; if (!(Test-Path -LiteralPath $pkg -PathType Container)) { $pkg = $temp }
-    $required = @('Atrium.exe', 'Settings\Atrium.Settings.exe', 'Settings\Atrium.Settings.dll',
+    $required = @('Atrium.exe', 'AtriumIndexer.exe', 'Settings\Atrium.Settings.exe', 'Settings\Atrium.Settings.dll',
         'Settings\Update.ps1', 'Uninstall.ps1', 'LICENSE', 'locales\manifest.json', 'package-manifest.json')
     foreach ($rel in $required) {
         if (!(Test-Path -LiteralPath (Join-Path $pkg $rel) -PathType Leaf)) { throw "Missing package file: $rel" }
@@ -82,12 +82,22 @@ try {
     if ($testLocales.Count -gt 0) { throw "Test locale files found in package: $($testLocales.Name -join ', ')" }
     $manifest = Get-Content -LiteralPath (Join-Path $pkg 'locales\manifest.json') -Raw -Encoding UTF8 | ConvertFrom-Json
     foreach ($lang in @($manifest.languages)) { if ($lang.tag -like 'x-*') { throw "Test locale tag found in manifest: $($lang.tag)" } }
-    foreach ($bin in @('Atrium.exe', 'Settings\Atrium.Settings.dll')) {
+    foreach ($bin in @('Atrium.exe', 'AtriumIndexer.exe', 'Settings\Atrium.Settings.dll')) {
         $info = [Diagnostics.FileVersionInfo]::GetVersionInfo((Join-Path $pkg $bin))
         if ("$($info.FileMajorPart).$($info.FileMinorPart).$($info.FileBuildPart)" -ne $expectedVersion) { throw "$bin version != $expectedVersion." }
     }
+    $protoPath = Join-Path $Root 'native\indexer\index_protocol.h'
+    $protoText = Get-Content -LiteralPath $protoPath -Raw
+    if ($protoText -notmatch 'kIndexerBuild\s*=\s*(\d+)') { throw 'Missing kIndexerBuild in native/indexer/index_protocol.h.' }
+    $expectedIndexerBuild = ([int]$Matches[1]) -band 0xFFFF
+    $indexerInfo = [Diagnostics.FileVersionInfo]::GetVersionInfo((Join-Path $pkg 'AtriumIndexer.exe'))
+    if ($indexerInfo.FilePrivatePart -ne $expectedIndexerBuild) {
+        throw "AtriumIndexer.exe FilePrivatePart $($indexerInfo.FilePrivatePart) != kIndexerBuild $expectedIndexerBuild."
+    }
     $exeBytes = (Get-Item -LiteralPath (Join-Path $pkg 'Atrium.exe')).Length
     if ($exeBytes -gt 6MB) { throw "Atrium.exe exceeds 6 MB limit: $exeBytes bytes." }
+    $indexerBytes = (Get-Item -LiteralPath (Join-Path $pkg 'AtriumIndexer.exe')).Length
+    if ($indexerBytes -gt 4MB) { throw "AtriumIndexer.exe exceeds 4 MB limit: $indexerBytes bytes." }
     $zipBytes = (Get-Item -LiteralPath $ZipPath).Length
     if ($zipBytes -gt 120MB) { throw "Package zip exceeds 120 MB limit: $zipBytes bytes." }
     if ($SmokeStart) {

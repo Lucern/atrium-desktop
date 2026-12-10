@@ -45,7 +45,7 @@ Checks: >
   cppcoreguidelines-pro-type-cstyle-cast,
   google-explicit-constructor
 ExtraArgs: ['-Wno-missing-field-initializers', '-Wno-missing-braces', '-D_XM_NO_INTRINSICS_', '-Wno-cast-function-type-mismatch']
-HeaderFilterRegex: '.*[\\/]native[\\/](core|tests)[\\/].*'
+HeaderFilterRegex: '.*[\\/]native[\\/](core|indexer|tests)[\\/].*'
 CheckOptions:
   readability-function-cognitive-complexity.Threshold: 40
   modernize-use-auto.MinTypeNameLength: 8

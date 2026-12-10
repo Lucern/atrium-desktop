@@ -46,6 +46,8 @@ FolderStackPopup::FolderStackPopup(HINSTANCE instance, FolderStackModel& model) 
 
 void FolderStackPopup::Open(RECT entry, RECT bar)
 {
+    for (const auto& f : folders_)
+        surface_.ForgetImage(L"stack|" + f.path);
     entry_ = entry;
     bar_ = bar;
     folders_ = model_.Snapshot();

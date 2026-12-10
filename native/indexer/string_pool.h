@@ -228,14 +228,21 @@ public:
     ByteStringPool(ByteStringPool&&) noexcept = default;
     ByteStringPool& operator=(ByteStringPool&&) noexcept = default;
 
+    bool TryAppendRaw(const void* ptr, size_t bytes, uint32_t& offsetOut)
+    {
+        offsetOut = 0;
+        if (bytes == 0 || data_.size() > (std::numeric_limits<uint32_t>::max)() - bytes)
+            return false;
+        offsetOut = static_cast<uint32_t>(data_.size());
+        data_.resize(data_.size() + bytes);
+        std::memcpy(data_.data() + offsetOut, ptr, bytes);
+        return true;
+    }
+
     uint32_t AppendRaw(const void* ptr, size_t bytes)
     {
-        if (bytes == 0 || data_.size() > (std::numeric_limits<uint32_t>::max)() - bytes)
-            return 0;
-        const auto offset = static_cast<uint32_t>(data_.size());
-        data_.resize(data_.size() + bytes);
-        std::memcpy(data_.data() + offset, ptr, bytes);
-        return offset;
+        uint32_t offset = 0;
+        return TryAppendRaw(ptr, bytes, offset) ? offset : 0u;
     }
 
     uint32_t AppendBytes(std::string_view text) { return AppendRaw(text.data(), text.size()); }
@@ -244,33 +251,40 @@ public:
     // - kFlagFoldedSame: [folded (foldedLen bytes)]
     // - kFlagAscii && !kFlagFoldedSame: [folded (foldedLen bytes)][orig (foldedLen bytes)]
     // - !kFlagAscii && !kFlagFoldedSame: [folded (foldedLen bytes)][uint16_t origLen][orig (origLen bytes)]
-    uint32_t AppendFoldedAndOrig(std::string_view foldedUtf8, std::string_view origUtf8, bool isAscii, bool foldedSame)
+    bool TryAppendFoldedAndOrig(std::string_view foldedUtf8, std::string_view origUtf8, bool isAscii, bool foldedSame, uint32_t& offsetOut)
     {
+        offsetOut = 0;
         if (foldedUtf8.empty())
-            return 0;
+            return false;
         if (foldedSame)
-            return AppendBytes(foldedUtf8);
+            return TryAppendRaw(foldedUtf8.data(), foldedUtf8.size(), offsetOut);
         if (isAscii) {
             const size_t total = foldedUtf8.size() * 2u;
             if (data_.size() > (std::numeric_limits<uint32_t>::max)() - total)
-                return 0;
-            const auto offset = static_cast<uint32_t>(data_.size());
+                return false;
+            offsetOut = static_cast<uint32_t>(data_.size());
             data_.resize(data_.size() + total);
-            std::memcpy(data_.data() + offset, foldedUtf8.data(), foldedUtf8.size());
-            std::memcpy(data_.data() + offset + foldedUtf8.size(), origUtf8.data(), origUtf8.size());
-            return offset;
+            std::memcpy(data_.data() + offsetOut, foldedUtf8.data(), foldedUtf8.size());
+            std::memcpy(data_.data() + offsetOut + foldedUtf8.size(), origUtf8.data(), origUtf8.size());
+            return true;
         }
         const auto origLen = static_cast<uint16_t>(origUtf8.size());
         const size_t total = foldedUtf8.size() + sizeof(uint16_t) + origLen;
         if (data_.size() > (std::numeric_limits<uint32_t>::max)() - total)
-            return 0;
-        const auto offset = static_cast<uint32_t>(data_.size());
+            return false;
+        offsetOut = static_cast<uint32_t>(data_.size());
         data_.resize(data_.size() + total);
-        std::memcpy(data_.data() + offset, foldedUtf8.data(), foldedUtf8.size());
-        std::memcpy(data_.data() + offset + foldedUtf8.size(), &origLen, sizeof(uint16_t));
+        std::memcpy(data_.data() + offsetOut, foldedUtf8.data(), foldedUtf8.size());
+        std::memcpy(data_.data() + offsetOut + foldedUtf8.size(), &origLen, sizeof(uint16_t));
         if (origLen > 0)
-            std::memcpy(data_.data() + offset + foldedUtf8.size() + sizeof(uint16_t), origUtf8.data(), origLen);
-        return offset;
+            std::memcpy(data_.data() + offsetOut + foldedUtf8.size() + sizeof(uint16_t), origUtf8.data(), origLen);
+        return true;
+    }
+
+    uint32_t AppendFoldedAndOrig(std::string_view foldedUtf8, std::string_view origUtf8, bool isAscii, bool foldedSame)
+    {
+        uint32_t offset = 0;
+        return TryAppendFoldedAndOrig(foldedUtf8, origUtf8, isAscii, foldedSame, offset) ? offset : 0u;
     }
 
     std::string_view View(uint32_t offset, uint16_t len) const

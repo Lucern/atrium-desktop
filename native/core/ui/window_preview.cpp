@@ -10,6 +10,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <unordered_map>
 
 namespace atrium {
 
@@ -33,8 +34,14 @@ std::wstring TitleOf(HWND h)
 
 void LogThumbFailure(std::unordered_set<HWND>& logged, HWND window, const wchar_t* op, HRESULT hr, SIZE source)
 {
-    if (!logged.insert(window).second)
+    if (logged.contains(window))
         return;
+    if (logged.size() >= 256) {
+        std::erase_if(logged, [](HWND h) { return !IsWindow(h); });
+        if (logged.size() >= 256)
+            logged.clear();
+    }
+    logged.insert(window);
     DWORD pid = 0;
     GetWindowThreadProcessId(window, &pid);
     const std::wstring exe = pid ? ProcessImagePath(pid) : L"";
@@ -44,6 +51,17 @@ void LogThumbFailure(std::unordered_set<HWND>& logged, HWND window, const wchar_
     GetWindowRect(window, &win);
     Log(L"preview: %s failed for %p hr=0x%08X source=%ldx%ld exe=%s class=%s size=%ldx%ld", op, window, unsigned(hr), source.cx, source.cy,
         exe.empty() ? L"?" : exe.c_str(), cls[0] ? cls : L"?", win.right - win.left, win.bottom - win.top);
+}
+
+struct PreviewIconCache {
+    std::wstring lastKey;
+    uint64_t version = 0;
+};
+
+std::unordered_map<const WindowPreview*, PreviewIconCache>& PreviewCaches()
+{
+    static std::unordered_map<const WindowPreview*, PreviewIconCache> map;
+    return map;
 }
 
 } // namespace
@@ -61,7 +79,15 @@ WindowPreview::WindowPreview(HINSTANCE instance) : surface_(instance, L"Atrium W
     surface_.SetRadius(kRadius);
 }
 
-WindowPreview::~WindowPreview() { DropThumbs(); }
+WindowPreview::~WindowPreview()
+{
+    DropThumbs();
+    if (const auto it = PreviewCaches().find(this); it != PreviewCaches().end()) {
+        if (!it->second.lastKey.empty())
+            surface_.ForgetImage(it->second.lastKey);
+        PreviewCaches().erase(it);
+    }
+}
 
 void WindowPreview::DropThumbs()
 {
@@ -150,6 +176,14 @@ void WindowPreview::Show(const std::wstring& key, const std::vector<HWND>& windo
     KillTimer(surface_.Hwnd(), kLeaveTimer);
     const bool visible = surface_.Visible();
     const bool same = visible && key == key_;
+    if (key != key_ || icon.pixels != icon_.pixels || icon.width != icon_.width || icon.height != icon_.height) {
+        auto& cache = PreviewCaches()[this];
+        ++cache.version;
+        if (!cache.lastKey.empty()) {
+            surface_.ForgetImage(cache.lastKey);
+            cache.lastKey.clear();
+        }
+    }
     key_ = key;
     anchor_ = anchor;
     edge_ = EdgeOf(bar);
@@ -276,6 +310,10 @@ void WindowPreview::Close()
     KillTimer(surface_.Hwnd(), kPeekTimer);
     peek_.Hide();
     DropThumbs();
+    if (const auto it = PreviewCaches().find(this); it != PreviewCaches().end() && !it->second.lastKey.empty()) {
+        surface_.ForgetImage(it->second.lastKey);
+        it->second.lastKey.clear();
+    }
     cards_.clear();
     key_.clear();
     hover_ = pressed_ = -1;
@@ -316,6 +354,15 @@ void WindowPreview::Paint(Canvas& c)
     const float w = float(rr.right - rr.left) / c.scale, h = float(rr.bottom - rr.top) / c.scale;
     if (c.panel)
         c.Fill(D2D1::RectF(0, 0, w, h), kRadius, t.panel);
+    auto& cache = PreviewCaches()[this];
+    const int scalePct = int(std::lround(c.scale * 100.f));
+    const std::wstring iconKey = L"preview|" + key_ + L"|" + std::to_wstring(scalePct) + L"|" + std::to_wstring(icon_.width) + L"x" +
+                                 std::to_wstring(icon_.height) + L"|" + std::to_wstring(cache.version);
+    if (!icon_.Empty() && cache.lastKey != iconKey) {
+        if (!cache.lastKey.empty())
+            surface_.ForgetImage(cache.lastKey);
+        cache.lastKey = iconKey;
+    }
     for (size_t i = 0; i < cards_.size(); ++i) {
         Card& card = cards_[i];
         float hv = card.hover.Step(int(i) == hover_, c.now);
@@ -329,7 +376,7 @@ void WindowPreview::Paint(Canvas& c)
         float ty = card.rect.top + kCardPad, cy = ty + kTitleH / 2 - 2;
         float textLeft = card.rect.left + kCardPad + 2;
         if (!icon_.Empty()) {
-            c.Image(L"preview|" + key_, icon_, D2D1::RectF(textLeft, cy - 8, textLeft + 16, cy + 8));
+            c.Image(iconKey, icon_, D2D1::RectF(textLeft, cy - 8, textLeft + 16, cy + 8));
             textLeft += 22;
         }
         float textRight = card.rect.right - kCardPad - (hv > 0.01f ? 28 : 2);
@@ -346,7 +393,7 @@ void WindowPreview::Paint(Canvas& c)
             float ic = std::min(48.f, (card.image.bottom - card.image.top) * 0.5f), mx = (card.image.left + card.image.right) / 2,
                   my = (card.image.top + card.image.bottom) / 2;
             if (!icon_.Empty())
-                c.Image(L"preview|" + key_, icon_, D2D1::RectF(mx - ic / 2, my - ic / 2, mx + ic / 2, my + ic / 2), 0.9f);
+                c.Image(iconKey, icon_, D2D1::RectF(mx - ic / 2, my - ic / 2, mx + ic / 2, my + ic / 2), 0.9f);
         }
     }
     UpdateThumbs();

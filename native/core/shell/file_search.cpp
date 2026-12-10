@@ -30,6 +30,7 @@ namespace {
 constexpr DWORD kPipeConnectTimeoutMs = 2500;
 constexpr DWORD kPipeQueryTimeoutMs = 5000;
 constexpr DWORD kServiceProbeIntervalMs = 3000;
+constexpr std::array<DWORD, 4> kMonitorBackoffMs = {3000, 15000, 30000, 60000};
 constexpr DWORD kServiceInstallWaitMs = 60000;
 
 struct ScopedWinHandle {
@@ -224,6 +225,8 @@ struct FileSearch::Impl {
     std::mutex lifecycleMutex;
     bool started = false;
     ScopedWinHandle stopEvent;
+    ScopedWinHandle monitorWakeEvent;
+    std::atomic<bool> monitorResetBackoff{false};
 
     // Service pipe state (guarded by pipeMutex).
     std::mutex pipeMutex;
@@ -278,6 +281,14 @@ struct FileSearch::Impl {
           effectiveBundledIndexerPath(options.bundledIndexerExePath.empty() ? DefaultBundledIndexerPath() : options.bundledIndexerExePath),
           userProfileDir(CurrentUserProfileDir())
     {
+    }
+
+    void WakeMonitor(bool resetBackoff = true)
+    {
+        if (resetBackoff)
+            monitorResetBackoff.store(true, std::memory_order_release);
+        if (monitorWakeEvent.Valid())
+            SetEvent(monitorWakeEvent.handle);
     }
 
     void ResetPipeLocked()
@@ -343,24 +354,27 @@ struct FileSearch::Impl {
 
     bool ProbeServiceLocked(atrium::index::StatusReplyMsg& replyOut)
     {
-        if (!EnsureConnectedWithHelloLocked())
-            return false;
+        const bool hadExistingPipe = servicePipe.Valid();
+        for (int attempt = 0; attempt < (hadExistingPipe ? 2 : 1); ++attempt) {
+            if (!EnsureConnectedWithHelloLocked())
+                return false;
 
-        std::vector<uint8_t> req;
-        std::vector<uint8_t> rep;
-        if (!atrium::index::EncodeStatusRequest(req))
-            return false;
+            std::vector<uint8_t> req;
+            std::vector<uint8_t> rep;
+            if (!atrium::index::EncodeStatusRequest(req))
+                return false;
 
-        OVERLAPPED ov{};
-        ov.hEvent = pipeIoEvent.handle;
-        if (atrium::index::SendPipeMessage(servicePipe.handle, ov, stopEvent.handle, kPipeConnectTimeoutMs, req) &&
-            atrium::index::ReceivePipeMessage(servicePipe.handle, ov, stopEvent.handle, kPipeConnectTimeoutMs, rep) &&
-            atrium::index::DecodeStatusReply(rep.data(), rep.size(), replyOut)) {
-            serverProtocol = replyOut.protocolVersion;
-            return true;
+            OVERLAPPED ov{};
+            ov.hEvent = pipeIoEvent.handle;
+            if (atrium::index::SendPipeMessage(servicePipe.handle, ov, stopEvent.handle, kPipeConnectTimeoutMs, req) &&
+                atrium::index::ReceivePipeMessage(servicePipe.handle, ov, stopEvent.handle, kPipeConnectTimeoutMs, rep) &&
+                atrium::index::DecodeStatusReply(rep.data(), rep.size(), replyOut)) {
+                serverProtocol = replyOut.protocolVersion;
+                return true;
+            }
+
+            ResetPipeLocked();
         }
-
-        ResetPipeLocked();
         return false;
     }
 
@@ -404,6 +418,7 @@ struct FileSearch::Impl {
                 return true;
             }
             ResetPipeLocked();
+            WakeMonitor();
         }
         return false;
     }
@@ -422,8 +437,10 @@ struct FileSearch::Impl {
             return;
         OVERLAPPED ov{};
         ov.hEvent = pipeIoEvent.handle;
-        if (!atrium::index::SendPipeMessage(servicePipe.handle, ov, stopEvent.handle, kPipeConnectTimeoutMs, openedBytes))
+        if (!atrium::index::SendPipeMessage(servicePipe.handle, ov, stopEvent.handle, kPipeConnectTimeoutMs, openedBytes)) {
             ResetPipeLocked();
+            WakeMonitor();
+        }
     }
 
     void QueryFallback(const PendingQuery& req, std::vector<Result>& out) const
@@ -578,6 +595,7 @@ struct FileSearch::Impl {
 
     void RunMonitorLoop()
     {
+        size_t idleStreak = 0;
         while (WaitForSingleObject(stopEvent.handle, 0) == WAIT_TIMEOUT) {
             atrium::index::StatusReplyMsg svcStatus{};
             bool connected = false;
@@ -586,13 +604,15 @@ struct FileSearch::Impl {
                 connected = ProbeServiceLocked(svcStatus);
             }
 
+            bool activeIndexing = false;
             if (connected) {
                 const uint32_t localBuild = ReadBundledIndexerBuild();
+                activeIndexing = (svcStatus.state == atrium::index::IndexerState::Indexing);
                 {
                     std::lock_guard lock(statusMutex);
                     status.serviceInstalled = true;
                     status.serviceRunning = true;
-                    status.indexing = (svcStatus.state == atrium::index::IndexerState::Indexing);
+                    status.indexing = activeIndexing;
                     status.files = svcStatus.files;
                     status.source = Source::Service;
                     status.serviceBuild = svcStatus.serviceBuild;
@@ -614,8 +634,20 @@ struct FileSearch::Impl {
                 UpdateFallbackStatus();
             }
 
-            if (WaitForSingleObject(stopEvent.handle, kServiceProbeIntervalMs) != WAIT_TIMEOUT)
+            if (activeIndexing || monitorResetBackoff.exchange(false, std::memory_order_acq_rel))
+                idleStreak = 0;
+
+            const DWORD waitMs = activeIndexing ? kServiceProbeIntervalMs : kMonitorBackoffMs[std::min(idleStreak, kMonitorBackoffMs.size() - 1)];
+            if (!activeIndexing && idleStreak + 1 < kMonitorBackoffMs.size())
+                ++idleStreak;
+
+            HANDLE handles[2] = {stopEvent.handle, monitorWakeEvent.handle};
+            const DWORD handleCount = monitorWakeEvent.Valid() ? 2u : 1u;
+            const DWORD waited = WaitForMultipleObjects(handleCount, handles, FALSE, waitMs);
+            if (waited == WAIT_OBJECT_0 || waited == WAIT_FAILED)
                 break;
+            if (waited == WAIT_OBJECT_0 + 1)
+                idleStreak = 0;
         }
     }
 
@@ -697,8 +729,13 @@ void FileSearch::Start()
     if (impl_->started)
         return;
     impl_->stopEvent.Reset(CreateEventW(nullptr, TRUE, FALSE, nullptr));
-    if (!impl_->stopEvent.Valid())
+    impl_->monitorWakeEvent.Reset(CreateEventW(nullptr, FALSE, FALSE, nullptr));
+    if (!impl_->stopEvent.Valid() || !impl_->monitorWakeEvent.Valid()) {
+        impl_->stopEvent.Reset();
+        impl_->monitorWakeEvent.Reset();
         return;
+    }
+    impl_->monitorResetBackoff.store(false, std::memory_order_release);
     {
         std::lock_guard qLock(impl_->queryMutex);
         impl_->queryStop = false;
@@ -734,6 +771,7 @@ void FileSearch::Stop()
         impl_->pipeIoEvent.Reset();
     }
     impl_->stopEvent.Reset();
+    impl_->monitorWakeEvent.Reset();
     impl_->started = false;
 }
 
@@ -748,6 +786,7 @@ uint32_t FileSearch::Query(std::wstring text, size_t maxResults, bool sortNewest
         impl_->completedResults.clear();
     }
     impl_->queryCv.notify_one();
+    impl_->WakeMonitor();
     return id;
 }
 

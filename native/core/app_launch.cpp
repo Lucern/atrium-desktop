@@ -15,39 +15,13 @@
 
 #include <shellapi.h>
 
-#include <cerrno>
 #include <chrono>
-#include <cwchar>
 #include <thread>
 #include <vector>
 
 namespace atrium {
 
 namespace {
-
-uint64_t ParseGuardGenerationFromCommandLine()
-{
-    int count = 0;
-    auto* argv = CommandLineToArgvW(GetCommandLineW(), &count);
-    if (!argv)
-        return 0;
-    uint64_t generation = 0;
-    for (int i = 1; i + 1 < count; ++i) {
-        if (wcscmp(argv[i], L"--guard-gen") != 0)
-            continue;
-        const wchar_t* s = argv[i + 1];
-        if (s[0] >= L'0' && s[0] <= L'9') {
-            wchar_t* end = nullptr;
-            errno = 0;
-            const unsigned long long val = std::wcstoull(s, &end, 10);
-            if (errno == 0 && end != s && *end == L'\0')
-                generation = static_cast<uint64_t>(val);
-        }
-        break;
-    }
-    LocalFree(static_cast<HLOCAL>(argv));
-    return generation;
-}
 
 struct AtriumWindowInfo {
     DWORD pid = 0;
@@ -176,13 +150,7 @@ void OpenSettingsImpl(const wchar_t* page, bool showErrorUi)
 
 } // namespace
 
-std::wstring ExeDir()
-{
-    wchar_t path[MAX_PATH];
-    GetModuleFileNameW(nullptr, path, MAX_PATH);
-    std::wstring p(path);
-    return p.substr(0, p.find_last_of(L'\\'));
-}
+std::wstring ExeDir() { return ParentDirectoryPath(ModulePath()); }
 
 // page: the settings app opens on it ("widgets"); an open window just comes to the front.
 void OpenSettings(const wchar_t* page) { OpenSettingsImpl(page, true); }
@@ -218,7 +186,7 @@ std::optional<int> HandleLaunchCommand(const CoreLaunchOptions& launch, HINSTANC
                                    launch.desktopAgentNonce.empty() ? nullptr : launch.desktopAgentNonce.c_str()) :
                    1;
     if (launch.guard)
-        return launch.guardPid ? RunGuard(launch.guardPid, kHostClass, ParseGuardGenerationFromCommandLine()) : 1;
+        return launch.guardPid ? RunGuard(launch.guardPid, kHostClass, launch.guardGeneration) : 1;
     if (!launch.exitRequested)
         return std::nullopt;
     const std::wstring selfExe = ModulePath();

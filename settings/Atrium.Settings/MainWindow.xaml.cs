@@ -155,7 +155,15 @@ public sealed partial class MainWindow : Window, IDisposable
             if (message == App.CloseForUninstallMessage) { _client.Dispose(); Close(); return IntPtr.Zero; }
             if (message == 0x02E0) UpdateWindowMinimumSize((uint)(wparam.ToUInt64() & 0xFFFF), lparam);
             if (message is 0x007E or 0x02E0 || (message == 0x001A && wparam.ToUInt64() == 0x002F))
-                DispatcherQueue.TryEnqueue(() => { RefreshDisplays(); UpdateWindowMinimumSize(); }); // hotplug, DPI or work-area changed
+            {
+                DispatcherQueue.TryEnqueue(() =>
+                {
+                    if (_updatesClosed || _session.Closed) return;
+                    RefreshDisplays();
+                    UpdateWindowMinimumSize();
+                }); // hotplug, DPI or work-area changed
+            }
+
             return DefSubclassProc(handle, message, wparam, lparam);
         };
         SetWindowSubclass(hwnd, _updateMessage, 1, UIntPtr.Zero);
@@ -166,6 +174,7 @@ public sealed partial class MainWindow : Window, IDisposable
             RemoveProp(hwnd, App.WindowProp);
             RemoveWindowSubclass(hwnd, _updateMessage, 1);
             UnsubscribeTheme();
+            UnsubscribeHero();
             _updateCheck?.Cancel();
             _updatesClosed = true;
             _session.Close();
@@ -252,9 +261,11 @@ public sealed partial class MainWindow : Window, IDisposable
         RemoveProp(WinRT.Interop.WindowNative.GetWindowHandle(this), App.WindowProp);
         _updatesClosed = true;
         UnsubscribeTheme();
+        UnsubscribeHero();
         _session.Close();
         _updateCheck?.Cancel();
         _downloadTimer?.Stop();
+        _reconnectTimer?.Stop();
         _settingsWatcher?.Dispose();
         _settingsWatcher = null;
         _widgetWatcher?.Dispose();
@@ -661,34 +672,66 @@ public sealed partial class MainWindow : Window, IDisposable
 
     private async void FlashSaved()
     {
-        int id = ++_flashId;
-        DirtyText.Text = Loc.T("Saved");
-        DirtyDot.Fill = new SolidColorBrush(Color.FromArgb(255, 0x30, 0xD1, 0x58));
-        RevertButton.Visibility = SaveButton.Visibility = Visibility.Collapsed;
-        ShowSaveBar(true);
-        await Task.Delay(1600);
-        if (id == _flashId) ShowSaveBar(false);
+        try
+        {
+            if (_updatesClosed || _session.Closed) return;
+            int id = ++_flashId;
+            DirtyText.Text = Loc.T("Saved");
+            DirtyDot.Fill = new SolidColorBrush(Color.FromArgb(255, 0x30, 0xD1, 0x58));
+            RevertButton.Visibility = SaveButton.Visibility = Visibility.Collapsed;
+            ShowSaveBar(true);
+            await Task.Delay(1600);
+            if (_updatesClosed || _session.Closed) return;
+            if (id == _flashId) ShowSaveBar(false);
+        }
+        catch (Exception ex)
+        {
+            App.LogCrash(ex);
+        }
     }
 
     // At most one preview in flight; the newest state is sent when it returns,
     // so dragging a slider never queues up stale frames.
     private async void SchedulePreview()
     {
-        if (!_session.Initialized || !_client.Connected || _updatesClosed || _session.HasPinOverflow) return;
+        if (!_session.Initialized || !_client.Connected || _updatesClosed || _session.Closed || _session.HasPinOverflow) return;
         if (_previewBusy) { _previewPending = true; return; }
         _previewBusy = true;
-        do
+        try
         {
-            _previewPending = false;
-            if (!_session.Initialized || _session.HasPinOverflow) break;
-            await _client.PreviewAsync(CurrentSettings.Clone());
-            await Task.Delay(16);
-        } while (_previewPending && _session.Initialized && !_updatesClosed && !_session.HasPinOverflow);
-        _previewBusy = false;
-        if (!_updatesClosed && !_client.Connected) ShowStatus(false);
+            do
+            {
+                _previewPending = false;
+                if (!_session.Initialized || _updatesClosed || _session.Closed || _session.HasPinOverflow) break;
+                await _client.PreviewAsync(CurrentSettings.Clone());
+                if (_updatesClosed || _session.Closed) return;
+                await Task.Delay(16);
+                if (_updatesClosed || _session.Closed) return;
+            } while (_previewPending && _session.Initialized && !_updatesClosed && !_session.Closed && !_session.HasPinOverflow);
+        }
+        catch (Exception ex)
+        {
+            App.LogCrash(ex);
+        }
+        finally
+        {
+            _previewBusy = false;
+        }
+        if (!_updatesClosed && !_session.Closed && !_client.Connected) ShowStatus(false);
     }
 
-    private async void OnSave(object sender, RoutedEventArgs e) { if (_session.Initialized && _saveTask == null) await SaveAsync(); }
+    private async void OnSave(object sender, RoutedEventArgs e)
+    {
+        try
+        {
+            if (_updatesClosed || _session.Closed) return;
+            if (_session.Initialized && _saveTask == null) await SaveAsync();
+        }
+        catch (Exception ex)
+        {
+            App.LogCrash(ex);
+        }
+    }
 
     private async Task<bool> SaveAsync()
     {
@@ -757,10 +800,18 @@ public sealed partial class MainWindow : Window, IDisposable
 
     private async void OnRevert(object sender, RoutedEventArgs e)
     {
-        if (!_session.Initialized) return;
-        _session.Revert(); Status.IsOpen = false;
-        LoadIntoControls(); UpdateButtons();
-        await _client.CancelAsync();
+        try
+        {
+            if (_updatesClosed || _session.Closed || !_session.Initialized) return;
+            _session.Revert(); Status.IsOpen = false;
+            LoadIntoControls(); UpdateButtons();
+            await _client.CancelAsync();
+            if (_updatesClosed || _session.Closed) return;
+        }
+        catch (Exception ex)
+        {
+            App.LogCrash(ex);
+        }
     }
 
     // A group's "restore defaults": its parameters (and what goes with them) back to the defaults.

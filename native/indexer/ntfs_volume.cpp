@@ -469,6 +469,70 @@ bool QueryUsnJournal(HANDLE volumeHandle, UsnJournalInfo& infoOut, DWORD* errorO
     return true;
 }
 
+bool QueryUsnJournal(HANDLE volumeHandle, OVERLAPPED& ov, HANDLE stopEvent, UsnJournalInfo& infoOut, DWORD* errorOut)
+{
+    if (errorOut)
+        *errorOut = ERROR_SUCCESS;
+    if (volumeHandle == INVALID_HANDLE_VALUE || volumeHandle == nullptr || ov.hEvent == nullptr) {
+        if (errorOut)
+            *errorOut = ERROR_INVALID_PARAMETER;
+        return false;
+    }
+    if (IsStopSignaled(stopEvent)) {
+        if (errorOut)
+            *errorOut = ERROR_OPERATION_ABORTED;
+        return false;
+    }
+
+    HANDLE ev = ov.hEvent;
+    ov = {};
+    ov.hEvent = ev;
+    ResetEvent(ev);
+
+    USN_JOURNAL_DATA_V0 data{};
+    DWORD bytes = 0;
+    if (!DeviceIoControl(volumeHandle, FSCTL_QUERY_USN_JOURNAL, nullptr, 0, &data, sizeof(data), nullptr, &ov)) {
+        const DWORD err = GetLastError();
+        if (err != ERROR_IO_PENDING) {
+            if (errorOut)
+                *errorOut = err;
+            return false;
+        }
+        HANDLE handles[2] = {ev, stopEvent};
+        const DWORD count = stopEvent != nullptr ? 2u : 1u;
+        const DWORD wait = WaitForMultipleObjects(count, handles, FALSE, INFINITE);
+        if (wait != WAIT_OBJECT_0) {
+            CancelIoEx(volumeHandle, &ov);
+            GetOverlappedResult(volumeHandle, &ov, &bytes, TRUE);
+            if (errorOut)
+                *errorOut = (wait == WAIT_OBJECT_0 + 1) ? ERROR_OPERATION_ABORTED : GetLastError();
+            return false;
+        }
+        if (!GetOverlappedResult(volumeHandle, &ov, &bytes, FALSE)) {
+            if (errorOut)
+                *errorOut = GetLastError();
+            return false;
+        }
+    } else if (!GetOverlappedResult(volumeHandle, &ov, &bytes, FALSE)) {
+        if (errorOut)
+            *errorOut = GetLastError();
+        return false;
+    }
+
+    if (bytes < sizeof(data)) {
+        if (errorOut)
+            *errorOut = ERROR_INVALID_DATA;
+        return false;
+    }
+
+    infoOut.journalId = data.UsnJournalID;
+    infoOut.firstUsn = data.FirstUsn;
+    infoOut.nextUsn = data.NextUsn;
+    infoOut.lowestValidUsn = data.LowestValidUsn;
+    infoOut.maxUsn = data.MaxUsn;
+    return true;
+}
+
 bool CreateUsnJournal(wchar_t driveLetter, uint64_t maxSizeBytes, uint64_t allocDeltaBytes, DWORD* errorOut)
 {
     const std::wstring devicePath = VolumeDevicePath(driveLetter);

@@ -437,9 +437,10 @@ void Notifications::Activate(uint64_t id)
     auto it = std::ranges::find_if(notices_, [&](const Notice& n) { return n.id == id; });
     if (it == notices_.end())
         return;
-    const Notice& n = *it;
-    bool ok = onActivate ? onActivate(n) : false;
-    Log(L"notify: activated %llu action '%s' %s", n.id, n.action.c_str(), ok ? L"ok" : L"failed");
+    Notice n = *it;
+    const bool ok = onActivate ? onActivate(n) : false;
+    const std::wstring action = std::move(n.action);
+    Log(L"notify: activated %llu action '%s' %s", n.id, action.c_str(), ok ? L"ok" : L"failed");
     HidePopup(L"activated");
     if (center_.surface->Visible()) {
         center_.surface->Hide();

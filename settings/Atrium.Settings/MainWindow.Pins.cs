@@ -261,50 +261,66 @@ public sealed partial class MainWindow
 
     private async void OnAddPin(object sender, RoutedEventArgs e)
     {
-        var button = (Button)sender;
-        button.IsEnabled = false;
-        List<PickedApp>? picked;
-        try { picked = await _client.PickAppsAsync("dock"); }
-        finally { if (!_updatesClosed && !_session.Closed) button.IsEnabled = true; }
-        if (_updatesClosed || _session.Closed) return;
-        PinVm? lastAdded = null;
-        bool limitHit = false;
-        foreach (var app in picked ?? [])
+        try
         {
-            var pin = app.Pin;
-            if (_pinVms.Any(vm => SamePinnedAppIdentity(vm.Pin, pin))) continue;
-            if (_pinVms.Count >= SettingsSession.MaxPins)
+            if (_updatesClosed || _session.Closed) return;
+            var button = (Button)sender;
+            button.IsEnabled = false;
+            List<PickedApp>? picked;
+            try { picked = await _client.PickAppsAsync("dock"); }
+            finally { if (!_updatesClosed && !_session.Closed) button.IsEnabled = true; }
+            if (_updatesClosed || _session.Closed) return;
+            PinVm? lastAdded = null;
+            bool limitHit = false;
+            foreach (var app in picked ?? [])
             {
-                limitHit = true;
-                break;
+                var pin = app.Pin;
+                if (_pinVms.Any(vm => SamePinnedAppIdentity(vm.Pin, pin))) continue;
+                if (_pinVms.Count >= SettingsSession.MaxPins)
+                {
+                    limitHit = true;
+                    break;
+                }
+                var vm = new PinVm(this, pin);
+                _pinVms.Add(vm);
+                _ = LoadIconAsync(vm);
+                lastAdded = vm;
             }
-            var vm = new PinVm(this, pin);
-            _pinVms.Add(vm);
-            _ = LoadIconAsync(vm);
-            lastAdded = vm;
+            if (limitHit)
+                ShowMessage(InfoBarSeverity.Warning, Loc.T("Pinned apps limit reached"), Loc.T("You can pin at most 64 apps."));
+            if (lastAdded == null) return;
+            SyncPins();
+            FocusPinButton(lastAdded, "remove");
+            MainDock.List.ScrollIntoView(lastAdded);
+            Changed();
         }
-        if (limitHit)
-            ShowMessage(InfoBarSeverity.Warning, Loc.T("Pinned apps limit reached"), Loc.T("You can pin at most 64 apps."));
-        if (lastAdded == null) return;
-        SyncPins();
-        FocusPinButton(lastAdded, "remove");
-        MainDock.List.ScrollIntoView(lastAdded);
-        Changed();
+        catch (Exception ex)
+        {
+            App.LogCrash(ex);
+        }
     }
 
     private async void OnImportPins(object sender, RoutedEventArgs e)
     {
-        var dialog = new ContentDialog
+        try
         {
-            Title = Loc.T("Import Windows taskbar pins?"),
-            Content = Loc.T("The current pinned list will be replaced by the apps pinned to the Windows taskbar."),
-            PrimaryButtonText = Loc.T("Replace"),
-            CloseButtonText = Loc.T("Cancel"),
-            DefaultButton = ContentDialogButton.Close,
-        };
-        if (await AskAsync(dialog) != ContentDialogResult.Primary) return;
-        CurrentSettings.Pins = CoreClient.ImportTaskbarPins();
-        RebuildPins();
-        Changed();
+            if (_updatesClosed || _session.Closed) return;
+            var dialog = new ContentDialog
+            {
+                Title = Loc.T("Import Windows taskbar pins?"),
+                Content = Loc.T("The current pinned list will be replaced by the apps pinned to the Windows taskbar."),
+                PrimaryButtonText = Loc.T("Replace"),
+                CloseButtonText = Loc.T("Cancel"),
+                DefaultButton = ContentDialogButton.Close,
+            };
+            if (await AskAsync(dialog) != ContentDialogResult.Primary || _updatesClosed || _session.Closed) return;
+            CurrentSettings.Pins = CoreClient.ImportTaskbarPins();
+            RebuildPins();
+            Changed();
+        }
+        catch (Exception ex)
+        {
+            App.LogCrash(ex);
+        }
     }
 }

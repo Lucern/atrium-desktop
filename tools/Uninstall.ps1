@@ -278,9 +278,18 @@ try {
             if (!$quit.WaitForExit(15000) -or $quit.ExitCode -ne 0) { throw 'Atrium 未能退出，请关闭后重试。' }
         } finally { $quit.Dispose() }
     }
+    $appKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\Atrium'
+    $registeredLocation = (Get-ItemProperty -LiteralPath $appKey -ErrorAction SilentlyContinue).InstallLocation
+    $normalizedRegistered = ''
+    if (![string]::IsNullOrWhiteSpace($registeredLocation)) {
+        try { $normalizedRegistered = [IO.Path]::GetFullPath($registeredLocation).TrimEnd('\') }
+        catch { $normalizedRegistered = $registeredLocation.TrimEnd('\') }
+    }
+    $ownsSharedInstall = [string]::IsNullOrWhiteSpace($normalizedRegistered) -or
+        [string]::Equals($normalizedRegistered, $installRoot, [StringComparison]::OrdinalIgnoreCase)
     $indexerExe = Join-Path $installRoot 'AtriumIndexer.exe'
     $indexerService = Get-Service -Name 'AtriumIndexer' -ErrorAction SilentlyContinue
-    if ($indexerService -and (Test-Path -LiteralPath $indexerExe -PathType Leaf)) {
+    if ($ownsSharedInstall -and $indexerService -and (Test-Path -LiteralPath $indexerExe -PathType Leaf)) {
         $isAdmin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole(
             [Security.Principal.WindowsBuiltInRole]::Administrator)
         $uninstArgs = @{ FilePath = $indexerExe; ArgumentList = '--uninstall'; WindowStyle = 'Hidden'; PassThru = $true }
@@ -306,7 +315,8 @@ try {
     }
     $taskName = 'Atrium Startup-' + [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
     $task = Get-ScheduledTask -TaskPath '\' -TaskName $taskName -ErrorAction SilentlyContinue
-    if ($task -and $task.Actions[0].Execute.Trim('"') -eq $coreExe) {
+    if ($task -and $task.Actions.Count -gt 0 -and $task.Actions[0].Execute -and
+        $task.Actions[0].Execute.Trim('"') -eq $coreExe) {
         Unregister-ScheduledTask -TaskPath '\' -TaskName $taskName -Confirm:$false
     }
     $runKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
@@ -324,8 +334,8 @@ try {
             try { [IO.Directory]::Delete($dir.FullName, $false) } catch { }
         }
     }
-    $appKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\Atrium'
-    if ((Get-ItemProperty -LiteralPath $appKey -ErrorAction SilentlyContinue).InstallLocation -eq $installRoot) {
+    if (![string]::IsNullOrWhiteSpace($normalizedRegistered) -and
+        [string]::Equals($normalizedRegistered, $installRoot, [StringComparison]::OrdinalIgnoreCase)) {
         Remove-Item -LiteralPath $appKey -Recurse -Force
     }
     # Leave any files the user added to the application folder.

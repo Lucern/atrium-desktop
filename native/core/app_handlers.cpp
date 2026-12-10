@@ -205,18 +205,31 @@ std::map<DWORD, ULONGLONG>& RecentQqFlashes()
     return flashes;
 }
 
-DWORD ParseQqKeyPid(std::wstring_view key)
+bool IsPidAlive(DWORD pid)
 {
-    const size_t pos = key.rfind(L"#pid:");
-    if (pos == std::wstring_view::npos || pos + 5 >= key.size())
-        return 0;
-    DWORD pid = 0;
-    for (size_t i = pos + 5; i < key.size(); ++i) {
-        if (key[i] < L'0' || key[i] > L'9')
-            return 0;
-        pid = pid * 10 + DWORD(key[i] - L'0');
+    if (pid == 0)
+        return true;
+    HANDLE proc = OpenProcess(SYNCHRONIZE, FALSE, pid);
+    if (!proc)
+        return GetLastError() == ERROR_ACCESS_DENIED;
+    const bool alive = WaitForSingleObject(proc, 0) == WAIT_TIMEOUT;
+    CloseHandle(proc);
+    return alive;
+}
+
+void PruneDeadMessengerPids(ULONGLONG now)
+{
+    auto& flashes = RecentQqFlashes();
+    for (auto it = flashes.begin(); it != flashes.end();)
+        it = (now - it->second > 30000 || !IsPidAlive(it->first)) ? flashes.erase(it) : std::next(it);
+    for (auto it = g_app.messengerSources.begin(); it != g_app.messengerSources.end();) {
+        if (it->first.second != 0 && !IsPidAlive(it->first.second)) {
+            g_app.alerts.Cancel(it->first.first, it->first.second);
+            it = g_app.messengerSources.erase(it);
+        } else {
+            ++it;
+        }
     }
-    return pid;
 }
 
 std::wstring QqAccountLabelFromTip(std::wstring_view tip)
@@ -281,13 +294,12 @@ void CollectQqTaskCandidates(std::vector<QqCandidate>& out, const std::map<DWORD
         return;
     for (const TaskItem& t : g_app.tasks->Snapshot()) {
         const PinnedApp pin = g_app.tasks->PinFor(t.key);
-        const size_t pidTag = t.key.rfind(L"#pid:");
-        const std::wstring baseKey = pidTag == std::wstring::npos ? t.key : t.key.substr(0, pidTag);
+        const std::wstring baseKey(StripTaskKeyPid(t.key));
         const bool isQq = MessengerOfProgram(baseKey) == Messenger::QQ || MessengerOfProgram(pin.path) == Messenger::QQ ||
                           (!t.windows.empty() && MessengerOfProgram(ProgramOf(t.windows.front())) == Messenger::QQ);
         if (!isQq)
             continue;
-        if (const DWORD keyPid = ParseQqKeyPid(t.key); keyPid != 0) {
+        if (const DWORD keyPid = ParseTaskKeyPid(t.key); keyPid != 0) {
             QqCandidate& c = UpsertQqCandidate(out, recent, keyPid);
             if (c.windowTitle.empty())
                 c.windowTitle = t.name;
@@ -622,6 +634,12 @@ bool HandleHostTimer(HWND h, WPARAM w)
             ApplyShellSettings(g_app.displaySettings);
         if (g_app.chrome)
             g_app.chrome->Enforce();
+        static ULONGLONG lastPruneAt = 0;
+        const ULONGLONG now = GetTickCount64();
+        if ((!g_app.messengerSources.empty() || !RecentQqFlashes().empty()) && now - lastPruneAt >= 30000) {
+            lastPruneAt = now;
+            PruneDeadMessengerPids(now);
+        }
         SyncGamePause(false, true);
         return true;
     }
@@ -677,6 +695,7 @@ void HandlePowerBroadcast(WPARAM w, LPARAM l)
 
 void HandleDisplayOrDpiMessage(HWND h)
 {
+    InvalidateCachedDisplays();
     if (!g_app.displaysReady)
         return;
     if (g_app.gamePause.paused) {
@@ -695,6 +714,7 @@ void HandleDisplayOrDpiMessage(HWND h)
 void HandleSettingChangeMessage(WPARAM w)
 {
     if (w == SPI_SETWORKAREA && g_app.displaysReady) {
+        InvalidateCachedDisplays();
         if (g_app.gamePause.paused) {
             g_app.displayChangedWhilePaused = true;
             return;
@@ -722,11 +742,14 @@ void HandleEndSessionMessage(WPARAM w)
 
 void HandleDestroyMessage()
 {
+    g_app.openSettingsQueue.DetachAndClear();
     if (g_app.brightnessNotify)
         UnregisterPowerSettingNotification(g_app.brightnessNotify);
     if (g_app.usbNotify)
         UnregisterDeviceNotification(g_app.usbNotify);
-    RemoveTrayIcon(), PostQuitMessage(0);
+    RemoveTrayIcon();
+    g_app.host = nullptr;
+    PostQuitMessage(0);
 }
 
 } // namespace
@@ -836,7 +859,14 @@ bool HandleUiAndStatusMessage(HWND h, UINT m, WPARAM w, LPARAM l, LRESULT& resul
     switch (m) {
     case WM_UPDATE_READY: HandleUpdateReadyMessage(); return true;
     case WM_TRAY: HandleTrayCallback(w, l); return true;
-    case WM_OPEN_SETTINGS: OpenSettings(); return true;
+    case WM_OPEN_SETTINGS:
+    case WM_OPEN_SETTINGS_QUEUED:
+        return DispatchOpenSettingsMessage(m, g_app.openSettingsQueue, [](bool quiet, const wchar_t* target) {
+            if (quiet)
+                OpenSettingsQuiet(target);
+            else
+                OpenSettings(target);
+        });
     case WM_IME_STATE:
         if (auto sample = TakePosted<ImeWatcher::Sample>(l))
             OnImeSample(*sample);

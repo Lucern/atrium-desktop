@@ -111,6 +111,7 @@ private:
         HWND hwnd; // frame/ink records leave with the layer, including device resets
         std::unique_ptr<GlassRenderer> renderer;
         unsigned pop = 0;
+        bool popOpen = true;
         bool ready = false;   // presented once (the popup was told)
         unsigned shown = 0;   // GlassPanel::shown that `ready` was for
         unsigned presentedGen = 0;

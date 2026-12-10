@@ -149,7 +149,7 @@ private:
     void Paint(Widget& w, Canvas& c);
     void StepBars(Widget& w, Canvas& c); // a music widget's bars, a frame on
     static float GlideScroll(Widget& w, Canvas& c);
-    static void PaintShadow(Canvas& c, D2D1_RECT_F face);
+    static void PaintShadow(Widget& w, Canvas& c, D2D1_RECT_F face);
     // Notes and reminders: a click starts typing, keys edit, losing the focus ends it.
     void Click(Widget& w, POINT content);
     void StartEdit(Widget& w, int item);
@@ -180,6 +180,7 @@ private:
     void UpdateSources();          // the media session and the desktop read only while their widgets show
     bool ActivateHit(Widget& w);   // a music widget's control, an organizer's item or filter: true when one was hit
 
+    friend struct DesktopWidgetsTestAccess;
     struct PhotoJob {
         std::wstring current;
         bool another = false;
@@ -229,6 +230,7 @@ private:
     bool photoStop_ = false;
     std::thread photoWorker_;
     bool restackPosted_ = false;
+    bool safetyDirty_ = false;
     bool wasShowDesktop_ = false;
     int restackFollowupStage_ = 0;
     ULONGLONG lastRestackLog_ = 0;

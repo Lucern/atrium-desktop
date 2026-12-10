@@ -10,6 +10,7 @@
 
 #include <imm.h>
 #include <sddl.h>
+#include <shlobj.h>
 #include <windowsx.h>
 #define SECURITY_WIN32
 #include <security.h>
@@ -23,6 +24,45 @@ namespace atrium {
 namespace {
 
 using namespace start_menu_detail;
+
+struct LoadedAccount {
+    std::wstring name;
+    IconImage avatar;
+};
+
+LoadedAccount ReadAccountDetails()
+{
+    LoadedAccount out;
+    wchar_t buf[256] = {};
+    ULONG n = 256;
+    if (GetUserNameExW(NameDisplay, buf, &n) && buf[0]) {
+        out.name = buf;
+    } else {
+        DWORD m = 256;
+        if (GetUserNameW(buf, &m))
+            out.name = buf;
+    }
+    // The account picture Windows keeps for the user.
+    HANDLE token = nullptr;
+    if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &token))
+        return out;
+    BYTE info[256];
+    DWORD len = 0;
+    LPWSTR sid = nullptr;
+    if (GetTokenInformation(token, TokenUser, info, sizeof(info), &len) && ConvertSidToStringSidW(reinterpret_cast<TOKEN_USER*>(info)->User.Sid, &sid)) {
+        const std::wstring key = std::wstring(L"SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\AccountPicture\\Users\\") + sid;
+        for (const wchar_t* value : {L"Image192", L"Image240", L"Image96", L"Image448"}) {
+            wchar_t path[MAX_PATH] = {};
+            DWORD size = sizeof(path);
+            if (RegGetValueW(HKEY_LOCAL_MACHINE, key.c_str(), value, RRF_RT_REG_SZ, nullptr, path, &size) == ERROR_SUCCESS &&
+                GetFileAttributesW(path) != INVALID_FILE_ATTRIBUTES && LoadShellImage(path, 96, out.avatar, true))
+                break;
+        }
+        LocalFree(sid);
+    }
+    CloseHandle(token);
+    return out;
+}
 
 } // namespace
 
@@ -43,7 +83,18 @@ StartMenu::StartMenu(HINSTANCE instance, TaskModel& tasks, AppCatalog& catalog)
         layout_.custom ? L"arranged by the user" : L"the Windows start menu's pins");
 }
 
-StartMenu::~StartMenu() { RemoveMouseWatcher(); }
+StartMenu::~StartMenu()
+{
+    RemoveMouseWatcher();
+    {
+        std::lock_guard g(workerMu_);
+        workerStop_ = true;
+        locationJobs_.clear();
+    }
+    workerCv_.notify_all();
+    if (worker_.joinable())
+        worker_.join();
+}
 
 void StartMenu::RemoveMouseWatcher()
 {
@@ -103,7 +154,7 @@ void StartMenu::SetHideLabels(bool on)
 
 void StartMenu::LoadAccount()
 {
-    if (!userName_.empty())
+    if (!userName_.empty() || accountLoading_ || accountLoaded_)
         return;
     // Screenshots and screen recordings: ATRIUM_PRIVACY=1 shows neither the
     // account's name and picture nor the network's name.
@@ -111,36 +162,100 @@ void StartMenu::LoadAccount()
     private_ = GetEnvironmentVariableW(L"ATRIUM_PRIVACY", privacy, 8) && privacy[0] == L'1';
     if (private_) {
         userName_ = Tr(L"User"); // 用户
+        accountLoaded_ = true;
         return;
     }
-    wchar_t buf[256] = {};
-    ULONG n = 256;
-    if (GetUserNameExW(NameDisplay, buf, &n) && buf[0]) {
-        userName_ = buf;
-    } else {
-        DWORD m = 256;
-        if (GetUserNameW(buf, &m))
-            userName_ = buf;
+    accountLoading_ = true;
+    {
+        std::lock_guard g(workerMu_);
+        if (workerStop_)
+            return;
+        accountRequested_ = true;
+        if (!worker_.joinable())
+            worker_ = std::thread([this] { WorkerLoop(); });
     }
-    // The account picture Windows keeps for the user.
-    HANDLE token = nullptr;
-    if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &token))
-        return;
-    BYTE info[256];
-    DWORD len = 0;
-    LPWSTR sid = nullptr;
-    if (GetTokenInformation(token, TokenUser, info, sizeof(info), &len) && ConvertSidToStringSidW(reinterpret_cast<TOKEN_USER*>(info)->User.Sid, &sid)) {
-        std::wstring key = std::wstring(L"SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\AccountPicture\\Users\\") + sid;
-        for (const wchar_t* value : {L"Image192", L"Image240", L"Image96", L"Image448"}) {
-            wchar_t path[MAX_PATH] = {};
-            DWORD size = sizeof(path);
-            if (RegGetValueW(HKEY_LOCAL_MACHINE, key.c_str(), value, RRF_RT_REG_SZ, nullptr, path, &size) == ERROR_SUCCESS &&
-                GetFileAttributesW(path) != INVALID_FILE_ATTRIBUTES && LoadShellImage(path, 96, avatar_, true))
-                break;
+    workerCv_.notify_one();
+}
+
+void StartMenu::TakeAccountResult()
+{
+    AccountResult res;
+    bool ready = false;
+    {
+        std::lock_guard g(workerMu_);
+        if (accountResultReady_) {
+            res = std::move(accountResult_);
+            accountResultReady_ = false;
+            ready = true;
         }
-        LocalFree(sid);
     }
-    CloseHandle(token);
+    accountLoading_ = false;
+    accountLoaded_ = true;
+    if (!ready)
+        return;
+    if (!res.name.empty())
+        userName_ = std::move(res.name);
+    if (!res.avatar.Empty()) {
+        surface_.ForgetImage(L"avatar");
+        avatar_ = std::move(res.avatar);
+    }
+    if (surface_.Visible())
+        surface_.Invalidate();
+}
+
+void StartMenu::QueueLocation(const CatalogApp& app)
+{
+    {
+        std::lock_guard g(workerMu_);
+        if (workerStop_)
+            return;
+        locationJobs_.push_back(app);
+        if (!worker_.joinable())
+            worker_ = std::thread([this] { WorkerLoop(); });
+    }
+    workerCv_.notify_one();
+}
+
+void StartMenu::WorkerLoop()
+{
+    const HRESULT com = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
+    for (;;) {
+        bool doAccount = false;
+        std::optional<CatalogApp> locApp;
+        {
+            std::unique_lock lock(workerMu_);
+            workerCv_.wait(lock, [this] { return workerStop_ || accountRequested_ || !locationJobs_.empty(); });
+            if (workerStop_)
+                break;
+            if (!locationJobs_.empty()) {
+                locApp = std::move(locationJobs_.front());
+                locationJobs_.pop_front();
+            } else if (accountRequested_) {
+                accountRequested_ = false;
+                doAccount = true;
+            }
+        }
+        if (locApp) {
+            if (const std::wstring path = AppCatalog::FileLocation(*locApp); !path.empty()) {
+                if (PIDLIST_ABSOLUTE item = ILCreateFromPathW(path.c_str())) {
+                    SHOpenFolderAndSelectItems(item, 0, nullptr, 0);
+                    ILFree(item);
+                }
+            }
+        } else if (doAccount) {
+            LoadedAccount loaded = ReadAccountDetails();
+            {
+                std::lock_guard g(workerMu_);
+                if (workerStop_)
+                    break;
+                accountResult_ = {std::move(loaded.name), std::move(loaded.avatar)};
+                accountResultReady_ = true;
+            }
+            PostMessageW(surface_.Hwnd(), WM_START_ACCOUNT, 0, 0);
+        }
+    }
+    if (SUCCEEDED(com))
+        CoUninitialize();
 }
 
 // ---- Opening, closing, contents ----
@@ -613,6 +728,10 @@ bool StartMenu::Message(UINT m, WPARAM w, LPARAM l, LRESULT& result)
     switch (m) {
     case WM_START_MOUSE_DOWN:
         HandleExternalMouseDown(l);
+        result = 0;
+        return true;
+    case WM_START_ACCOUNT:
+        TakeAccountResult();
         result = 0;
         return true;
     case WM_ACTIVATE:

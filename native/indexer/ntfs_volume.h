@@ -77,6 +77,7 @@ bool QueryVolumeSerial(wchar_t driveLetter, uint32_t& serialOut, DWORD* errorOut
 bool QueryVolumeRootFrn(wchar_t driveLetter, uint64_t& rootFrnOut, DWORD* errorOut = nullptr);
 HANDLE OpenNtfsVolumeRead(wchar_t driveLetter, bool overlapped, DWORD* errorOut = nullptr);
 bool QueryUsnJournal(HANDLE volumeHandle, UsnJournalInfo& infoOut, DWORD* errorOut = nullptr);
+bool QueryUsnJournal(HANDLE volumeHandle, OVERLAPPED& ov, HANDLE stopEvent, UsnJournalInfo& infoOut, DWORD* errorOut = nullptr);
 bool CreateUsnJournal(wchar_t driveLetter, uint64_t maxSizeBytes = 32ULL << 20, uint64_t allocDeltaBytes = 4ULL << 20, DWORD* errorOut = nullptr);
 
 // Bounds-checked parser for USN_RECORD_V2 and USN_RECORD_V3 records in a raw kernel buffer.

@@ -7,6 +7,7 @@
 #include <dbghelp.h>
 
 #include <atomic>
+#include <csignal>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -88,10 +89,13 @@ HANDLE g_crashWorkerThread = nullptr;
 std::atomic<DWORD> g_crashWorkerThreadId{0};
 std::atomic<bool> g_crashWorkerStop{false};
 std::atomic<bool> g_inCrashHandler{false};
+using SignalHandler = void (*)(int);
+
 LPTOP_LEVEL_EXCEPTION_FILTER g_prevUnhandledFilter = nullptr;
 std::terminate_handler g_prevTerminateHandler = nullptr;
 _invalid_parameter_handler g_prevInvalidParamHandler = nullptr;
 _purecall_handler g_prevPurecallHandler = nullptr;
+SignalHandler g_prevSigabrtHandler = nullptr;
 CrashRequest g_crashRequest{};
 wchar_t g_crashSummary[4096]{};
 StandaloneDumpState g_standaloneDump{};
@@ -388,6 +392,8 @@ void InvalidParameterHandler(const wchar_t*, const wchar_t*, const wchar_t*, uns
 
 void PurecallHandler() { HandleNonSehFatal(L"crt-purecall", EXCEPTION_NONCONTINUABLE_EXCEPTION); }
 
+void AbortSignalHandler(int) { HandleNonSehFatal(L"crt-sigabrt", kFatalAppExitCode); }
+
 void ReleaseCrashWorkerResources()
 {
     CloseAndClear(g_crashWorkerThread);
@@ -421,10 +427,12 @@ void ShutdownCrashHandlersLocked()
     std::set_terminate(g_prevTerminateHandler);
     _set_invalid_parameter_handler(g_prevInvalidParamHandler);
     _set_purecall_handler(g_prevPurecallHandler);
+    std::signal(SIGABRT, (g_prevSigabrtHandler && g_prevSigabrtHandler != SIG_ERR) ? g_prevSigabrtHandler : SIG_DFL);
     g_prevUnhandledFilter = nullptr;
     g_prevTerminateHandler = nullptr;
     g_prevInvalidParamHandler = nullptr;
     g_prevPurecallHandler = nullptr;
+    g_prevSigabrtHandler = nullptr;
 
     g_handlerLifecycle.store(HandlerLifecycle::Stopping, std::memory_order_seq_cst);
     if (!DrainActiveCrashHandlers()) {
@@ -484,10 +492,12 @@ void InstallCrashHandlers(EmergencyRestoreFn emergencyRestore)
 
     ULONG stackGuarantee = 32768;
     SetThreadStackGuarantee(&stackGuarantee);
+    _set_abort_behavior(0, _WRITE_ABORT_MSG | _CALL_REPORTFAULT);
     g_prevUnhandledFilter = SetUnhandledExceptionFilter(&UnhandledExceptionHandler);
     g_prevTerminateHandler = std::set_terminate(&TerminateHandler);
     g_prevInvalidParamHandler = _set_invalid_parameter_handler(&InvalidParameterHandler);
     g_prevPurecallHandler = _set_purecall_handler(&PurecallHandler);
+    g_prevSigabrtHandler = std::signal(SIGABRT, &AbortSignalHandler);
     g_handlerLifecycle.store(HandlerLifecycle::Running, std::memory_order_seq_cst);
 }
 

@@ -141,6 +141,7 @@ add_library(atrium_core_lib STATIC
     ui/genie_minimize.cpp
     ui/glass_menu.cpp
     ui/menu_bar.cpp
+    ui/menu_bar_paint.cpp
     ui/ime_bubble.cpp
     ui/ime_bubble_model.cpp
     ui/launchpad.cpp
@@ -197,7 +198,7 @@ target_link_libraries(atrium_core_lib PUBLIC
     dwmapi version propsys shlwapi xmllite oleaut32 uuid imm32 powrprof wlanapi windowscodecs winhttp setupapi taskschd
     iphlpapi advapi32 comctl32 icu wbemuuid secur32 winsqlite3 bcrypt dxva2)
 
-add_executable(atrium_core WIN32 main.cpp app_launch.cpp app_runtime.cpp app_bars.cpp app_handlers.cpp core.rc core.manifest)
+add_executable(atrium_core WIN32 main.cpp app_launch.cpp app_runtime.cpp app_bars.cpp app_menubar.cpp app_handlers.cpp core.rc core.manifest)
 # build/win-x64/<Config>/Atrium.exe
 set_target_properties(atrium_core PROPERTIES OUTPUT_NAME "Atrium" RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR})
 # The interface face (D40) next to the exe, as in the package.

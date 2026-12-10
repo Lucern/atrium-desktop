@@ -66,12 +66,21 @@ public:
 private:
     static constexpr UINT_PTR kCaretTimer = 0x5350, kQueryTimer = 0x5351, kCloseTimer = 0x5352;
     static constexpr UINT kOutsideClickMsg = WM_APP + 0x53; // a button pressed anywhere (KeyboardHook's mouse watcher)
-    static constexpr UINT kIconMsg = WM_APP + 0x54;         // lParam: IconRead* from the worker
+    static constexpr UINT kIconMsg = WM_APP + 0x54;         // wake when iconResults_ is non-empty
     static constexpr UINT kFilesMsg = WM_APP + 0x55;        // wParam: a file search's id (FileSearch)
 
+    struct IconJob {
+        std::wstring path;
+        int px = 0;
+    };
     struct IconRead {
         std::wstring path;
+        int px = 0;
         IconImage image;
+    };
+    struct CachedFileIcon {
+        IconImage image;
+        int px = 0;
     };
 
     void Paint(Canvas& c);
@@ -115,6 +124,8 @@ private:
     void Publish(); // the glass's shape and the window's region, at the height shown
     void IconWorker();
     void WantIcon(const std::wstring& path);
+    void OnIconsReady();
+    void QueueReveal(std::wstring path);
 
     Surface surface_;
     AppCatalog& catalog_;
@@ -143,11 +154,13 @@ private:
     int iconPx_ = 0;
     std::vector<std::pair<std::wstring, int>> visibleIcons_;
     std::map<int, motion::Follow> hoverAnim_;
-    // File icons, read off the UI thread.
-    std::map<std::wstring, IconImage> fileIcons_;
+    // File icons and Explorer reveals, run off the UI thread.
+    std::map<std::wstring, CachedFileIcon> fileIcons_;
     std::mutex iconMu_;
     std::condition_variable iconCv_;
-    std::deque<std::wstring> iconJobs_;
+    std::deque<IconJob> iconJobs_;
+    std::deque<IconRead> iconResults_;
+    std::deque<std::wstring> revealJobs_;
     bool iconStop_ = false;
     std::thread iconThread_;
 };

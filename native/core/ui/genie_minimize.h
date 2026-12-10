@@ -210,6 +210,7 @@ public:
     bool WaitSnapshotStop(DWORD timeoutMs) const { return snapshots_.WaitStop(timeoutMs); }
 
 private:
+    friend struct GenieMinimizeTestAccess;
     struct PictureMeta {
         WindowSnapshotKey key;
         ULONGLONG taken = 0; // asked for or taken
@@ -276,6 +277,8 @@ private:
     std::vector<std::function<void()>> DrainHardwareFlights();
     void PublishHardwareFlights();
     void TickHardwareFlights(double nowMs);
+    void ObserveRestoredHardwareWindows(const std::vector<GenieFlightFrame>& before, double nowMs);
+    bool ReconcileHardwareFlights(const std::vector<GenieFlightFrame>& before, const std::vector<GenieFlightFrame>& after, double nowMs);
     void OnHardwareFramePresented(uint64_t flightId, uint64_t epoch, bool pourFinished);
     void OnHardwareDeviceLost(uint64_t epoch);
     void CancelHardwareFlights();

@@ -245,7 +245,8 @@ std::pair<std::wstring, std::wstring> ExeVersionNames(const std::wstring& path, 
 {
     if (path.empty() || tray::IsShellExplorerExe(path))
         return {};
-    if (cache.size() > 512)
+    constexpr size_t kMaxVersionCache = 256;
+    if (cache.size() >= kMaxVersionCache)
         cache.clear();
     auto [it, fresh] = cache.try_emplace(path);
     if (fresh)

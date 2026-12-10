@@ -23,12 +23,16 @@
 #include <windows.h>
 
 #include <algorithm>
+#include <atomic>
+#include <condition_variable>
 #include <functional>
 #include <map>
 #include <memory>
-#include <utility>
+#include <mutex>
+#include <optional>
 #include <string>
 #include <thread>
+#include <utility>
 #include <vector>
 
 namespace atrium {
@@ -117,6 +121,7 @@ public:
     std::function<bool()> keepShown;
 
 private:
+    friend struct MenuBarTestAccess;
     struct Item {
         std::wstring key; // left: "#atrium", "#settings", "#files"; right: "#ime", "#weather", "#bluetooth", ...
         float left = 0, right = 0; // DIP
@@ -125,16 +130,32 @@ private:
         size_t appIndex = 0;
         std::shared_ptr<const TrayIcon> tray;
     };
+    struct SlotBitmapCache {
+        uint64_t trayVersion = 0;
+        bool hadTray = false;
+    };
+
+    static constexpr UINT kMsgWeather = WM_APP + 1;
+    static constexpr UINT kMsgIcons = WM_APP + 2;
+    static constexpr UINT kMsgRadio = WM_APP + 3;
+    static constexpr float kHeight = 24, kTextPx = 13, kTitlePad = 9, kEdge = 10, kSlotW = 30, kPlateInset = 2.5f, kPlateR = 5;
+    static constexpr float kGlyphPx = 14, kFanR = 10, kBatteryW = 24, kPercentPx = 12, kAppPx = 14;
+    static constexpr float kTipFontPx = 12, kTipPadX = 10, kTipPadY = 5, kTipMinH = 24, kTipRadius = 7;
 
     static void CALLBACK ForegroundEvent(HWINEVENTHOOK, DWORD, HWND, LONG idObject, LONG, DWORD, DWORD);
     bool Message(UINT m, WPARAM w, LPARAM l, LRESULT& result);
+    bool HandleAppBarNotice(WPARAM w);
+    bool HandleStateMessage(UINT m, WPARAM w, LPARAM l);
     bool MouseMessage(UINT m, POINT pt);
     bool TimerMessage(WPARAM w);
+    void ScheduleClockTimer();
     void Paint(Canvas& c);
     void PaintEntry(Canvas& c, const Item& it, D2D1_COLOR_F ink);
     void Layout();
     void Place(bool reRegister = false);
     void UpdateShown();
+    void UpdateFullscreenStepping();
+    void ShowOrRaiseSurface(HWND hwnd, bool wasVisible, bool osVisible);
     void WatchPointer();
     struct CoverScan {
         HWND cover = nullptr;
@@ -150,6 +171,10 @@ private:
     void WeatherChanged(); // a new reading from the weather source
     void StopRadios();
     void LoadAppIcons(); // the kept apps' icons, read on a worker
+    void RunIconWorker();
+    void StopIconThread();
+    void ForgetAppBitmaps();
+    void PruneSlotBitmaps();
     int ItemAt(POINT px) const;
     bool SyncAppSlots();
     std::shared_ptr<const TrayIcon> TrayForSlot(size_t slot) const;
@@ -166,8 +191,7 @@ private:
 
     Surface surface_;
     bool on_ = false;
-    bool shown_ = false;     // on screen (not stepped aside for a full-screen app)
-    bool fullScreen_ = false; // ABN_FULLSCREENAPP
+    bool shown_ = false; // on screen (not stepped aside for a full-screen app)
     bool steppedAside_ = false;
     bool revealed_ = false;
     EdgeDwellState edgeDwell_;
@@ -213,7 +237,22 @@ private:
     std::vector<std::pair<std::wstring, std::wstring>> appIds_; // appIdentity of each
     std::vector<IconImage> appIcons_; // by apps_, once read (empty meanwhile)
     std::vector<AppSlot> appSlots_;   // expanded slots (N instances -> N slots)
-    unsigned iconGen_ = 0;            // a new list of apps: icons read anew (and cached under a new key)
+    std::vector<SlotBitmapCache> slotBitmapCache_;
+    size_t cachedAppBitmapCount_ = 0;
+    struct IconRequest {
+        unsigned gen = 0;
+        HWND hwnd = nullptr;
+        int px = 16;
+        std::vector<std::wstring> names;
+    };
+    unsigned iconGen_ = 0; // a new list of apps: icons read anew
+    std::atomic<unsigned> iconTargetGen_{0};
+    std::mutex iconMutex_;
+    std::condition_variable iconCv_;
+    bool iconShutdown_ = false;
+    std::optional<IconRequest> iconReq_;
+    unsigned pendingIconGen_ = 0;
+    std::vector<IconImage> pendingIcons_;
     std::thread iconThread_;
     std::unique_ptr<Surface> tooltip_;
     std::wstring hoverTipText_;

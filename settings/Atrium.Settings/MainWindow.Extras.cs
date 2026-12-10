@@ -158,7 +158,7 @@ public sealed partial class MainWindow
 
     private async void OnEnhancedSearchUpdate(object sender, RoutedEventArgs e)
     {
-        if (_spEnhancedBusy || _spEnhancedState == null || _spEnhancedUpdate == null) return;
+        if (_spEnhancedBusy || _spEnhancedState == null || _spEnhancedUpdate == null || _updatesClosed || _session.Closed) return;
         _spEnhancedBusy = true;
         _spEnhancedUpdate.IsEnabled = false;
         _spEnhancedState.Text = Loc.T("Updating the search service…");
@@ -173,6 +173,7 @@ public sealed partial class MainWindow
             error = ex.Message;
         }
         _spEnhancedBusy = false;
+        if (_updatesClosed || _session.Closed) return;
         _spEnhancedUpdate.IsEnabled = true;
         ShowEnhancedSearch();
         if (error != null) _spEnhancedState.Text = error;
@@ -180,7 +181,7 @@ public sealed partial class MainWindow
 
     private async void OnEnhancedSearchToggled(object sender, RoutedEventArgs e)
     {
-        if (_loading || _spEnhancedBusy || _spEnhancedSwitch == null || _spEnhancedState == null) return;
+        if (_loading || _spEnhancedBusy || _spEnhancedSwitch == null || _spEnhancedState == null || _updatesClosed || _session.Closed) return;
         bool install = _spEnhancedSwitch.IsOn;
         _spEnhancedBusy = true;
         _spEnhancedSwitch.IsEnabled = false;
@@ -196,6 +197,7 @@ public sealed partial class MainWindow
             error = ex.Message;
         }
         _spEnhancedBusy = false;
+        if (_updatesClosed || _session.Closed) return;
         _spEnhancedSwitch.IsEnabled = true;
         ShowEnhancedSearch();
         if (error != null) _spEnhancedState.Text = error;
@@ -236,7 +238,7 @@ public sealed partial class MainWindow
             Tag = page.ToString(System.Globalization.CultureInfo.InvariantCulture),
             Content = new NavLabel { Glyph = glyph, Text = localized },
         };
-        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(item, localized);
+        AutomationProperties.SetName(item, localized);
         int index = Nav.Items.IndexOf(Nav.Items.OfType<ListViewItem>().FirstOrDefault(i => i.Tag as string == after));
         Nav.Items.Insert(index < 0 ? Nav.Items.Count : index + 1, item);
     }
@@ -293,7 +295,11 @@ public sealed partial class MainWindow
             group.ExtraButtonHost.Visibility = Visibility.Visible;
         }
         group.ItemsList.ItemsSource = vms;
-        group.AddClicked += async (_, _) => await PickStackAsync(isFile);
+        group.AddClicked += async (_, _) =>
+        {
+            try { await PickStackAsync(isFile); }
+            catch (Exception ex) { App.LogCrash(ex); }
+        };
         group.ItemsDragCompleted += (_, _) => OnStackDragCompleted(isFile);
         if (isFile) _stFilesGroup = group;
         else _stFoldersGroup = group;
@@ -610,18 +616,18 @@ public sealed partial class MainWindow
 
     private Task PickStackAsync(bool isFile)
     {
-        if (_updatesClosed) return Task.CompletedTask;
+        if (_updatesClosed || _session.Closed) return Task.CompletedTask;
         nint hwnd = WinRT.Interop.WindowNative.GetWindowHandle(this);
         if (isFile)
         {
             string[] picked = NativeFileDialog.PickFiles(hwnd, Loc.T("Files"), App.LogCrash);
-            if (picked.Length > 0 && !_updatesClosed)
+            if (picked.Length > 0 && !_updatesClosed && !_session.Closed)
                 AddStackPaths(picked, isFile: true);
         }
         else
         {
             string? folder = NativeFileDialog.PickFolder(hwnd, App.LogCrash);
-            if (folder != null && !_updatesClosed)
+            if (folder != null && !_updatesClosed && !_session.Closed)
                 AddStackPaths([folder], isFile: false);
         }
         return Task.CompletedTask;

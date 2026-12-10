@@ -77,7 +77,7 @@ void TaskModel::Impl::Launch(const std::wstring& key)
         auto m = meta.find(key);
         const std::wstring exe = m != meta.end() ? m->second.source.exePath : std::wstring{};
         const bool wasRunning = !exe.empty() && detail::ProcessRuns(exe);
-        if (detail::ExecTaskLaunch(plan->file, plan->args, plan->dir) && wasRunning && MessengerOfProgram(exe) == Messenger::None)
+        if (detail::ExecTaskLaunch(plan->file, plan->args, plan->dir, false) && wasRunning && MessengerOfProgram(exe) == Messenger::None)
             fallback->Queue(std::nullopt, exe);
     }
 }

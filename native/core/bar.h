@@ -67,6 +67,19 @@ inline TaskReorderPlan PlanTaskbarReorder(bool wasPinned, int pinnedLeft, int to
     return {true, std::clamp(to, 0, std::max(0, pinnedLeft))};
 }
 
+inline bool AreBarItemListsVisuallyEqual(const std::vector<TaskItem>& a, const std::vector<TaskItem>& b)
+{
+    return std::ranges::equal(a, b, [](const TaskItem& lhs, const TaskItem& rhs) {
+        return lhs.key == rhs.key && lhs.windows.empty() == rhs.windows.empty() && lhs.active == rhs.active && lhs.attention == rhs.attention &&
+               lhs.badge == rhs.badge && lhs.iconVersion == rhs.iconVersion;
+    });
+}
+
+inline UINT ChooseNearWatchIntervalMs(bool available, bool changed, bool moved, bool closeToBar, UINT activeMs, UINT idleMs)
+{
+    return (available && (changed || (moved && closeToBar))) ? activeMs : idleMs;
+}
+
 inline constexpr wchar_t kClockKey[] = L"#clock", kStartKey[] = L"#start", kNotifyKey[] = L"#notify", kTrayKey[] = L"#tray", kImeKey[] = L"#ime",
                          kStatusKey[] = L"#status", kMoreKey[] = L"#more", kDesktopKey[] = L"#desktop", kLaunchpadKey[] = L"#launchpad",
                          kSpotlightKey[] = L"#spotlight", kMusicKey[] = L"#music", kStacksKey[] = L"#stacks";
@@ -218,7 +231,7 @@ private:
     static constexpr UINT WM_BAR_LAYOUT = WM_APP + 0x71; // defer DPI relayout until SetWindowPos returns
     static constexpr UINT_PTR kTooltipTimer = 1, kFileHoverTimer = 2, kGuardTimer = 3, kSlideTimer = 4, kPointerTimer = 5, kDisplayTimer = 6, kCoverTimer = 7,
                               kNearTimer = 8, kRenderWatchTimer = 10, kAppBarRemoveTimer = 11;
-    static constexpr UINT kGuardMs = 1000, kPointerMs = 50, kNearMs = 16, kCoverMs = 50, kRenderWatchMs = 1000;
+    static constexpr UINT kGuardMs = 1000, kPointerMs = 50, kNearMs = 16, kNearIdleMs = 80, kCoverMs = 50, kRenderWatchMs = 1000;
     static constexpr ULONGLONG kRenderHangMs = 3000; // a pass this late: the render thread is stuck (#364, #367's 5 s present)
     static constexpr UINT kTooltipDelayMs = 450, kPreviewSwapMs = 60, kFileHoverDelayMs = 600;
     static constexpr DWORD kLeaveMs = 500;
@@ -325,9 +338,7 @@ private:
     void UninstallStackingHooks();
     void GuardStacking(const wchar_t* why);
     RECT BarOverlapZone() const;
-    bool MonitorCoveredByApp() const;
-    bool MonitorOverlappedByApp() const;
-    bool MonitorCoveredByMeetingToolbar() const;
+    bool ScanMonitorCover(bool checkAppCover, bool checkBarOverlap, bool checkMeetingToolbar) const;
     void UpdateCover();    // this monitor's top app is maximized or full screen, regardless of focus
     void UpdateAutoHide(); // tucks the bar away or brings it up
     void WatchPointer();   // while covered: the screen's bottom edge brings the bar up, leaving it lets it go
@@ -353,6 +364,8 @@ private:
     HWND visual_ = nullptr;
     HWND input_ = nullptr;
     void UpdateAppBar(HMONITOR monitor, RECT bounds, int reserve, bool reRegister = false);
+    void ReleaseAppBar(HWND currentTray, DWORD currentPid);
+    bool EnsureAppBarRegistered(HWND currentTray, DWORD currentPid, bool sameConfirmedShell, bool reRegister);
     bool appBar_ = false;          // registered as an app bar (always shown: the screen strip is the bar's)
     bool appBarNeedsReRegister_ = false;
     bool appBarRemovePending_ = false;
@@ -429,6 +442,8 @@ private:
     float nearX_ = -1;
     bool nearRise_ = false, nearMagnify_ = false;
     NearHover near_;
+    UINT nearTimerMs_ = 0;
+    POINT lastNearCursor_{};
     ULONGLONG leftAt_ = 0; // when the pointer left a revealed bar
     std::map<HWND, std::pair<int, ULONGLONG>> raises_; // windows we were raised over: count, first time
     HWND lastCover_ = nullptr;
@@ -470,6 +485,7 @@ private:
     std::atomic<ULONGLONG> renderBeat_{0};    // the render thread's latest pass (GetTickCount64), 0 while it rests
     bool renderHangReported_ = false;
     CapturePolicy capturePolicy_;
+    std::thread renderDumpThread_;
     std::thread render_;
 };
 

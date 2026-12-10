@@ -34,6 +34,50 @@ size_t StepAhead(const std::wstring& text, size_t i)
     return std::min(i + 1, text.size());
 }
 
+std::wstring ShelfHoverKey(const std::vector<WidgetHit>& hits, const std::optional<D2D1_POINT_2F>& pt)
+{
+    if (!pt)
+        return {};
+    for (const WidgetHit& h : hits) {
+        if ((h.id == L"shelf-add" || h.id.starts_with(L"shelf:") || h.id.starts_with(L"filter:")) && pt->x >= h.rect.left && pt->x < h.rect.right &&
+            pt->y >= h.rect.top && pt->y < h.rect.bottom) {
+            const bool insideCell = pt->x >= h.rect.left + 2 && pt->x < h.rect.right - 2 && pt->y >= h.rect.top + 2 && pt->y < h.rect.bottom - 2;
+            return h.id + (insideCell ? L"|1" : L"|0");
+        }
+    }
+    return {};
+}
+
+void LaunchWeatherAsync()
+{
+    auto req = std::make_unique<LaunchRequest>();
+    req->target = L"msnweather:";
+    req->verb = L"open";
+    req->kind = LaunchTargetKind::Uri;
+    req->privilege = LaunchPrivilege::ShellDefault;
+    auto cb = [](PTP_CALLBACK_INSTANCE, PVOID ctx) {
+        std::unique_ptr<LaunchRequest> weatherReq(static_cast<LaunchRequest*>(ctx));
+        if (ShellLaunch(*weatherReq).outcome == LaunchOutcome::Failed) {
+            LaunchRequest fallback;
+            fallback.target = L"https://www.msn.cn/zh-cn/weather/forecast";
+            fallback.verb = L"open";
+            fallback.kind = LaunchTargetKind::Uri;
+            fallback.privilege = LaunchPrivilege::ShellDefault;
+            ShellLaunchAsync(std::move(fallback));
+        }
+    };
+    if (TrySubmitThreadpoolCallback(cb, req.get(), nullptr)) {
+        [[maybe_unused]] LaunchRequest* raw = req.release();
+        return;
+    }
+    LaunchRequest fallback;
+    fallback.target = L"https://www.msn.cn/zh-cn/weather/forecast";
+    fallback.verb = L"open";
+    fallback.kind = LaunchTargetKind::Uri;
+    fallback.privilege = LaunchPrivilege::ShellDefault;
+    ShellLaunchAsync(std::move(fallback));
+}
+
 } // namespace
 
 int DesktopWidgets::GripAt(const Widget& w, POINT screen) const
@@ -238,8 +282,12 @@ bool DesktopWidgets::OnMouseMove(Widget& w)
         POINT at;
         GetCursorPos(&at);
         const POINT c = w.surface->ScreenToContent(at);
-        w.content.pointer = D2D1::Point2F(float(c.x) / w.surface->Scale(), float(c.y) / w.surface->Scale());
-        w.surface->Invalidate();
+        const D2D1_POINT_2F next = D2D1::Point2F(float(c.x) / w.surface->Scale(), float(c.y) / w.surface->Scale());
+        const std::wstring prevHit = ShelfHoverKey(w.hits, w.content.pointer);
+        const std::wstring nextHit = ShelfHoverKey(w.hits, next);
+        w.content.pointer = next;
+        if (w.shelfDragging || nextHit != prevHit)
+            w.surface->Invalidate();
     }
     if (!w.down)
         return true;
@@ -517,17 +565,10 @@ void DesktopWidgets::Activate(Widget& w)
             kind = LaunchTargetKind::Folder;
         }
         break;
-    case WidgetKind::Weather: {
-        // Windows' weather app, else its web page.
-        LaunchRequest weatherReq;
-        weatherReq.target = L"msnweather:";
-        weatherReq.verb = L"open";
-        weatherReq.kind = LaunchTargetKind::Uri;
-        weatherReq.privilege = LaunchPrivilege::ShellDefault;
-        if (ShellLaunch(weatherReq).outcome == LaunchOutcome::Failed)
-            open = L"https://www.msn.cn/zh-cn/weather/forecast";
+    case WidgetKind::Weather:
+        // Windows' weather app, else its web page (off the UI thread).
+        LaunchWeatherAsync();
         break;
-    }
     default: break;
     }
     if (!open.empty()) {

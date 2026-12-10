@@ -490,6 +490,46 @@ TEST(IconCacheTest, LoadEmbeddedExeIconSafeValidatesPathsAndExtractsLocalExe)
     EXPECT_TRUE(HasVisibleIconPixels(lowerImg));
 }
 
+TEST(IconCacheTest, RejectsMalformedIconImageDimensionsAndSizes)
+{
+    const std::vector<uint8_t> buf(256, 0xFF);
+    const IconImage zeroW(0, 8, buf);
+    EXPECT_TRUE(zeroW.Empty());
+    EXPECT_EQ(zeroW.width, 0);
+    EXPECT_EQ(zeroW.height, 0);
+    EXPECT_EQ(zeroW.Data(), nullptr);
+    EXPECT_EQ(zeroW.ByteSize(), 0u);
+
+    const IconImage negW(-4, 8, buf);
+    EXPECT_TRUE(negW.Empty());
+    EXPECT_EQ(negW.Data(), nullptr);
+
+    const IconImage zeroH = IconImage::FromBgra(8, 0, buf);
+    EXPECT_TRUE(zeroH.Empty());
+
+    const IconImage negH = IconImage::FromBgra(8, -2, buf);
+    EXPECT_TRUE(negH.Empty());
+
+    // 16x16 BGRA requires 1024 bytes; 1023 bytes must be rejected.
+    const IconImage shortBuf = IconImage::FromBgra(16, 16, std::vector<uint8_t>(16u * 16u * 4u - 1u, 0xAA));
+    EXPECT_TRUE(shortBuf.Empty());
+    EXPECT_EQ(shortBuf.width, 0);
+    EXPECT_EQ(shortBuf.height, 0);
+    EXPECT_EQ(shortBuf.Data(), nullptr);
+    EXPECT_EQ(shortBuf.ByteSize(), 0u);
+
+    // Overflowing dimensions with small buffer must be rejected.
+    const IconImage hugeDims = IconImage::FromBgra(100000, 100000, buf);
+    EXPECT_TRUE(hugeDims.Empty());
+
+    // Exact byte size is accepted.
+    const IconImage exact = IconImage::FromBgra(4, 4, std::vector<uint8_t>(4u * 4u * 4u, 0xFF));
+    EXPECT_FALSE(exact.Empty());
+    EXPECT_EQ(exact.width, 4);
+    EXPECT_EQ(exact.height, 4);
+    EXPECT_EQ(exact.ByteSize(), 64u);
+}
+
 } // namespace
 
 int main(int argc, char** argv)

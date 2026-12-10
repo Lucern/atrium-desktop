@@ -630,8 +630,16 @@ internal static class StubSettings
     }
 }
 '@
+    $protoText = Get-Content -LiteralPath (Join-Path $project 'native\indexer\index_protocol.h') -Raw
+    if ($protoText -notmatch 'kIndexerBuild\s*=\s*(\d+)') { throw 'Missing kIndexerBuild in index_protocol.h.' }
+    $expectedIndexerBuild = ([int]$Matches[1]) -band 0xFFFF
+    $indexerAsmVersion = "$expectedVersion.$expectedIndexerBuild"
+    $stubIndexerCs = Join-Path $fixtureRoot 'StubIndexer.cs'
+    $stubIndexerCode = "using System.Reflection;`r`n[assembly: AssemblyVersion(`"$indexerAsmVersion`")]`r`n" +
+        "[assembly: AssemblyFileVersion(`"$indexerAsmVersion`")]`r`ninternal static class StubIndexer { static int Main() { return 0; } }`r`n"
     $stubDllCode = "using System.Reflection;`r`n[assembly: AssemblyVersion(`"$asmVersion`")]`r`n[assembly: AssemblyFileVersion(`"$asmVersion`")]`r`n"
     Write-Utf8File $stubCoreCs ($stubCoreCode.Replace('__VER__', $asmVersion)) $false
+    Write-Utf8File $stubIndexerCs $stubIndexerCode $false
     Write-Utf8File $stubSettingsCs ($stubSettingsCode.Replace('__VER__', $asmVersion)) $false
     Write-Utf8File $stubDllCs $stubDllCode $false
 
@@ -639,6 +647,9 @@ internal static class StubSettings
         /reference:System.dll,System.Drawing.dll,System.Web.Extensions.dll,System.Windows.Forms.dll `
         "/out:$(Join-Path $stubDir 'Atrium.exe')" $stubCoreCs 2>&1
     if ($LASTEXITCODE -ne 0) { throw "Failed to compile StubCore: $($coreOut -join "`n")" }
+    $idxOut = & $csc /nologo /optimize+ /target:exe `
+        "/out:$(Join-Path $stubDir 'AtriumIndexer.exe')" $stubIndexerCs 2>&1
+    if ($LASTEXITCODE -ne 0) { throw "Failed to compile StubIndexer: $($idxOut -join "`n")" }
     $setOut = & $csc /nologo /optimize+ /target:winexe `
         /reference:System.dll,System.Drawing.dll,System.Web.Extensions.dll,System.Windows.Forms.dll `
         "/out:$(Join-Path $stubSettingsDir 'Atrium.Settings.exe')" $stubSettingsCs 2>&1
@@ -669,6 +680,37 @@ internal static class StubSettings
     & $verifyScript -ZipPath $stubZip
     if ($LASTEXITCODE) { throw "Read-only verify-package failed on stub zip." }
     Assert-SentinelUnchanged 'read-only stub verify'
+
+    # Wrong AtriumIndexer.exe FilePrivatePart must fail verify-package
+    $badIndexerDir = Join-Path $fixtureRoot 'bad-indexer\Atrium'
+    Copy-Item -LiteralPath $stubDir -Destination $badIndexerDir -Recurse
+    $badIdxCs = Join-Path $fixtureRoot 'BadIndexer.cs'
+    $badVer = "$expectedVersion." + ($expectedIndexerBuild + 1)
+    Write-Utf8File $badIdxCs ("using System.Reflection;`r`n[assembly: AssemblyVersion(`"$badVer`")]`r`n" +
+        "[assembly: AssemblyFileVersion(`"$badVer`")]`r`ninternal static class BadIndexer { static int Main() { return 0; } }`r`n") $false
+    $badIdxOut = & $csc /nologo /optimize+ /target:exe "/out:$(Join-Path $badIndexerDir 'AtriumIndexer.exe')" $badIdxCs 2>&1
+    if ($LASTEXITCODE -ne 0) { throw "Failed to compile BadIndexer: $($badIdxOut -join "`n")" }
+    $badEntries = [System.Collections.Generic.List[object]]::new()
+    foreach ($f in @(Get-ChildItem -LiteralPath $badIndexerDir -Recurse -File | Where-Object Name -ne 'package-manifest.json' | Sort-Object FullName)) {
+        $rel = $f.FullName.Substring($badIndexerDir.Length + 1).Replace('/', '\')
+        $badEntries.Add([ordered]@{ path = $rel; sha256 = (Get-FileSha256 $f.FullName) })
+    }
+    $badManifest = ([ordered]@{ schema = 1; version = $expectedVersion; files = $badEntries } | ConvertTo-Json -Depth 4) -replace "`r`n", "`n"
+    Write-Utf8File (Join-Path $badIndexerDir 'package-manifest.json') ($badManifest + "`n") $false
+    $badIdxZip = Join-Path $fixtureRoot "Atrium-$expectedVersion-bad-indexer.zip"
+    [IO.Compression.ZipFile]::CreateFromDirectory($badIndexerDir, $badIdxZip, [IO.Compression.CompressionLevel]::Optimal, $true)
+    $badChild = Start-VerifyChild $pwshExe @('-ZipPath', "`"$badIdxZip`"") (Join-Path $fixtureRoot 'badidx.out') (Join-Path $fixtureRoot 'badidx.err')
+    try {
+        if (!$badChild.Process.WaitForExit(15000)) {
+            Stop-Process -Id $badChild.Process.Id -Force -ErrorAction SilentlyContinue
+            throw 'Bad-indexer verify-package timed out.'
+        }
+        $bOut = $badChild.OutTask.GetAwaiter().GetResult()
+        $bErr = $badChild.ErrTask.GetAwaiter().GetResult()
+        if ($badChild.Process.ExitCode -eq 0 -or "$bOut`n$bErr" -notmatch 'AtriumIndexer\.exe FilePrivatePart') {
+            throw "Expected FilePrivatePart failure for bad AtriumIndexer.exe, got exit=$($badChild.Process.ExitCode): $bOut`n$bErr"
+        }
+    } finally { $badChild.Process.Dispose() }
 
     # Invalid --data-dir must exit non-zero without touching sentinel
     $badProc = Start-Process -FilePath (Join-Path $stubDir 'Atrium.exe') -ArgumentList '--development --data-dir relative\bad' `

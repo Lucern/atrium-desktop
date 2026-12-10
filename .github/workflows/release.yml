@@ -9,9 +9,14 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
 jobs:
   validate-tag:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     outputs:
       tag: ${{ steps.validate.outputs.tag }}
       version: ${{ steps.validate.outputs.version }}
@@ -77,6 +82,7 @@ jobs:
   publish-draft:
     needs: [validate-tag, ci]
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     permissions:
       contents: write
       id-token: write
@@ -101,7 +107,8 @@ jobs:
           sym="Atrium-${VERSION}-symbols-win-x64.zip"
           test -f "release-assets/${pkg}"
           test -f "symbols-tmp/Atrium.pdb"
-          zip -j "release-assets/${sym}" "symbols-tmp/Atrium.pdb"
+          test -f "symbols-tmp/AtriumIndexer.pdb"
+          zip -j "release-assets/${sym}" "symbols-tmp/Atrium.pdb" "symbols-tmp/AtriumIndexer.pdb"
           (cd release-assets && sha256sum "${pkg}" "${sym}" > SHA256SUMS.txt)
       - name: Attest build provenance
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2

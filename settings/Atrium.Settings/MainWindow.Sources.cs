@@ -264,76 +264,97 @@ public sealed partial class MainWindow
     // program's file name (still the same app after it updates into another folder) or its package.
     private async void OnAddExcluded(object sender, RoutedEventArgs e)
     {
-        var button = (Button)sender;
-        button.IsEnabled = false;
-        List<PickedApp>? picked;
-        try { picked = await _client.PickAppsAsync("stage"); }
-        finally { if (!_updatesClosed && !_session.Closed) button.IsEnabled = true; }
-        if (_updatesClosed || _session.Closed) return;
-        ExcludedVm? last = null;
-        var seen = new HashSet<string>(CurrentSettings.StageExcluded, StringComparer.OrdinalIgnoreCase);
-        foreach (var app in picked ?? [])
+        try
         {
-            string entry = app.StageEntry;
-            if (entry.Length == 0 || !seen.Add(entry)) continue;
-            bool program = entry.EndsWith(".exe", StringComparison.OrdinalIgnoreCase);
-            if (program && app.Exe.Length > 0) lock (ProgramPaths) ProgramPaths[entry] = app.Exe;
-            string icon = app.Path.Length > 0 ? app.Path : app.Aumid.Length > 0 ? @"shell:AppsFolder\" + app.Aumid : "";
-            last = new ExcludedVm(this, app.Name.Length > 0 ? app.Name : ExcludedTitle(entry), icon, [], [entry], named: app.Name.Length > 0);
-            _excluded.Add(last);
-            _ = LoadRowIconAsync(last);
+            if (_updatesClosed || _session.Closed) return;
+            var button = (Button)sender;
+            button.IsEnabled = false;
+            List<PickedApp>? picked;
+            try { picked = await _client.PickAppsAsync("stage"); }
+            finally { if (!_updatesClosed && !_session.Closed) button.IsEnabled = true; }
+            if (_updatesClosed || _session.Closed) return;
+            ExcludedVm? last = null;
+            var seen = new HashSet<string>(CurrentSettings.StageExcluded, StringComparer.OrdinalIgnoreCase);
+            foreach (var app in picked ?? [])
+            {
+                string entry = app.StageEntry;
+                if (entry.Length == 0 || !seen.Add(entry)) continue;
+                bool program = entry.EndsWith(".exe", StringComparison.OrdinalIgnoreCase);
+                if (program && app.Exe.Length > 0) lock (ProgramPaths) ProgramPaths[entry] = app.Exe;
+                string icon = app.Path.Length > 0 ? app.Path : app.Aumid.Length > 0 ? @"shell:AppsFolder\" + app.Aumid : "";
+                last = new ExcludedVm(this, app.Name.Length > 0 ? app.Name : ExcludedTitle(entry), icon, [], [entry], named: app.Name.Length > 0);
+                _excluded.Add(last);
+                _ = LoadRowIconAsync(last);
+            }
+            if (last == null) return;
+            SyncExcluded();
+            ExcludedList.ScrollIntoView(last);
+            Changed();
         }
-        if (last == null) return;
-        SyncExcluded();
-        ExcludedList.ScrollIntoView(last);
-        Changed();
+        catch (Exception ex)
+        {
+            App.LogCrash(ex);
+        }
     }
 
     // The installed games, listed for the user to choose which Stage Manager leaves alone.
     private async void OnFindGames(object sender, RoutedEventArgs e)
     {
-        var button = (Button)sender;
-        button.IsEnabled = false;
-        List<GameFinder.Game> found;
-        try { found = await Task.Run(GameFinder.Find); }
-        finally { if (!_updatesClosed && !_session.Closed) button.IsEnabled = true; }
-        if (_updatesClosed || _session.Closed) return;
-        found.RemoveAll(g => CurrentSettings.StageExcluded.Contains(g.Entry, StringComparer.OrdinalIgnoreCase));
-        var rows = new List<(CheckBox Box, GameFinder.Game Game)>();
-        var list = new StackPanel { Spacing = 2, MinWidth = 360 };
-        foreach (var game in found)
+        try
         {
-            var image = new Image { Width = 28, Height = 28 };
-            var row = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 12 };
-            row.Children.Add(image);
-            row.Children.Add(new TextBlock { Text = game.Title, VerticalAlignment = VerticalAlignment.Center, TextTrimming = TextTrimming.CharacterEllipsis });
-            var box = new CheckBox { IsChecked = true, Content = row, Padding = new Thickness(10, 4, 0, 4) };
-            list.Children.Add(box);
-            rows.Add((box, game));
-            if (game.Icon.Length > 0) _ = SetIconAsync(image, game.Icon);
+            if (_updatesClosed || _session.Closed) return;
+            var button = (Button)sender;
+            button.IsEnabled = false;
+            List<GameFinder.Game> found;
+            try { found = await Task.Run(GameFinder.Find); }
+            finally { if (!_updatesClosed && !_session.Closed) button.IsEnabled = true; }
+            if (_updatesClosed || _session.Closed) return;
+            found.RemoveAll(g => CurrentSettings.StageExcluded.Contains(g.Entry, StringComparer.OrdinalIgnoreCase));
+            var rows = new List<(CheckBox Box, GameFinder.Game Game)>();
+            var list = new StackPanel { Spacing = 2, MinWidth = 360 };
+            foreach (var game in found)
+            {
+                var image = new Image { Width = 28, Height = 28 };
+                var row = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 12 };
+                row.Children.Add(image);
+                row.Children.Add(new TextBlock
+                {
+                    Text = game.Title,
+                    VerticalAlignment = VerticalAlignment.Center,
+                    TextTrimming = TextTrimming.CharacterEllipsis
+                });
+                var box = new CheckBox { IsChecked = true, Content = row, Padding = new Thickness(10, 4, 0, 4) };
+                list.Children.Add(box);
+                rows.Add((box, game));
+                if (game.Icon.Length > 0) _ = SetIconAsync(image, game.Icon);
+            }
+            var dialog = new ContentDialog
+            {
+                Title = Loc.T(found.Count > 0 ? "Games found" : "No games found"),
+                Content = found.Count > 0 ? new ScrollViewer { Content = list, MaxHeight = 420 } : null,
+                PrimaryButtonText = found.Count > 0 ? Loc.T("Exclude selected") : "",
+                CloseButtonText = Loc.T(found.Count > 0 ? "Cancel" : "OK"),
+                DefaultButton = found.Count > 0 ? ContentDialogButton.Primary : ContentDialogButton.Close,
+            };
+            if (await AskAsync(dialog) != ContentDialogResult.Primary || _updatesClosed || _session.Closed) return;
+            ExcludedVm? last = null;
+            var seen = new HashSet<string>(CurrentSettings.StageExcluded, StringComparer.OrdinalIgnoreCase);
+            foreach (var (box, game) in rows)
+            {
+                if (box.IsChecked != true || !seen.Add(game.Entry)) continue;
+                last = new ExcludedVm(this, game.Title, game.Icon, [], [game.Entry], named: true);
+                _excluded.Add(last);
+                _ = LoadRowIconAsync(last);
+            }
+            if (last == null) return;
+            SyncExcluded();
+            ExcludedList.ScrollIntoView(last);
+            Changed();
         }
-        var dialog = new ContentDialog
+        catch (Exception ex)
         {
-            Title = Loc.T(found.Count > 0 ? "Games found" : "No games found"),
-            Content = found.Count > 0 ? new ScrollViewer { Content = list, MaxHeight = 420 } : null,
-            PrimaryButtonText = found.Count > 0 ? Loc.T("Exclude selected") : "",
-            CloseButtonText = Loc.T(found.Count > 0 ? "Cancel" : "OK"),
-            DefaultButton = found.Count > 0 ? ContentDialogButton.Primary : ContentDialogButton.Close,
-        };
-        if (await AskAsync(dialog) != ContentDialogResult.Primary || _updatesClosed || _session.Closed) return;
-        ExcludedVm? last = null;
-        var seen = new HashSet<string>(CurrentSettings.StageExcluded, StringComparer.OrdinalIgnoreCase);
-        foreach (var (box, game) in rows)
-        {
-            if (box.IsChecked != true || !seen.Add(game.Entry)) continue;
-            last = new ExcludedVm(this, game.Title, game.Icon, [], [game.Entry], named: true);
-            _excluded.Add(last);
-            _ = LoadRowIconAsync(last);
+            App.LogCrash(ex);
         }
-        if (last == null) return;
-        SyncExcluded();
-        ExcludedList.ScrollIntoView(last);
-        Changed();
     }
 
     private async Task SetIconAsync(Image image, string source)

@@ -118,9 +118,9 @@ jobs:
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
           path: ${{ runner.temp }}/atrium-tidy-cache
-          key: tidy-v1-${{ hashFiles('.clang-tidy') }}-${{ github.sha }}
+          key: tidy-v2-${{ hashFiles('.clang-tidy') }}-${{ github.sha }}
           restore-keys: |
-            tidy-v1-${{ hashFiles('.clang-tidy') }}-
+            tidy-v2-${{ hashFiles('.clang-tidy') }}-
       - name: Check localization tables
         shell: pwsh
         run: ./tools/check-localization.ps1
@@ -177,7 +177,7 @@ jobs:
     runs-on: windows-2022
     timeout-minutes: 45
     env:
-      SCCACHE_GHA_ENABLED: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
+      SCCACHE_GHA_ENABLED: ${{ github.ref_type != 'tag' && inputs.force_full != true && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
       CMAKE_CXX_COMPILER_LAUNCHER: sccache
       FULL_PACKAGE: ${{ inputs.force_full || github.event_name != 'pull_request' || needs.changes.outputs.packaging == 'true' || needs.changes.outputs.full == 'true' }}
     steps:
@@ -282,7 +282,9 @@ jobs:
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: Atrium-symbols-win-x64
-          path: native/build/win-x64/Atrium.pdb
+          path: |
+            native/build/win-x64/Atrium.pdb
+            native/build/win-x64/AtriumIndexer.pdb
           if-no-files-found: error
 
   asan:
@@ -291,7 +293,7 @@ jobs:
     runs-on: windows-2022
     timeout-minutes: 20
     env:
-      SCCACHE_GHA_ENABLED: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
+      SCCACHE_GHA_ENABLED: ${{ github.ref_type != 'tag' && inputs.force_full != true && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
       CMAKE_CXX_COMPILER_LAUNCHER: sccache
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -384,7 +386,7 @@ jobs:
     runs-on: windows-2022
     timeout-minutes: 25
     env:
-      SCCACHE_GHA_ENABLED: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
+      SCCACHE_GHA_ENABLED: ${{ github.ref_type != 'tag' && inputs.force_full != true && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
       CMAKE_CXX_COMPILER_LAUNCHER: sccache
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7

@@ -245,6 +245,14 @@ void FrecencyTable::EvictLowestScoring(uint64_t nowFileTime)
     entries_.erase(victim);
 }
 
+void FrecencyTable::RebuildSnapshot()
+{
+    if (entries_.empty())
+        cachedSnapshot_.reset();
+    else
+        cachedSnapshot_ = std::make_shared<const FrecencySnapshot>(entries_);
+}
+
 void FrecencyTable::NoteOpened(std::wstring_view rawPath, uint64_t nowFileTime)
 {
     const std::string key = NormalizeFrecencyPathUtf8(rawPath);
@@ -262,17 +270,10 @@ void FrecencyTable::NoteOpened(std::wstring_view rawPath, uint64_t nowFileTime)
             EvictLowestScoring(now);
         entries_.emplace(key, FrecencyEntry{1u, now});
     }
-    cachedSnapshot_.reset();
+    RebuildSnapshot();
 }
 
-std::shared_ptr<const FrecencySnapshot> FrecencyTable::Snapshot() const
-{
-    if (entries_.empty())
-        return nullptr;
-    if (!cachedSnapshot_)
-        cachedSnapshot_ = std::make_shared<FrecencySnapshot>(entries_);
-    return cachedSnapshot_;
-}
+std::shared_ptr<const FrecencySnapshot> FrecencyTable::Snapshot() const { return cachedSnapshot_; }
 
 bool FrecencyTable::SaveToFile(std::wstring_view filePath, DWORD* errorOut) const
 {
@@ -426,7 +427,7 @@ bool FrecencyTable::LoadFromFile(std::wstring_view filePath, DWORD* errorOut)
     const uint64_t now = CurrentUtcFileTimeNow();
     while (entries_.size() > maxEntries_)
         EvictLowestScoring(now);
-    cachedSnapshot_.reset();
+    RebuildSnapshot();
     return true;
 }
 

@@ -600,6 +600,31 @@ TEST(MessengersTest, WeChatDbHelpers)
         << "SQLCipher 4 buffer decrypts cleanly";
     EXPECT_TRUE(std::memcmp(decrypted.data(), "SQLite format 3\0", 16) == 0 && decrypted[100] == 0x5A) << "SQLCipher 4 buffer decrypts cleanly";
 
+    auto writeBe32 = [](uint8_t* p, uint32_t v) {
+        p[0] = static_cast<uint8_t>((v >> 24) & 0xFF);
+        p[1] = static_cast<uint8_t>((v >> 16) & 0xFF);
+        p[2] = static_cast<uint8_t>((v >> 8) & 0xFF);
+        p[3] = static_cast<uint8_t>(v & 0xFF);
+    };
+    auto finalizeWalChecksums = [&](std::vector<uint8_t>& wal, size_t validFrames, uint32_t magic = 0x377F0682u) {
+        writeBe32(wal.data(), magic);
+        writeBe32(wal.data() + 4, 3007000u);
+        writeBe32(wal.data() + 8, static_cast<uint32_t>(kWeChatDbPageSize));
+        const bool bigEndian = (magic == 0x377F0683u);
+        uint32_t s0 = 0, s1 = 0;
+        UpdateWeChatWalChecksum(wal.data(), 24, bigEndian, s0, s1);
+        writeBe32(wal.data() + 24, s0);
+        writeBe32(wal.data() + 28, s1);
+        constexpr size_t kStride = kWeChatWalFrameHeaderSize + kWeChatDbPageSize;
+        for (size_t i = 0; i < validFrames; ++i) {
+            uint8_t* fh = wal.data() + kWeChatWalHeaderSize + i * kStride;
+            UpdateWeChatWalChecksum(fh, 8, bigEndian, s0, s1);
+            UpdateWeChatWalChecksum(fh + kWeChatWalFrameHeaderSize, kWeChatDbPageSize, bigEndian, s0, s1);
+            writeBe32(fh + 16, s0);
+            writeBe32(fh + 20, s1);
+        }
+    };
+
     std::vector<uint8_t> plainPage2(kWeChatDbPageSize, 0);
     plainPage2[0] = 13;
     plainPage2[42] = 0x77;
@@ -608,11 +633,13 @@ TEST(MessengersTest, WeChatDbHelpers)
     for (size_t i = 0; i < 8; ++i)
         rawWal[16 + i] = static_cast<uint8_t>(0x30 + i);
     rawWal[kWeChatWalHeaderSize + 3] = 2;
+    rawWal[kWeChatWalHeaderSize + 7] = 2; // commit frame: nTruncate == 2
     std::memcpy(rawWal.data() + kWeChatWalHeaderSize + 8, rawWal.data() + 16, 8);
     std::memcpy(rawWal.data() + kWeChatWalHeaderSize + kWeChatWalFrameHeaderSize, encPage2.data(), kWeChatDbPageSize);
     const size_t f1 = kWeChatWalHeaderSize + kWeChatWalFrameHeaderSize + kWeChatDbPageSize;
     rawWal[f1 + 3] = 2;
     rawWal[f1 + 8] = 0xFF;
+    finalizeWalChecksums(rawWal, 1);
     ASSERT_TRUE(MergeEncryptedWalInMemory(decrypted, rawWal, key.data(), false) && decrypted.size() == 2 * kWeChatDbPageSize)
         << "WAL merge applies valid salt frame, skips stale salt, grows pages, and normalizes header 1,1";
     EXPECT_TRUE(decrypted[kWeChatDbPageSize + 42] == 0x77 && decrypted[18] == 1 && decrypted[19] == 1 && decrypted[31] == 2)
@@ -629,7 +656,6 @@ TEST(MessengersTest, WeChatDbHelpers)
     plainPage3Uncommitted[60] = 0x88;
     const std::vector<uint8_t> encTx3 = makeEncryptedPage(3, plainPage3Uncommitted, 0x26, false);
     std::vector<uint8_t> realWal(kWeChatWalHeaderSize + 2 * (kWeChatWalFrameHeaderSize + kWeChatDbPageSize), 0);
-    realWal[0] = 0x37, realWal[1] = 0x7F, realWal[2] = 0x06, realWal[3] = 0x82;
     for (size_t i = 0; i < 8; ++i)
         realWal[16 + i] = static_cast<uint8_t>(0x40 + i);
     realWal[kWeChatWalHeaderSize + 3] = 2;
@@ -640,9 +666,45 @@ TEST(MessengersTest, WeChatDbHelpers)
     realWal[t1 + 3] = 3; // nTruncate == 0 (uncommitted)
     std::memcpy(realWal.data() + t1 + 8, realWal.data() + 16, 8);
     std::memcpy(realWal.data() + t1 + kWeChatWalFrameHeaderSize, encTx3.data(), kWeChatDbPageSize);
+    finalizeWalChecksums(realWal, 2);
     ASSERT_TRUE(MergeEncryptedWalInMemory(txDb, realWal, key.data(), false) && txDb.size() == 2 * kWeChatDbPageSize)
         << "real-magic WAL commits transaction frame and discards uncommitted tail frame";
     EXPECT_TRUE(txDb[kWeChatDbPageSize + 50] == 0x33 && txDb[31] == 2) << "committed page and nTruncate page count applied";
+
+    // Torn WAL tail after a valid committed transaction preserves committed prefix and discards torn tail.
+    {
+        std::vector<uint8_t> tornTailWal = realWal;
+        tornTailWal[t1 + 20] ^= 0xFF; // corrupt trailing frame checksum only
+        std::vector<uint8_t> tornDb = plainPage1;
+        ASSERT_TRUE(MergeEncryptedWalInMemory(tornDb, tornTailWal, key.data(), false) && tornDb.size() == 2 * kWeChatDbPageSize)
+            << "torn WAL tail preserves prior committed transaction";
+        EXPECT_TRUE(tornDb[kWeChatDbPageSize + 50] == 0x33 && tornDb[31] == 2) << "committed prefix applied despite torn tail";
+    }
+
+    // Filtered commit (nTruncate != 0 with zero retained pages) followed by a torn frame still applies lastCommittedPages.
+    {
+        std::vector<uint8_t> skippedCommitPage(kWeChatDbPageSize, 0);
+        skippedCommitPage[0] = 0xAA; // filtered out by ValidWalNonZeroBtreePage
+        const std::vector<uint8_t> encSkipped = makeEncryptedPage(2, skippedCommitPage, 0x31, false);
+        std::vector<uint8_t> truncOnlyWal(kWeChatWalHeaderSize + 2 * (kWeChatWalFrameHeaderSize + kWeChatDbPageSize), 0);
+        for (size_t i = 0; i < 8; ++i)
+            truncOnlyWal[16 + i] = static_cast<uint8_t>(0x80 + i);
+        truncOnlyWal[kWeChatWalHeaderSize + 3] = 2; // pgno == 2
+        truncOnlyWal[kWeChatWalHeaderSize + 7] = 1; // commit marker: nTruncate == 1 page
+        std::memcpy(truncOnlyWal.data() + kWeChatWalHeaderSize + 8, truncOnlyWal.data() + 16, 8);
+        std::memcpy(truncOnlyWal.data() + kWeChatWalHeaderSize + kWeChatWalFrameHeaderSize, encSkipped.data(), kWeChatDbPageSize);
+        const size_t tf1 = kWeChatWalHeaderSize + kWeChatWalFrameHeaderSize + kWeChatDbPageSize;
+        truncOnlyWal[tf1 + 3] = 2;
+        std::memcpy(truncOnlyWal.data() + tf1 + 8, truncOnlyWal.data() + 16, 8);
+        std::memcpy(truncOnlyWal.data() + tf1 + kWeChatWalFrameHeaderSize, encTx2.data(), kWeChatDbPageSize);
+        finalizeWalChecksums(truncOnlyWal, 2);
+        truncOnlyWal[tf1 + 20] ^= 0xFF; // corrupt frame 1 checksum
+        std::vector<uint8_t> shrinkDb(2 * kWeChatDbPageSize, 0);
+        std::memcpy(shrinkDb.data(), plainPage1.data(), kWeChatDbPageSize);
+        ASSERT_TRUE(MergeEncryptedWalInMemory(shrinkDb, truncOnlyWal, key.data(), false))
+            << "filtered-page commit followed by torn frame applies lastCommittedPages";
+        EXPECT_TRUE(shrinkDb.size() == kWeChatDbPageSize && shrinkDb[31] == 1) << "database truncated to verified commit size";
+    }
 
     // WAL commit boundary with plainHeader48: skipped non-btree commit frame still commits earlier pending frames,
     // and valid 4096-byte page-1 header (0x10 0x00) is accepted.
@@ -655,7 +717,6 @@ TEST(MessengersTest, WeChatDbHelpers)
     p48Page1[16] = 0x10, p48Page1[17] = 0x00, p48Page1[100] = 0x6B;
     const std::vector<uint8_t> encP48Page1 = makeEncryptedPage(1, p48Page1, 0x28, true);
     std::vector<uint8_t> p48Wal(kWeChatWalHeaderSize + 3 * (kWeChatWalFrameHeaderSize + kWeChatDbPageSize), 0);
-    p48Wal[0] = 0x37, p48Wal[1] = 0x7F, p48Wal[2] = 0x06, p48Wal[3] = 0x82;
     for (size_t i = 0; i < 8; ++i)
         p48Wal[16 + i] = static_cast<uint8_t>(0x50 + i);
     // Frame 0: page 2 data (uncommitted yet, nTruncate=0)
@@ -674,9 +735,56 @@ TEST(MessengersTest, WeChatDbHelpers)
     p48Wal[pf2 + 7] = 2;
     std::memcpy(p48Wal.data() + pf2 + 8, p48Wal.data() + 16, 8);
     std::memcpy(p48Wal.data() + pf2 + kWeChatWalFrameHeaderSize, encP48Page1.data(), kWeChatDbPageSize);
+    finalizeWalChecksums(p48Wal, 3, 0x377F0683u);
     ASSERT_TRUE(MergeEncryptedWalInMemory(plain48Db, p48Wal, key.data(), true) && plain48Db.size() == 2 * kWeChatDbPageSize)
         << "plainHeader48 WAL commits prior pending page across skipped commit frame and accepts 4096-byte page 1";
     EXPECT_TRUE(plain48Db[kWeChatDbPageSize + 50] == 0x33 && plain48Db[100] == 0x6B) << "plainHeader48 page 2 and page 1 updates applied";
+
+    // WAL validation rejects invalid header checksum, invalid frame checksum, and out-of-bounds pgno/nTruncate.
+    {
+        std::vector<uint8_t> badHdrWal = realWal;
+        badHdrWal[24] ^= 0x01;
+        EXPECT_FALSE(ValidateWeChatWalHeader(badHdrWal.data(), badHdrWal.size()).valid) << "tampered WAL header checksum fails validation";
+        std::vector<uint8_t> untouchedDb = plainPage1;
+        EXPECT_FALSE(MergeEncryptedWalInMemory(untouchedDb, badHdrWal, key.data(), false)) << "tampered WAL header checksum is rejected";
+        EXPECT_EQ(untouchedDb, plainPage1) << "rejected WAL leaves plainDb untouched";
+
+        std::vector<uint8_t> badFrameWal = realWal;
+        badFrameWal[kWeChatWalHeaderSize + 16] ^= 0x80;
+        untouchedDb = plainPage1;
+        EXPECT_FALSE(MergeEncryptedWalInMemory(untouchedDb, badFrameWal, key.data(), false)) << "tampered WAL frame checksum is rejected";
+        EXPECT_EQ(untouchedDb, plainPage1) << "rejected frame checksum leaves plainDb untouched";
+
+        std::vector<uint8_t> badPayloadWal = realWal;
+        badPayloadWal[kWeChatWalHeaderSize + kWeChatWalFrameHeaderSize + 100] ^= 0xFF;
+        untouchedDb = plainPage1;
+        EXPECT_FALSE(MergeEncryptedWalInMemory(untouchedDb, badPayloadWal, key.data(), false)) << "tampered WAL frame payload fails cumulative checksum";
+        EXPECT_EQ(untouchedDb, plainPage1);
+
+        std::vector<uint8_t> oobPgnoWal(kWeChatWalHeaderSize + kWeChatWalFrameHeaderSize + kWeChatDbPageSize, 0);
+        for (size_t i = 0; i < 8; ++i)
+            oobPgnoWal[16 + i] = static_cast<uint8_t>(0x60 + i);
+        writeBe32(oobPgnoWal.data() + kWeChatWalHeaderSize, kWeChatMaxDbPages + 1);
+        writeBe32(oobPgnoWal.data() + kWeChatWalHeaderSize + 4, 2);
+        std::memcpy(oobPgnoWal.data() + kWeChatWalHeaderSize + 8, oobPgnoWal.data() + 16, 8);
+        std::memcpy(oobPgnoWal.data() + kWeChatWalHeaderSize + kWeChatWalFrameHeaderSize, encTx2.data(), kWeChatDbPageSize);
+        finalizeWalChecksums(oobPgnoWal, 1);
+        untouchedDb = plainPage1;
+        EXPECT_FALSE(MergeEncryptedWalInMemory(untouchedDb, oobPgnoWal, key.data(), false)) << "out-of-bounds pgno rejected without OOM resize";
+        EXPECT_EQ(untouchedDb.size(), kWeChatDbPageSize);
+
+        std::vector<uint8_t> oobTruncWal(kWeChatWalHeaderSize + kWeChatWalFrameHeaderSize + kWeChatDbPageSize, 0);
+        for (size_t i = 0; i < 8; ++i)
+            oobTruncWal[16 + i] = static_cast<uint8_t>(0x70 + i);
+        writeBe32(oobTruncWal.data() + kWeChatWalHeaderSize, 2);
+        writeBe32(oobTruncWal.data() + kWeChatWalHeaderSize + 4, 2000000u);
+        std::memcpy(oobTruncWal.data() + kWeChatWalHeaderSize + 8, oobTruncWal.data() + 16, 8);
+        std::memcpy(oobTruncWal.data() + kWeChatWalHeaderSize + kWeChatWalFrameHeaderSize, encTx2.data(), kWeChatDbPageSize);
+        finalizeWalChecksums(oobTruncWal, 1);
+        untouchedDb = plainPage1;
+        EXPECT_FALSE(MergeEncryptedWalInMemory(untouchedDb, oobTruncWal, key.data(), false)) << "out-of-bounds nTruncate rejected without OOM resize";
+        EXPECT_EQ(untouchedDb.size(), kWeChatDbPageSize);
+    }
 
     WeChatContactPolicy friendPolicy{L"Alice Remark", false, false};
     WeChatRow rFriend = BuildWeChatDbRow({L"wxid_abc", 2, L"hello\nworld", 100, L"", 1}, &friendPolicy);

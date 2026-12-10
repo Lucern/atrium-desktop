@@ -128,9 +128,11 @@ float GlassLuma(const Settings& settings, float backdrop, MaterialSurface surfac
 void PanelParams(const Settings& s, float scale, const GlassPanel& p, std::vector<GlassParams>& out)
 {
     out.clear();
-    GlassParams g = ParamsFor(s, scale, 14.f, p.material);
-    g.inset = p.inset;
+    GlassParams baseParams = ParamsFor(s, scale, 14.f, p.material);
+    baseParams.inset = p.inset;
+    const GlassParams& base = baseParams;
     if (p.shapes.empty()) {
+        GlassParams g = base;
         g.shapeL = g.shapeT = p.inset;
         g.shapeR = float(p.window.right - p.window.left) - p.inset;
         g.shapeB = float(p.window.bottom - p.window.top) - p.inset;
@@ -139,6 +141,7 @@ void PanelParams(const Settings& s, float scale, const GlassPanel& p, std::vecto
         return;
     }
     for (const GlassShape& sh : p.shapes) {
+        GlassParams g = base;
         g.shapeL = sh.left;
         g.shapeT = sh.top;
         g.shapeR = sh.right;
@@ -550,6 +553,15 @@ PanelGlassHost::StepResult PanelGlassHost::RenderSinglePanel(const GlassPanel& p
         return StepResult::Ok;
     const float panelScale = float(GetDpiForWindow(p.hwnd)) / 96.f;
     PanelState& ps = panels_.try_emplace(p.hwnd, p.hwnd).first->second;
+    if (ps.renderer && !ps.popOpen && p.popOpen && p.pop == ps.pop) {
+        // Reopened without pop while a hide animation was running: recreate the visual to clear opacity=0.
+        ps.renderer = nullptr;
+        ps.popOpen = true;
+        ps.ready = false;
+        ps.ink = -1;
+        ps.inkOwed = false;
+        ps.inkSettleMs = -1e9;
+    }
     const int bufferW = std::max(w, p.bufferW), bufferH = std::max(h, p.bufferH);
     const double t0 = ClockMs();
     double created = 0;
@@ -583,6 +595,7 @@ PanelGlassHost::StepResult PanelGlassHost::RenderSinglePanel(const GlassPanel& p
     if (p.pop != ps.pop) {
         r.Pop(p.popOpen, p.popX, p.popY);
         ps.pop = p.pop;
+        ps.popOpen = p.popOpen;
     }
     if (p.rippleMs > 0 && now - p.rippleMs < 720) {
         const float u = float((now - p.rippleMs) / 720);

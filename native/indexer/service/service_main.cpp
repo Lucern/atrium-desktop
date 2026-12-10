@@ -17,6 +17,7 @@
 #include <mutex>
 #include <string>
 #include <string_view>
+#include <thread>
 
 namespace {
 
@@ -39,10 +40,31 @@ struct ScopedScHandle {
 };
 
 SERVICE_STATUS_HANDLE g_statusHandle = nullptr;
+std::mutex g_stopEventMutex;
 HANDLE g_stopEvent = nullptr;
 std::atomic<DWORD> g_checkPoint{1};
 std::mutex g_activeManagerMutex;
 VolumeManager* g_activeManager = nullptr;
+
+void SignalGlobalStopEvent()
+{
+    std::lock_guard lock(g_stopEventMutex);
+    if (g_stopEvent != nullptr)
+        SetEvent(g_stopEvent);
+}
+
+struct ScopedConsoleCtrlHandler {
+    PHANDLER_ROUTINE handler = nullptr;
+    bool installed = false;
+    explicit ScopedConsoleCtrlHandler(PHANDLER_ROUTINE fn) : handler(fn), installed(SetConsoleCtrlHandler(fn, TRUE) != FALSE) {}
+    ~ScopedConsoleCtrlHandler()
+    {
+        if (installed)
+            SetConsoleCtrlHandler(handler, FALSE);
+    }
+    ScopedConsoleCtrlHandler(const ScopedConsoleCtrlHandler&) = delete;
+    ScopedConsoleCtrlHandler& operator=(const ScopedConsoleCtrlHandler&) = delete;
+};
 
 // GUID_DEVINTERFACE_VOLUME {53f5630d-b6bf-11d0-94f2-00a0c91efb8b}
 constexpr GUID kGuidDevInterfaceVolume = {0x53f5630d, 0xb6bf, 0x11d0, {0x94, 0xf2, 0x00, 0xa0, 0xc9, 0x1e, 0xfb, 0x8b}};
@@ -130,8 +152,7 @@ DWORD WINAPI ServiceControlHandler(DWORD control, DWORD eventType, LPVOID eventD
 {
     if (control == SERVICE_CONTROL_STOP || control == SERVICE_CONTROL_SHUTDOWN) {
         ReportServiceState(SERVICE_STOP_PENDING, NO_ERROR, 10000);
-        if (g_stopEvent != nullptr)
-            SetEvent(g_stopEvent);
+        SignalGlobalStopEvent();
         return NO_ERROR;
     }
     if (control == SERVICE_CONTROL_DEVICEEVENT) {
@@ -146,8 +167,7 @@ DWORD WINAPI ServiceControlHandler(DWORD control, DWORD eventType, LPVOID eventD
 BOOL WINAPI ConsoleCtrlHandler(DWORD ctrlType)
 {
     if (ctrlType == CTRL_C_EVENT || ctrlType == CTRL_BREAK_EVENT || ctrlType == CTRL_CLOSE_EVENT) {
-        if (g_stopEvent != nullptr)
-            SetEvent(g_stopEvent);
+        SignalGlobalStopEvent();
         return TRUE;
     }
     return FALSE;
@@ -363,10 +383,14 @@ int RunIndexerEngine(const VolumeManagerConfig& vmConfig, bool isService, const 
     WriteIndexerLog(std::wstring(isService ? L"AtriumIndexer starting in service mode (build=" : L"AtriumIndexer starting in console mode (build=") +
                     std::to_wstring(kIndexerBuild) + L", protocol=" + std::to_wstring(kProtocolVersion) + L").");
 
-    g_stopEvent = CreateEventW(nullptr, TRUE, FALSE, nullptr);
-    if (g_stopEvent == nullptr) {
+    HANDLE localStopEvent = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+    if (localStopEvent == nullptr) {
         CloseIndexerLog();
         return kExitFailure;
+    }
+    {
+        std::lock_guard lock(g_stopEventMutex);
+        g_stopEvent = localStopEvent;
     }
 
     VolumeManagerConfig cfg = vmConfig;
@@ -386,8 +410,11 @@ int RunIndexerEngine(const VolumeManagerConfig& vmConfig, bool isService, const 
     DWORD pipeErr = ERROR_SUCCESS;
     if (!server.Start(&pipeErr)) {
         WriteIndexerLog(L"Failed to create named pipe (win32Error=" + std::to_wstring(pipeErr) + L").");
-        CloseHandle(g_stopEvent);
-        g_stopEvent = nullptr;
+        {
+            std::lock_guard lock(g_stopEventMutex);
+            g_stopEvent = nullptr;
+        }
+        CloseHandle(localStopEvent);
         CloseIndexerLog();
         return kExitFailure;
     }
@@ -407,7 +434,7 @@ int RunIndexerEngine(const VolumeManagerConfig& vmConfig, bool isService, const 
         ReportServiceState(SERVICE_RUNNING);
     }
 
-    WaitForSingleObject(g_stopEvent, INFINITE);
+    WaitForSingleObject(localStopEvent, INFINITE);
     WriteIndexerLog(L"Shutdown signal received; stopping pipe server and volume workers.");
 
     if (devNotify != nullptr)
@@ -416,10 +443,32 @@ int RunIndexerEngine(const VolumeManagerConfig& vmConfig, bool isService, const 
         std::lock_guard lock(g_activeManagerMutex);
         g_activeManager = nullptr;
     }
-    server.Stop();
-    manager.Stop();
-    CloseHandle(g_stopEvent);
-    g_stopEvent = nullptr;
+    if (isService) {
+        ReportServiceState(SERVICE_STOP_PENDING, NO_ERROR, 10000);
+        HANDLE stopDoneEvent = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+        if (stopDoneEvent != nullptr) {
+            std::thread stopThread([&server, &manager, stopDoneEvent] {
+                server.Stop();
+                manager.Stop();
+                SetEvent(stopDoneEvent);
+            });
+            while (WaitForSingleObject(stopDoneEvent, 2000) == WAIT_TIMEOUT)
+                ReportServiceState(SERVICE_STOP_PENDING, NO_ERROR, 10000);
+            stopThread.join();
+            CloseHandle(stopDoneEvent);
+        } else {
+            server.Stop();
+            manager.Stop();
+        }
+    } else {
+        server.Stop();
+        manager.Stop();
+    }
+    {
+        std::lock_guard lock(g_stopEventMutex);
+        g_stopEvent = nullptr;
+    }
+    CloseHandle(localStopEvent);
     WriteIndexerLog(L"AtriumIndexer stopped cleanly.");
     CloseIndexerLog();
     return kExitOk;
@@ -453,7 +502,7 @@ int RunConsole(int argc, wchar_t** argv)
     }
 
     SetConsoleOutputCP(CP_UTF8);
-    SetConsoleCtrlHandler(ConsoleCtrlHandler, TRUE);
+    const ScopedConsoleCtrlHandler ctrlHandler(ConsoleCtrlHandler);
 
     VolumeManagerConfig cfg;
     cfg.cacheDir = DefaultCacheDirectory();

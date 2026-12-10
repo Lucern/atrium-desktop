@@ -196,6 +196,22 @@ BluetoothKind BluetoothKindOfAppearance(uint16_t appearance)
 
 int GetBrightness() { return AggregateBrightness(QueryDisplayBrightnesses()); }
 
-bool SetBrightness(int percent) { return SetAllDisplaysBrightness(QueryDisplayBrightnesses(), percent); }
+bool SetBrightness(int percent)
+{
+    std::vector<DisplayBrightness> targets = QueryCachedDisplayBrightnesses();
+    if (SetAllDisplaysBrightness(targets, percent)) {
+        UpdateCachedDisplayBrightness(percent);
+        return true;
+    }
+    if (std::ranges::any_of(targets, [](const DisplayBrightness& d) { return d.brightness >= 0; })) {
+        InvalidateDisplayBrightnessCache();
+        targets = QueryCachedDisplayBrightnesses(true);
+        if (SetAllDisplaysBrightness(targets, percent)) {
+            UpdateCachedDisplayBrightness(percent);
+            return true;
+        }
+    }
+    return false;
+}
 
 } // namespace atrium

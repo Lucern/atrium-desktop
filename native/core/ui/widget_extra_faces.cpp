@@ -23,7 +23,7 @@ constexpr D2D1_COLOR_F kHeart{1.f, 0.216f, 0.373f, 1.f}; // a liked track's hear
 void PaintArt(Canvas& c, const WidgetWorld& world, const Pal& p, D2D1_RECT_F r, float radius)
 {
     if (!world.mediaArt.Empty()) {
-        c.Image(L"wm|art|" + std::to_wstring(world.mediaArtVersion), world.mediaArt, r);
+        c.Image(L"wm|art", world.mediaArt, r);
         return;
     }
     c.Fill(r, radius, WidgetAlpha(p.text, 0.10f));

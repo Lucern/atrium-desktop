@@ -43,6 +43,8 @@ void FillExcluding(ID2D1DeviceContext* d2d, ID2D1Factory* factory, ID2D1Geometry
 
 void DrawBatteryGlyph(ID2D1DeviceContext* d2d, ID2D1SolidColorBrush* brush, D2D1_RECT_F box, D2D1_COLOR_F ink, int percent, bool charging)
 {
+    if (!d2d || !brush)
+        return;
     const float w = std::min(box.right - box.left, (box.bottom - box.top) * kBatteryGlyphAspect);
     if (w <= 1)
         return;

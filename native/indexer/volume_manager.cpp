@@ -178,7 +178,38 @@ std::function<void(bool, bool)> VolumeManager::MakeDeviceEventCallback(wchar_t d
     };
 }
 
-void VolumeManager::AttachVolumeLocked(const VolumeInfo& info)
+bool VolumeManager::ShouldAttachVolumeLocked(const VolumeInfo& info) const
+{
+    const wchar_t letter = UpperDriveLetter(info.driveLetter);
+    const auto ejIt = ejectedVolumes_.find(letter);
+    if (ejIt != ejectedVolumes_.end() && ejIt->second.serialNumber == info.serialNumber)
+        return false;
+    return !std::ranges::any_of(volumes_, [&info](const std::shared_ptr<ManagedVolume>& mv) { return mv && SameVolumeIdentity(mv->info, info); });
+}
+
+void VolumeManager::ProbeAndAttachCandidates(const std::vector<VolumeInfo>& candidates)
+{
+    if (candidates.empty())
+        return;
+    std::vector<bool> candidateUseDir;
+    candidateUseDir.reserve(candidates.size());
+    for (const VolumeInfo& info : candidates) {
+        const bool useDir = !info.isNtfs || (info.isRemovable && !RemovableNtfsHasActiveJournal(UpperDriveLetter(info.driveLetter)));
+        candidateUseDir.push_back(useDir);
+    }
+    std::unique_lock lock(volumesMutex_);
+    if (WaitForSingleObject(stopEvent_, 0) != WAIT_TIMEOUT)
+        return;
+    for (size_t i = 0; i < candidates.size(); ++i) {
+        const VolumeInfo& info = candidates[i];
+        if (ShouldAttachVolumeLocked(info)) {
+            LogMessage(L"Attaching newly mounted volume " + info.rootPath + L" (" + info.fileSystem + (info.isRemovable ? L", removable)" : L", fixed)"));
+            AttachVolumeLocked(info, candidateUseDir[i]);
+        }
+    }
+}
+
+void VolumeManager::AttachVolumeLocked(const VolumeInfo& info, bool useDirIndex)
 {
     auto mv = std::make_shared<ManagedVolume>();
     mv->info = info;
@@ -188,11 +219,7 @@ void VolumeManager::AttachVolumeLocked(const VolumeInfo& info)
     if (mv->volStopEvent == nullptr || mv->handlesReleasedEvent == nullptr)
         return;
 
-    // Removable NTFS drives without a pre-existing USN journal use DirectoryIndex + RDC so we never mutate USB metadata.
-    bool useDir = !info.isNtfs;
-    if (info.isNtfs && info.isRemovable && !RemovableNtfsHasActiveJournal(mv->info.driveLetter))
-        useDir = true;
-    mv->useDirIndex = useDir;
+    mv->useDirIndex = useDirIndex;
 
     pendingInitialVolumes_.fetch_add(1, std::memory_order_acq_rel);
     state_.store(static_cast<uint32_t>(IndexerState::Indexing), std::memory_order_release);
@@ -224,14 +251,23 @@ void VolumeManager::Start()
     }
 
     const std::vector<VolumeInfo> initial = EnumerateCurrentVolumes();
+    std::vector<bool> initialUseDir;
+    initialUseDir.reserve(initial.size());
+    for (const VolumeInfo& info : initial) {
+        // Probe removable USN journal outside volumesMutex_ so stalling USB I/O never blocks queries or eject handling.
+        bool useDir = !info.isNtfs;
+        if (info.isNtfs && info.isRemovable && !RemovableNtfsHasActiveJournal(UpperDriveLetter(info.driveLetter)))
+            useDir = true;
+        initialUseDir.push_back(useDir);
+    }
     {
         std::unique_lock lock(volumesMutex_);
         if (initial.empty()) {
             state_.store(static_cast<uint32_t>(IndexerState::Ready), std::memory_order_release);
         } else {
             volumes_.reserve(initial.size());
-            for (const VolumeInfo& info : initial)
-                AttachVolumeLocked(info);
+            for (size_t i = 0; i < initial.size(); ++i)
+                AttachVolumeLocked(initial[i], initialUseDir[i]);
         }
     }
 
@@ -391,6 +427,7 @@ void VolumeManager::ReconcileVolumes()
     const ULONGLONG nowTick = GetTickCount64();
 
     std::vector<std::shared_ptr<ManagedVolume>> removed;
+    std::vector<VolumeInfo> attachCandidates;
     {
         std::unique_lock lock(volumesMutex_);
         // Stop() may have begun since the check above: no volume is attached that it would not stop.
@@ -424,20 +461,14 @@ void VolumeManager::ReconcileVolumes()
             }
         }
 
-        // Attach newly mounted eligible volumes (fixed volumes mounted later or removable NTFS/exFAT USB drives).
+        // Collect newly mounted eligible volumes so removable USB probing happens outside volumesMutex_.
         for (const VolumeInfo& info : current) {
-            const wchar_t letter = UpperDriveLetter(info.driveLetter);
-            const auto ejIt = ejectedVolumes_.find(letter);
-            if (ejIt != ejectedVolumes_.end() && ejIt->second.serialNumber == info.serialNumber)
-                continue;
-            const bool alreadyTracked =
-                std::ranges::any_of(volumes_, [&info](const std::shared_ptr<ManagedVolume>& mv) { return mv && SameVolumeIdentity(mv->info, info); });
-            if (!alreadyTracked) {
-                LogMessage(L"Attaching newly mounted volume " + info.rootPath + L" (" + info.fileSystem + (info.isRemovable ? L", removable)" : L", fixed)"));
-                AttachVolumeLocked(info);
-            }
+            if (ShouldAttachVolumeLocked(info))
+                attachCandidates.push_back(info);
         }
     }
+
+    ProbeAndAttachCandidates(attachCandidates);
 
     for (auto& mv : removed) {
         if (mv && mv->worker.joinable())
@@ -503,12 +534,9 @@ bool VolumeManager::InitialLoadNtfsVolume(ManagedVolume& vol, VolumeStore& outSt
     opts.stopEvent = vol.volStopEvent;
     opts.onDeviceEvent = MakeDeviceEventCallback(vol.info.driveLetter);
     const NtfsEnumResult res = EnumerateNtfsVolume(vol.info.driveLetter, outStore, opts);
-    if (!res.ok) {
-        if (!res.cancelled)
-            lastError_.store(res.win32Error, std::memory_order_relaxed);
-        return false;
-    }
-    return true;
+    if (!res.ok && !res.cancelled)
+        lastError_.store(res.win32Error, std::memory_order_relaxed);
+    return res.ok;
 }
 
 void VolumeManager::RunNtfsVolumeWorker(const std::shared_ptr<ManagedVolume>& volPtr)
@@ -584,9 +612,19 @@ void VolumeManager::FlushVolumeCacheIfDirty(ManagedVolume& vol, uint64_t& dirtyM
     const ULONGLONG now = GetTickCount64();
     if (!force && dirtyMutations < kDirtySaveThreshold && (now - lastSaveTick) < kPeriodicSaveMs)
         return;
-    std::shared_lock lock(vol.mutex);
-    if (!vol.ntfsStore.Empty())
-        SaveVolumeCache(vol.ntfsStore, CacheFilePath(config_.cacheDir, vol.info.serialNumber));
+    StagedVolumeCache staged;
+    bool stagedOk = false;
+    {
+        std::shared_lock lock(vol.mutex);
+        if (vol.ntfsStore.Empty()) {
+            dirtyMutations = 0;
+            lastSaveTick = now;
+            return;
+        }
+        stagedOk = WriteVolumeCacheStaging(vol.ntfsStore, CacheFilePath(config_.cacheDir, vol.info.serialNumber), staged);
+    }
+    if (stagedOk)
+        CommitVolumeCacheStaging(staged);
     dirtyMutations = 0;
     lastSaveTick = now;
 }
@@ -693,6 +731,25 @@ void VolumeManager::RunNonNtfsVolumeWorker(const std::shared_ptr<ManagedVolume>&
     }
 }
 
+void VolumeManager::WriteBackVolumeLazyMetadata(const std::vector<std::shared_ptr<ManagedVolume>>& activeVols, const std::vector<SearchHit>& items)
+{
+    for (size_t v = 0; v < activeVols.size(); ++v) {
+        const auto& mv = activeVols[v];
+        if (!mv || mv->useDirIndex || mv->detached.load(std::memory_order_acquire))
+            continue;
+        const bool hasAny = std::ranges::any_of(items, [v](const SearchHit& h) { return h.volumeIndex == v && h.hasMetadata && h.lastWrite != 0; });
+        if (!hasAny)
+            continue;
+        std::unique_lock lock(mv->mutex, std::try_to_lock);
+        if (!lock.owns_lock())
+            continue;
+        for (const SearchHit& h : items) {
+            if (h.volumeIndex == v && h.hasMetadata && h.lastWrite != 0)
+                mv->ntfsStore.UpdateCompactMetadata(h.frn, h.size, h.lastWrite);
+        }
+    }
+}
+
 SearchResult VolumeManager::Query(std::wstring_view rawText, size_t maxResults, const QueryContext& ctx) const
 {
     const ParsedQuery parsed = ParseQuery(rawText);
@@ -737,27 +794,8 @@ SearchResult VolumeManager::Query(std::wstring_view rawText, size_t maxResults, 
         PopulateLazyMetadata(result.items, candidatePool, localCtx.nowFileTime, desiredMax, localCtx.sortMode == QuerySortMode::NewestFirst);
 
     // Persist newly statted metadata back into each NTFS volume only when lazy stat actually ran.
-    if (stattedCount > 0) {
-        for (size_t v = 0; v < activeVols.size(); ++v) {
-            const auto& mv = activeVols[v];
-            if (!mv || mv->useDirIndex || mv->detached.load(std::memory_order_acquire))
-                continue;
-            bool hasAny = false;
-            for (const SearchHit& h : result.items) {
-                if (h.volumeIndex == v && h.hasMetadata && h.lastWrite != 0) {
-                    hasAny = true;
-                    break;
-                }
-            }
-            if (!hasAny)
-                continue;
-            std::unique_lock lock(mv->mutex);
-            for (const SearchHit& h : result.items) {
-                if (h.volumeIndex == v && h.hasMetadata && h.lastWrite != 0)
-                    mv->ntfsStore.UpdateCompactMetadata(h.frn, h.size, h.lastWrite);
-            }
-        }
-    }
+    if (stattedCount > 0)
+        WriteBackVolumeLazyMetadata(activeVols, result.items);
 
     if (result.items.size() > desiredMax)
         result.items.resize(desiredMax);

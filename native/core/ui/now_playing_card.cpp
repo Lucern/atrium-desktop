@@ -556,8 +556,11 @@ bool NowPlayingCard::Message(UINT m, WPARAM w, LPARAM l, LRESULT&)
         }
         if (dragging_)
             dragFraction_ = TrackFraction(x);
-        hover_ = dragging_ ? Part::Track : HitAt(pt);
-        surface_.Invalidate();
+        const Part next = dragging_ ? Part::Track : HitAt(pt);
+        if (dragging_ || next != hover_) {
+            hover_ = next;
+            surface_.Invalidate();
+        }
         return true;
     }
     case WM_MOUSELEAVE:

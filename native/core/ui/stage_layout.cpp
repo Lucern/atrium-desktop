@@ -388,6 +388,13 @@ void StageManager::SyncWatchTimer(ULONGLONG now)
 {
     if (!Active())
         return;
+    if (entries_.empty() && !minimizeToStrip_ && leaving_.empty() && flights_.empty() && dragWindow_ == nullptr) {
+        if (watchMs_ != 0) {
+            KillTimer(surface_.Hwnd(), kWatchTimer);
+            watchMs_ = 0;
+        }
+        return;
+    }
     const UINT want = WatchActive(now) ? kWatchActiveMs : kWatchIdleMs;
     if (want == watchMs_)
         return;

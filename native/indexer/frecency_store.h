@@ -71,10 +71,11 @@ public:
 
 private:
     void EvictLowestScoring(uint64_t nowFileTime);
+    void RebuildSnapshot();
 
     size_t maxEntries_ = kMaxFrecencyEntries;
     std::unordered_map<std::string, FrecencyEntry> entries_;
-    mutable std::shared_ptr<const FrecencySnapshot> cachedSnapshot_;
+    std::shared_ptr<const FrecencySnapshot> cachedSnapshot_;
 };
 
 // Thread-safe per-SID frecency coordinator persisting <cacheDir>\frecency\<SID>.frec inside LocalSystem's cache dir.

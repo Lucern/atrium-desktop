@@ -4,8 +4,10 @@
 #include "app_menus.h"
 #include "host_messages.h"
 #include "notice_actions.h"
+#include "open_settings_queue.h"
 #include "settings.h"
 #include "shell/badge_apps.h"
+#include "shell/displays.h"
 #include "shell/game_pause.h"
 #include "shell/ime_status.h"
 #include "shell/messengers.h"
@@ -141,6 +143,7 @@ struct AppState {
     bool winKeyStart = false, winNumbers = false; // what it watches
     bool widgetsOn = false;
     std::wstring desktopDisplay; // effective setting, also available during display broadcasts
+    std::vector<DisplayInfo> cachedDisplays;
     Settings userSettings;
     Settings displaySettings;
     GamePauseState gamePause;
@@ -156,6 +159,7 @@ struct AppState {
     HPOWERNOTIFY brightnessNotify = nullptr;
     HDEVNOTIFY usbNotify = nullptr; // volume interface events, for the USB card
     std::wstring readyEvent;
+    OpenSettingsQueue openSettingsQueue;
 };
 
 extern AppState g_app;
@@ -195,7 +199,7 @@ void ShowOverflow(const std::vector<std::wstring>& keys, RECT anchor);
 void Reorder(const std::wstring& key, int to);
 
 void ApplySettings(const Settings& s);
-void SyncGamePause(bool manualResume = false, bool fromTimer = false);
+void SyncGamePause(bool manualResume = false, bool fromTimer = false, const std::vector<TaskItem>* allTasks = nullptr);
 void ResumeFromGamePause();
 void ClearGamePauseWatch();
 // The tray host and the system taskbar's chrome, which wait for Explorer (g_app.shellReady).
@@ -208,7 +212,12 @@ void ShellIsReady(const wchar_t* why);
 bool BarPopupOpen();
 void CloseBarPopups();
 void ConfigureBar(Bar& bar);
-std::vector<TaskItem> BarItems();
+const std::vector<DisplayInfo>& CachedDisplays(bool refresh = false);
+void InvalidateCachedDisplays();
+std::wstring_view StripTaskKeyPid(std::wstring_view key);
+DWORD ParseTaskKeyPid(std::wstring_view key);
+void ToggleIme();
+std::vector<TaskItem> BarItems(const std::vector<TaskItem>* allTasks = nullptr);
 void SyncDisplayBars(const Settings& settings, bool refresh = false, bool workAreaOnly = false);
 void SyncDesktopDropBars();
 void UpdateDesktopMonitor(bool notify);

@@ -15,7 +15,6 @@
 #include <filesystem>
 #include <fstream>
 #include <memory>
-#include <set>
 #include <unordered_set>
 
 namespace atrium {
@@ -33,7 +32,11 @@ constexpr std::array<uint8_t, 32> kConfigXorMask = {
 constexpr uint8_t kSqliteHeader[16] = {'S', 'Q', 'L', 'i', 't', 'e', ' ', 'f', 'o', 'r', 'm', 'a', 't', ' ', '3', '\0'};
 constexpr unsigned int kSqliteDeserializeFreeOnClose = 1;
 constexpr unsigned int kSqliteDeserializeReadOnly = 4;
+constexpr uint32_t kWalFormatVersion = 3007000;
+constexpr uint32_t kWalMagicLittle = 0x377F0682u;
+constexpr uint32_t kWalMagicBig = 0x377F0683u;
 constexpr ULONGLONG kRetryBackoffMs = 5000;
+constexpr std::array<ULONGLONG, 4> kKeyExtractBackoffMs = {5000, 30000, 60000, 300000};
 constexpr ULONGLONG kContactRefreshMs = 15000;
 constexpr size_t kSessionLimit = 500;
 constexpr size_t kMaxSummaryChars = 180;
@@ -64,10 +67,13 @@ using ScopedHash = ScopedResource<BCRYPT_HASH_HANDLE, CloseHash>;
 struct ScopedSqlite {
     sqlite3* db = nullptr;
     ScopedSqlite() = default;
-    ~ScopedSqlite()
+    ~ScopedSqlite() { Reset(); }
+    void Reset()
     {
-        if (db)
+        if (db) {
             sqlite3_close_v2(db);
+            db = nullptr;
+        }
     }
     ScopedSqlite(const ScopedSqlite&) = delete;
     ScopedSqlite& operator=(const ScopedSqlite&) = delete;
@@ -255,7 +261,7 @@ bool CreateAesCbcKey(const uint8_t key32[32], ScopedAlg& alg, ScopedKey& keyHand
     return BCryptGenerateSymmetricKey(alg.h, &keyHandle.h, nullptr, 0, const_cast<PUCHAR>(key32), 32, 0) >= 0;
 }
 
-bool ReadFileBytes(const std::wstring& path, std::vector<uint8_t>& out, size_t maxBytes = 256 * 1024 * 1024)
+bool ReadFileBytes(const std::wstring& path, std::vector<uint8_t>& out, size_t maxBytes = kWeChatMaxDbBytes)
 {
     out.clear();
     const HANDLE h =
@@ -264,20 +270,27 @@ bool ReadFileBytes(const std::wstring& path, std::vector<uint8_t>& out, size_t m
         return false;
     LARGE_INTEGER sz{};
     const bool sizeOk = GetFileSizeEx(h, &sz) && sz.QuadPart >= 0 && static_cast<uint64_t>(sz.QuadPart) <= maxBytes;
+    bool readComplete = sizeOk;
     if (sizeOk && sz.QuadPart > 0) {
-        out.resize(static_cast<size_t>(sz.QuadPart));
+        const auto expectedSize = static_cast<size_t>(sz.QuadPart);
+        out.resize(expectedSize);
         size_t total = 0;
-        while (total < out.size()) {
-            const DWORD want = static_cast<DWORD>(std::min<size_t>(out.size() - total, 1u << 24));
+        while (total < expectedSize) {
+            const DWORD want = static_cast<DWORD>(std::min<size_t>(expectedSize - total, 1u << 24));
             DWORD got = 0;
-            if (!ReadFile(h, out.data() + total, want, &got, nullptr) || got == 0)
+            if (!ReadFile(h, out.data() + total, want, &got, nullptr) || got == 0) {
+                readComplete = false;
                 break;
+            }
             total += got;
         }
-        out.resize(total);
+        if (!readComplete || total != expectedSize) {
+            readComplete = false;
+            out.clear();
+        }
     }
     CloseHandle(h);
-    return sizeOk;
+    return readComplete;
 }
 
 bool ReadPage1(const std::wstring& path, std::array<uint8_t, kWeChatDbPageSize>& page1)
@@ -401,8 +414,20 @@ void CollectRegistryAndDocRootHints(std::vector<std::wstring>& hints)
     }
 }
 
-bool OpenInMemorySqlite(std::vector<uint8_t>& plainDb, ScopedSqlite& outDb)
+bool QuickCheckSqlite(sqlite3* db)
 {
+    if (!db)
+        return false;
+    ScopedStmt qc;
+    if (sqlite3_prepare_v2(db, "PRAGMA quick_check", -1, &qc.stmt, nullptr) != SQLITE_OK || sqlite3_step(qc.stmt) != SQLITE_ROW)
+        return false;
+    const unsigned char* txt = sqlite3_column_text(qc.stmt, 0);
+    return txt && std::strcmp(reinterpret_cast<const char*>(txt), "ok") == 0;
+}
+
+bool OpenInMemorySqlite(std::vector<uint8_t>& plainDb, ScopedSqlite& outDb, bool runQuickCheck = false)
+{
+    outDb.Reset();
     static const FnDeserialize kDeserialize = [] {
         (void)sqlite3_libversion(); // ensure winsqlite3.dll is mapped
         const HMODULE mod = GetModuleHandleW(L"winsqlite3.dll");
@@ -415,23 +440,27 @@ bool OpenInMemorySqlite(std::vector<uint8_t>& plainDb, ScopedSqlite& outDb)
     }();
     if (!kDeserialize || !kMalloc64 || plainDb.size() < kWeChatDbPageSize)
         return false;
-    if (sqlite3_open_v2(":memory:", &outDb.db, SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE, nullptr) != SQLITE_OK || !outDb.db)
+    if (sqlite3_open_v2(":memory:", &outDb.db, SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE, nullptr) != SQLITE_OK || !outDb.db) {
+        outDb.Reset();
         return false;
+    }
     void* mem = kMalloc64(plainDb.size());
-    if (!mem)
+    if (!mem) {
+        outDb.Reset();
         return false;
+    }
     std::memcpy(mem, plainDb.data(), plainDb.size());
     const int rc = kDeserialize(outDb.db, "main", static_cast<sqlite3_uint64*>(mem), static_cast<sqlite3_int64>(plainDb.size()),
                                 static_cast<sqlite3_int64>(plainDb.size()), kSqliteDeserializeFreeOnClose | kSqliteDeserializeReadOnly);
     if (rc != SQLITE_OK) {
-        sqlite3_free(mem);
+        outDb.Reset();
         return false;
     }
-    ScopedStmt qc;
-    if (sqlite3_prepare_v2(outDb.db, "PRAGMA quick_check", -1, &qc.stmt, nullptr) != SQLITE_OK || sqlite3_step(qc.stmt) != SQLITE_ROW)
+    if (runQuickCheck && !QuickCheckSqlite(outDb.db)) {
+        outDb.Reset();
         return false;
-    const unsigned char* txt = sqlite3_column_text(qc.stmt, 0);
-    return txt && std::strcmp(reinterpret_cast<const char*>(txt), "ok") == 0;
+    }
+    return true;
 }
 
 std::wstring ColumnWide(sqlite3_stmt* stmt, int col)
@@ -495,6 +524,58 @@ std::vector<uintptr_t> FindBytesInProcess(HANDLE proc, const uint8_t* needle, si
     return hits;
 }
 
+std::vector<uintptr_t> FindConfigCipherPointersInProcess(HANDLE proc, const std::unordered_set<uint64_t>& needleSet)
+{
+    std::vector<uintptr_t> hits;
+    if (needleSet.empty())
+        return hits;
+    std::array<uint8_t, 8> lenBytes{};
+    const uint64_t len64 = kConfigCipherLen;
+    std::memcpy(lenBytes.data(), &len64, 8);
+
+    uintptr_t addr = 0;
+    MEMORY_BASIC_INFORMATION mbi{};
+    std::vector<uint8_t> buf;
+    while (VirtualQueryEx(proc, reinterpret_cast<LPCVOID>(addr), &mbi, sizeof(mbi)) == sizeof(mbi)) {
+        const auto base = reinterpret_cast<uintptr_t>(mbi.BaseAddress);
+        const size_t size = mbi.RegionSize;
+        const bool readable =
+            mbi.State == MEM_COMMIT && ((mbi.Protect & 0xFFu) & 0xE6u) != 0 && (mbi.Protect & PAGE_GUARD) == 0 && size > 0 && size < 0x10000000;
+        if (readable) {
+            buf.resize(size);
+            SIZE_T br = 0;
+            if (ReadProcessMemory(proc, mbi.BaseAddress, buf.data(), size, &br) && br >= 16) {
+                for (size_t pos = 8; pos + 8 <= br; ++pos) {
+                    const void* found = std::memchr(buf.data() + pos, lenBytes[0], br - pos - 7);
+                    if (!found)
+                        break;
+                    pos = static_cast<size_t>(static_cast<const uint8_t*>(found) - buf.data());
+                    if (std::memcmp(buf.data() + pos, lenBytes.data(), 8) != 0)
+                        continue;
+                    uint64_t ptr64 = 0;
+                    std::memcpy(&ptr64, buf.data() + pos - 8, 8);
+                    if (needleSet.contains(ptr64))
+                        hits.push_back(base + pos - 8);
+                }
+            }
+        }
+        const uintptr_t next = base + size;
+        if (next <= addr)
+            break;
+        addr = next;
+    }
+    return hits;
+}
+
+void ZeroKeyCandidates(std::vector<WeChatDbKeyCandidate>& cands)
+{
+    for (auto& c : cands) {
+        SecureZeroMemory(c.key.data(), c.key.size());
+        SecureZeroMemory(c.explicitSalt.data(), c.explicitSalt.size());
+    }
+    cands.clear();
+}
+
 std::vector<WeChatDbKeyCandidate> ScanConfigCipherKeysFromProcess(DWORD pid)
 {
     std::vector<WeChatDbKeyCandidate> out;
@@ -508,43 +589,44 @@ std::vector<WeChatDbKeyCandidate> ScanConfigCipherKeysFromProcess(DWORD pid)
         return ReadProcessMemory(proc, reinterpret_cast<LPCVOID>(static_cast<uintptr_t>(addr)), dst, len, &br) && br == len;
     };
     const std::vector<uintptr_t> needles = FindBytesInProcess(proc, reinterpret_cast<const uint8_t*>(kConfigCipherName), kConfigCipherLen);
-    std::unordered_set<uintptr_t> needleSet(needles.begin(), needles.end());
-    std::set<std::pair<std::array<uint8_t, 32>, std::array<uint8_t, 16>>> seen;
-    for (uintptr_t na : needles) {
-        std::array<uint8_t, 16> pair{};
-        const uint64_t addr64 = na;
-        const uint64_t len64 = kConfigCipherLen;
-        std::memcpy(pair.data(), &addr64, 8);
-        std::memcpy(pair.data() + 8, &len64, 8);
-        for (uintptr_t qa : FindBytesInProcess(proc, pair.data(), pair.size())) {
-            std::array<uint8_t, 0x40> node{};
-            if (qa < 0x10 || !readExact(qa - 0x10, node.data(), node.size()))
-                continue;
-            uint64_t p0 = 0, pLen = 0, cfgPtr = 0;
-            std::memcpy(&p0, node.data() + 0x10, 8);
-            std::memcpy(&pLen, node.data() + 0x18, 8);
-            std::memcpy(&cfgPtr, node.data() + 0x28, 8);
-            if (pLen != kConfigCipherLen || !needleSet.contains(static_cast<uintptr_t>(p0)))
-                continue;
-            std::array<uint8_t, 0x20> obj{};
-            if (!readExact(cfgPtr + 0x88, obj.data(), obj.size()))
-                continue;
-            uint64_t dptr = 0, dlen = 0;
-            std::memcpy(&dptr, obj.data() + 0x8, 8);
-            std::memcpy(&dlen, obj.data() + 0x10, 8);
-            if (dlen == 0 || dlen > 1024)
-                continue;
-            std::string blob(static_cast<size_t>(dlen), '\0');
-            if (!readExact(dptr, blob.data(), blob.size()))
-                continue;
-            for (size_t i = 0; i < blob.size(); ++i)
-                blob[i] = static_cast<char>(static_cast<uint8_t>(blob[i]) ^ kConfigXorMask[i % kConfigXorMask.size()]);
-            for (const auto& cand : ExtractHexKeyCandidates(blob)) {
-                if (seen.insert({cand.key, cand.hasExplicitSalt ? cand.explicitSalt : std::array<uint8_t, 16>{}}).second)
-                    out.push_back(cand);
-            }
-            SecureZeroMemory(blob.data(), blob.size());
+    std::unordered_set<uint64_t> needleSet;
+    needleSet.reserve(needles.size());
+    for (uintptr_t na : needles)
+        needleSet.insert(static_cast<uint64_t>(na));
+
+    for (uintptr_t qa : FindConfigCipherPointersInProcess(proc, needleSet)) {
+        std::array<uint8_t, 0x40> node{};
+        if (qa < 0x10 || !readExact(qa - 0x10, node.data(), node.size()))
+            continue;
+        uint64_t p0 = 0, pLen = 0, cfgPtr = 0;
+        std::memcpy(&p0, node.data() + 0x10, 8);
+        std::memcpy(&pLen, node.data() + 0x18, 8);
+        std::memcpy(&cfgPtr, node.data() + 0x28, 8);
+        if (pLen != kConfigCipherLen || !needleSet.contains(p0))
+            continue;
+        std::array<uint8_t, 0x20> obj{};
+        if (!readExact(cfgPtr + 0x88, obj.data(), obj.size()))
+            continue;
+        uint64_t dptr = 0, dlen = 0;
+        std::memcpy(&dptr, obj.data() + 0x8, 8);
+        std::memcpy(&dlen, obj.data() + 0x10, 8);
+        if (dlen == 0 || dlen > 1024)
+            continue;
+        std::string blob(static_cast<size_t>(dlen), '\0');
+        if (!readExact(dptr, blob.data(), blob.size()))
+            continue;
+        for (size_t i = 0; i < blob.size(); ++i)
+            blob[i] = static_cast<char>(static_cast<uint8_t>(blob[i]) ^ kConfigXorMask[i % kConfigXorMask.size()]);
+        std::vector<WeChatDbKeyCandidate> extracted = ExtractHexKeyCandidates(blob);
+        for (const auto& cand : extracted) {
+            const bool dup = std::ranges::any_of(out, [&](const WeChatDbKeyCandidate& e) {
+                return e.key == cand.key && e.hasExplicitSalt == cand.hasExplicitSalt && (!e.hasExplicitSalt || e.explicitSalt == cand.explicitSalt);
+            });
+            if (!dup)
+                out.push_back(cand);
         }
+        ZeroKeyCandidates(extracted);
+        SecureZeroMemory(blob.data(), blob.size());
     }
     CloseHandle(proc);
     return out;
@@ -676,63 +758,114 @@ bool DecryptSqlCipher4Buffer(const std::vector<uint8_t>& rawDb, const uint8_t ke
     return true;
 }
 
+void UpdateWeChatWalChecksum(const uint8_t* data, size_t byteLen, bool bigEndian, uint32_t& s0, uint32_t& s1)
+{
+    auto read32 = [bigEndian](const uint8_t* p) -> uint32_t {
+        if (bigEndian)
+            return ReadBe32(p);
+        return static_cast<uint32_t>(p[0]) | (static_cast<uint32_t>(p[1]) << 8) | (static_cast<uint32_t>(p[2]) << 16) | (static_cast<uint32_t>(p[3]) << 24);
+    };
+    for (size_t i = 0; i + 8 <= byteLen; i += 8) {
+        s0 += read32(data + i) + s1;
+        s1 += read32(data + i + 4) + s0;
+    }
+}
+
+WeChatWalHeader ValidateWeChatWalHeader(const uint8_t* hdr, size_t len)
+{
+    WeChatWalHeader out;
+    if (!hdr || len < kWeChatWalHeaderSize)
+        return out;
+    const uint32_t magic = ReadBe32(hdr);
+    if (magic != kWalMagicLittle && magic != kWalMagicBig)
+        return out;
+    if (ReadBe32(hdr + 4) != kWalFormatVersion || ReadBe32(hdr + 8) != kWeChatDbPageSize)
+        return out;
+    const bool bigEndian = (magic == kWalMagicBig);
+    uint32_t s0 = 0, s1 = 0;
+    UpdateWeChatWalChecksum(hdr, 24, bigEndian, s0, s1);
+    if (s0 != ReadBe32(hdr + 24) || s1 != ReadBe32(hdr + 28))
+        return out;
+    out.valid = true;
+    out.bigEndianChecksum = bigEndian;
+    out.s0 = s0;
+    out.s1 = s1;
+    std::memcpy(out.salt.data(), hdr + 16, 8);
+    return out;
+}
+
+bool VerifyWeChatWalFrameChecksum(const uint8_t* frameHdr, const uint8_t* framePage, bool bigEndian, uint32_t& ioS0, uint32_t& ioS1)
+{
+    if (!frameHdr || !framePage)
+        return false;
+    uint32_t s0 = ioS0, s1 = ioS1;
+    UpdateWeChatWalChecksum(frameHdr, 8, bigEndian, s0, s1);
+    UpdateWeChatWalChecksum(framePage, kWeChatDbPageSize, bigEndian, s0, s1);
+    if (s0 != ReadBe32(frameHdr + 16) || s1 != ReadBe32(frameHdr + 20))
+        return false;
+    ioS0 = s0;
+    ioS1 = s1;
+    return true;
+}
+
 bool MergeEncryptedWalInMemory(std::vector<uint8_t>& plainDb, const std::vector<uint8_t>& rawWal, const uint8_t key32[32], bool plainHeader48)
 {
-    if (plainDb.size() < kWeChatDbPageSize || rawWal.size() <= kWeChatWalHeaderSize || !key32)
+    if (plainDb.size() < kWeChatDbPageSize || !key32)
+        return false;
+    if (rawWal.size() <= kWeChatWalHeaderSize)
         return true;
+    const WeChatWalHeader walHdr = ValidateWeChatWalHeader(rawWal.data(), rawWal.size());
+    if (!walHdr.valid)
+        return false;
     ScopedAlg alg;
     ScopedKey keyHandle;
     if (!CreateAesCbcKey(key32, alg, keyHandle))
         return false;
-    const uint32_t magic = ReadBe32(rawWal.data());
-    const bool enforceCommitBoundary = (magic == 0x377F0682u || magic == 0x377F0683u);
-    const uint8_t* walSalt = rawWal.data() + 16;
     constexpr size_t kFrameStride = kWeChatWalFrameHeaderSize + kWeChatDbPageSize;
     const size_t frameCount = (rawWal.size() - kWeChatWalHeaderSize) / kFrameStride;
-    auto maxPg = static_cast<uint32_t>(plainDb.size() / kWeChatDbPageSize);
+    uint32_t s0 = walHdr.s0, s1 = walHdr.s1;
     uint32_t lastCommittedPages = 0;
     std::vector<std::pair<uint32_t, std::array<uint8_t, kWeChatDbPageSize>>> pending;
+    std::vector<std::pair<uint32_t, std::array<uint8_t, kWeChatDbPageSize>>> committed;
     std::array<uint8_t, kWeChatDbPageSize> pt{};
-    auto writePage = [&](uint32_t pgno, const std::array<uint8_t, kWeChatDbPageSize>& data) {
-        if (pgno > maxPg) {
-            plainDb.resize(static_cast<size_t>(pgno) * kWeChatDbPageSize, 0);
-            maxPg = pgno;
-        }
-        std::memcpy(plainDb.data() + static_cast<size_t>(pgno - 1) * kWeChatDbPageSize, data.data(), kWeChatDbPageSize);
-    };
     for (size_t i = 0; i < frameCount; ++i) {
         const uint8_t* hdr = rawWal.data() + kWeChatWalHeaderSize + i * kFrameStride;
         const uint8_t* encPage = hdr + kWeChatWalFrameHeaderSize;
-        if (std::memcmp(hdr + 8, walSalt, 8) != 0)
-            continue;
+        if (std::memcmp(hdr + 8, walHdr.salt.data(), 8) != 0)
+            break;
+        if (!VerifyWeChatWalFrameChecksum(hdr, encPage, walHdr.bigEndianChecksum, s0, s1)) {
+            if (lastCommittedPages == 0)
+                return false;
+            pending.clear();
+            break;
+        }
         const uint32_t pgno = ReadBe32(hdr);
-        if (pgno == 0 || pgno > 2000000)
-            continue;
+        const uint32_t nTruncate = ReadBe32(hdr + 4);
+        if (pgno == 0 || pgno > kWeChatMaxDbPages || nTruncate > kWeChatMaxDbPages)
+            return false;
         if (!DecryptSinglePage(keyHandle.h, encPage, pgno, plainHeader48, pt.data()))
             return false;
-        bool pageValid = true;
-        if (pgno == 1) {
-            pageValid =
-                plainHeader48 ? ((pt[16] == 0x10 && pt[17] == 0x00) || (pt[16] == 0x01 && pt[17] == 0x01)) : (std::memcmp(pt.data(), kSqliteHeader, 16) == 0);
-        } else {
-            pageValid = ValidWalNonZeroBtreePage(pt[0]);
-        }
-        if (!enforceCommitBoundary) {
-            if (pageValid)
-                writePage(pgno, pt);
-            continue;
-        }
+        const bool pageValid = pgno == 1 ? (plainHeader48 ? ((pt[16] == 0x10 && pt[17] == 0x00) || (pt[16] == 0x01 && pt[17] == 0x01)) :
+                                                            (std::memcmp(pt.data(), kSqliteHeader, 16) == 0)) :
+                                           ValidWalNonZeroBtreePage(pt[0]);
         if (pageValid)
             pending.emplace_back(pgno, pt);
-        if (const uint32_t nTruncate = ReadBe32(hdr + 4); nTruncate > 0 && nTruncate <= 2000000) {
-            for (const auto& [txPg, txData] : pending)
-                writePage(txPg, txData);
+        if (nTruncate > 0) {
+            committed.insert(committed.end(), pending.begin(), pending.end());
             pending.clear();
             lastCommittedPages = nTruncate;
         }
     }
+    auto maxPg = static_cast<uint32_t>(plainDb.size() / kWeChatDbPageSize);
+    for (const auto& [txPg, txData] : committed) {
+        if (txPg > maxPg) {
+            plainDb.resize(static_cast<size_t>(txPg) * kWeChatDbPageSize, 0);
+            maxPg = txPg;
+        }
+        std::memcpy(plainDb.data() + static_cast<size_t>(txPg - 1) * kWeChatDbPageSize, txData.data(), kWeChatDbPageSize);
+    }
     const uint32_t hdrPages = ReadBe32(plainDb.data() + 28);
-    if (enforceCommitBoundary && lastCommittedPages > 0) {
+    if (lastCommittedPages > 0) {
         plainDb.resize(static_cast<size_t>(lastCommittedPages) * kWeChatDbPageSize, 0);
         WriteBe32(plainDb.data() + 28, lastCommittedPages);
     } else if (maxPg != hdrPages) {
@@ -858,6 +991,8 @@ void WeChatDbReader::Reset()
     sessionKey_ = {};
     contactKey_ = {};
     attached_ = false;
+    keyExtractFailCount_ = 0;
+    sessionQueryFailCount_ = 0;
     nextRetryTick_ = 0;
     lastContactRefreshTick_ = 0;
     paths_ = {};
@@ -875,6 +1010,13 @@ bool WeChatDbReader::AttachAndExtractKeys(DWORD pid)
     if (accounts.empty())
         return false;
     std::vector<WeChatDbKeyCandidate> cands = ScanConfigCipherKeysFromProcess(pid);
+    struct CandGuard {
+        std::vector<WeChatDbKeyCandidate>& refs;
+        explicit CandGuard(std::vector<WeChatDbKeyCandidate>& r) noexcept : refs(r) {}
+        CandGuard(const CandGuard&) = delete;
+        CandGuard& operator=(const CandGuard&) = delete;
+        ~CandGuard() { ZeroKeyCandidates(refs); }
+    } candGuard{cands};
     if (cands.empty())
         return false;
 
@@ -905,6 +1047,8 @@ bool WeChatDbReader::AttachAndExtractKeys(DWORD pid)
         paths_ = acct;
         sessionKey_ = sKey;
         contactKey_ = cKey;
+        SecureZeroMemory(sKey.key.data(), sKey.key.size());
+        SecureZeroMemory(cKey.key.data(), cKey.key.size());
         attached_ = true;
         Log(L"wechat: pid %lu local database ready (contact=%d)", pid, contactKey_.valid);
         return true;
@@ -929,13 +1073,27 @@ bool WeChatDbReader::DecryptDbSnapshot(const std::wstring& path, const DbKey& db
         return false;
     if (includeWal && outWalStamp.exists && outWalStamp.size > kWeChatWalHeaderSize) {
         std::vector<uint8_t> rawWal;
-        if (ReadFileBytes(walPath, rawWal))
-            MergeEncryptedWalInMemory(outPlain, rawWal, dbKey.key.data(), dbKey.plainHeader48);
+        if (!ReadFileBytes(walPath, rawWal) || !MergeEncryptedWalInMemory(outPlain, rawWal, dbKey.key.data(), dbKey.plainHeader48))
+            return false;
     } else if (outPlain.size() >= 20) {
         outPlain[18] = 1;
         outPlain[19] = 1;
     }
     return true;
+}
+
+template<typename ReaderFn> bool WeChatDbReader::TryQuerySnapshot(const std::wstring& path, const DbKey& dbKey, bool includeWal, bool runQuickCheck,
+                                                                  WeChatFileStamp& outDbStamp, WeChatFileStamp& outWalStamp, ReaderFn&& reader) const
+{
+    std::vector<uint8_t> plain;
+    ScopedSqlite db;
+    bool ok = DecryptDbSnapshot(path, dbKey, includeWal, plain, outDbStamp, outWalStamp) && OpenInMemorySqlite(plain, db, runQuickCheck) && reader(db.db);
+    if (!ok && db.db && !runQuickCheck)
+        (void)QuickCheckSqlite(db.db);
+    db.Reset();
+    if (!plain.empty())
+        SecureZeroMemory(plain.data(), plain.size());
+    return ok;
 }
 
 bool WeChatDbReader::RefreshContacts(ULONGLONG nowTick, bool force)
@@ -950,24 +1108,15 @@ bool WeChatDbReader::RefreshContacts(ULONGLONG nowTick, bool force)
         lastContactRefreshTick_ = nowTick;
         return true;
     }
-    std::vector<uint8_t> plain;
-    WeChatFileStamp usedDb, usedWal;
-    ScopedSqlite db;
-    if (!DecryptDbSnapshot(paths_.contactDb, contactKey_, true, plain, usedDb, usedWal) || !OpenInMemorySqlite(plain, db)) {
-        if (!plain.empty())
-            SecureZeroMemory(plain.data(), plain.size());
-        db.db = nullptr;
-        if (!DecryptDbSnapshot(paths_.contactDb, contactKey_, false, plain, usedDb, usedWal) || !OpenInMemorySqlite(plain, db)) {
-            if (!plain.empty())
-                SecureZeroMemory(plain.data(), plain.size());
+    std::unordered_map<std::wstring, WeChatContactPolicy> next;
+    auto readContacts = [&](sqlite3* db) -> bool {
+        ScopedStmt st;
+        constexpr const char* kSql = "SELECT username, nick_name, remark, chat_room_notify, verify_flag FROM contact";
+        if (sqlite3_prepare_v2(db, kSql, -1, &st.stmt, nullptr) != SQLITE_OK)
             return false;
-        }
-    }
-    ScopedStmt st;
-    constexpr const char* kSql = "SELECT username, nick_name, remark, chat_room_notify, verify_flag FROM contact";
-    if (sqlite3_prepare_v2(db.db, kSql, -1, &st.stmt, nullptr) == SQLITE_OK) {
-        std::unordered_map<std::wstring, WeChatContactPolicy> next;
-        while (sqlite3_step(st.stmt) == SQLITE_ROW) {
+        next.clear();
+        int stepRc = SQLITE_OK;
+        while ((stepRc = sqlite3_step(st.stmt)) == SQLITE_ROW) {
             const std::wstring username = ColumnWide(st.stmt, 0);
             if (username.empty())
                 continue;
@@ -981,13 +1130,17 @@ bool WeChatDbReader::RefreshContacts(ULONGLONG nowTick, bool force)
             policy.officialAccount = (verifyFlag & 8) != 0;
             next.emplace(username, std::move(policy));
         }
-        contacts_ = std::move(next);
-        contactDbStamp_ = usedDb;
-        contactWalStamp_ = usedWal;
-        lastContactRefreshTick_ = nowTick;
+        return stepRc == SQLITE_DONE;
+    };
+    WeChatFileStamp usedDb, usedWal;
+    if (!TryQuerySnapshot(paths_.contactDb, contactKey_, true, false, usedDb, usedWal, readContacts) &&
+        !TryQuerySnapshot(paths_.contactDb, contactKey_, false, true, usedDb, usedWal, readContacts)) {
+        return false;
     }
-    if (!plain.empty())
-        SecureZeroMemory(plain.data(), plain.size());
+    contacts_ = std::move(next);
+    contactDbStamp_ = usedDb;
+    contactWalStamp_ = usedWal;
+    lastContactRefreshTick_ = nowTick;
     return true;
 }
 
@@ -1004,31 +1157,17 @@ bool WeChatDbReader::RefreshSessions(std::vector<std::pair<std::wstring, WeChatR
         Reset();
         return false;
     }
-    std::vector<uint8_t> plain;
-    WeChatFileStamp usedDb, usedWal;
-    ScopedSqlite db;
-    if (!DecryptDbSnapshot(paths_.sessionDb, sessionKey_, true, plain, usedDb, usedWal) || !OpenInMemorySqlite(plain, db)) {
-        if (!plain.empty())
-            SecureZeroMemory(plain.data(), plain.size());
-        db.db = nullptr;
-        if (!DecryptDbSnapshot(paths_.sessionDb, sessionKey_, false, plain, usedDb, usedWal) || !OpenInMemorySqlite(plain, db)) {
-            if (!plain.empty())
-                SecureZeroMemory(plain.data(), plain.size());
-            if (!lastRows_.empty()) {
-                outRows = lastRows_;
-                return true;
-            }
+    std::vector<std::pair<std::wstring, WeChatRow>> next;
+    auto readSessions = [&](sqlite3* db) -> bool {
+        ScopedStmt st;
+        constexpr const char* kSql = "SELECT username, unread_count, summary, last_timestamp, last_msg_sender, last_sender_display_name, last_msg_type "
+                                     "FROM SessionTable WHERE is_hidden=0 ORDER BY sort_timestamp DESC LIMIT ?";
+        if (sqlite3_prepare_v2(db, kSql, -1, &st.stmt, nullptr) != SQLITE_OK)
             return false;
-        }
-    }
-    ScopedStmt st;
-    constexpr const char* kSql = "SELECT username, unread_count, summary, last_timestamp, last_msg_sender, last_sender_display_name, last_msg_type "
-                                 "FROM SessionTable WHERE is_hidden=0 ORDER BY sort_timestamp DESC LIMIT ?";
-    bool parsedOk = false;
-    if (sqlite3_prepare_v2(db.db, kSql, -1, &st.stmt, nullptr) == SQLITE_OK) {
         sqlite3_bind_int(st.stmt, 1, static_cast<int>(kSessionLimit));
-        std::vector<std::pair<std::wstring, WeChatRow>> next;
-        while (sqlite3_step(st.stmt) == SQLITE_ROW) {
+        next.clear();
+        int stepRc = SQLITE_OK;
+        while ((stepRc = sqlite3_step(st.stmt)) == SQLITE_ROW) {
             WeChatDbSessionRecord rec;
             rec.username = ColumnWide(st.stmt, 0);
             if (rec.username.empty())
@@ -1046,15 +1185,28 @@ bool WeChatDbReader::RefreshSessions(std::vector<std::pair<std::wstring, WeChatR
             if (!row.chat.empty())
                 next.emplace_back(std::move(rec.username), std::move(row));
         }
-        lastRows_ = std::move(next);
-        sessionDbStamp_ = usedDb;
-        sessionWalStamp_ = usedWal;
-        outRows = lastRows_;
-        parsedOk = true;
+        return stepRc == SQLITE_DONE;
+    };
+    WeChatFileStamp usedDb, usedWal;
+    if (!TryQuerySnapshot(paths_.sessionDb, sessionKey_, true, false, usedDb, usedWal, readSessions) &&
+        !TryQuerySnapshot(paths_.sessionDb, sessionKey_, false, true, usedDb, usedWal, readSessions)) {
+        ++sessionQueryFailCount_;
+        if ((sessionKey_.plainHeader48 && sessionQueryFailCount_ >= 2) || sessionQueryFailCount_ >= 5) {
+            Reset();
+            return false;
+        }
+        if (!lastRows_.empty()) {
+            outRows = lastRows_;
+            return true;
+        }
+        return false;
     }
-    if (!plain.empty())
-        SecureZeroMemory(plain.data(), plain.size());
-    return parsedOk;
+    sessionQueryFailCount_ = 0;
+    lastRows_ = std::move(next);
+    sessionDbStamp_ = usedDb;
+    sessionWalStamp_ = usedWal;
+    outRows = lastRows_;
+    return true;
 }
 
 WeChatDbReader::PollStatus WeChatDbReader::Poll(DWORD pid, ULONGLONG nowTick, std::vector<std::pair<std::wstring, WeChatRow>>& outRows)
@@ -1076,9 +1228,12 @@ WeChatDbReader::PollStatus WeChatDbReader::Poll(DWORD pid, ULONGLONG nowTick, st
         if (nowTick < nextRetryTick_)
             return PollStatus::Unavailable;
         if (!AttachAndExtractKeys(pid)) {
-            nextRetryTick_ = nowTick + kRetryBackoffMs;
+            const size_t idx = std::min(keyExtractFailCount_, kKeyExtractBackoffMs.size() - 1);
+            nextRetryTick_ = nowTick + kKeyExtractBackoffMs[idx];
+            ++keyExtractFailCount_;
             return PollStatus::Unavailable;
         }
+        keyExtractFailCount_ = 0;
         RefreshContacts(nowTick, true);
     } else {
         RefreshContacts(nowTick, false);

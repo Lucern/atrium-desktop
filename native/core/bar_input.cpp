@@ -283,7 +283,7 @@ void Bar::HandleRightButtonUp(HWND h, POINT pt)
 
 LRESULT Bar::OnInput(HWND h, UINT m, WPARAM w, LPARAM l)
 {
-    const POINT pt = LayoutPoint({GET_X_LPARAM(l), GET_Y_LPARAM(l)});
+    auto mousePt = [&] { return LayoutPoint({GET_X_LPARAM(l), GET_Y_LPARAM(l)}); };
     if (m == AppBarNotice() && AppBarNotice()) {
         if (w == ABN_POSCHANGED) { // another app bar or the taskbar moved: claim the strip again
             appBarWant_ = RECT{};
@@ -313,7 +313,7 @@ LRESULT Bar::OnInput(HWND h, UINT m, WPARAM w, LPARAM l)
         if (onCloseRequest)
             onCloseRequest();
         return 0;
-    case WM_MOUSEMOVE: HandleMouseMove(h, w, pt); return 0;
+    case WM_MOUSEMOVE: HandleMouseMove(h, w, mousePt()); return 0;
     case WM_TIMER:
         if (HandleInputTimer(h, w))
             return 0;
@@ -330,7 +330,8 @@ LRESULT Bar::OnInput(HWND h, UINT m, WPARAM w, LPARAM l)
         }
         return 0;
     case WM_LBUTTONDOWN:
-    case WM_MBUTTONDOWN:
+    case WM_MBUTTONDOWN: {
+        const POINT pt = mousePt();
         pressed_ = HitTest(pt);
         // A press drops the window picker — except on an app whose click presents it again (several
         // windows, without Shift): the click that lands there keeps it up instead of blinking it away and back.
@@ -353,11 +354,12 @@ LRESULT Bar::OnInput(HWND h, UINT m, WPARAM w, LPARAM l)
         SetCapture(h);
         Publish();
         return 0;
+    }
     case WM_LBUTTONUP:
-    case WM_MBUTTONUP: HandleButtonUp(m, w, pt); return 0;
+    case WM_MBUTTONUP: HandleButtonUp(m, w, mousePt()); return 0;
     case WM_CAPTURECHANGED: HandleCaptureChanged(h, l); return 0;
     case WM_MOUSEWHEEL: HandleMouseWheel(h, w, l); return 0;
-    case WM_RBUTTONUP: HandleRightButtonUp(h, pt); return 0;
+    case WM_RBUTTONUP: HandleRightButtonUp(h, mousePt()); return 0;
     default: break;
     }
     return DefWindowProcW(h, m, w, l);
@@ -575,23 +577,47 @@ void Bar::WatchNear(bool publish)
 {
     const bool available = visible_ && !tucked_ && !slidOut_;
     const bool watching = available && scene_.magnify > 1.001f && (scene_.earlyRise || scene_.earlyMagnify);
+    POINT screenP{};
     POINT p{};
-    if ((watching || scene_.pointerX >= 0) && (!GetCursorPos(&p) || !ScreenToClient(input_, &p)))
-        return;
-    p = LayoutPoint(p);
+    bool hasCursor = false;
+    if (watching || scene_.pointerX >= 0) {
+        if (!GetCursorPos(&screenP))
+            return;
+        p = screenP;
+        if (!ScreenToClient(input_, &p))
+            return;
+        p = LayoutPoint(p);
+        hasCursor = true;
+    }
     const bool changed = near_.Sample(scene_, {float(p.x), float(p.y)}, settings_.nearEnter, settings_.nearLeave, available);
     nearX_ = scene_.nearX, nearRise_ = scene_.nearRise, nearMagnify_ = scene_.nearMagnify;
     if (changed && publish)
         Publish();
+    if (nearTimerMs_ != 0 && input_ && hasCursor) {
+        const bool moved = screenP.x != lastNearCursor_.x || screenP.y != lastNearCursor_.y;
+        lastNearCursor_ = screenP;
+        const float margin = (float(std::max(settings_.nearEnter, settings_.nearLeave)) + 48.f) * scale_;
+        const bool closeToBar = float(p.x) >= scene_.bar.left - margin && float(p.x) <= scene_.bar.right + margin && float(p.y) >= scene_.bar.top - margin &&
+                                float(p.y) <= scene_.bar.bottom + margin;
+        const UINT wantMs = ChooseNearWatchIntervalMs(available, changed, moved, closeToBar || scene_.nearX >= 0, kNearMs, kNearIdleMs);
+        if (wantMs != nearTimerMs_) {
+            nearTimerMs_ = wantMs;
+            SetTimer(input_, kNearTimer, nearTimerMs_, nullptr);
+        }
+    }
 }
 
 void Bar::UpdateNearWatch()
 {
     const bool wanted = settings_.magnify > 1.001f && ((settings_.hoverRise && settings_.riseNear) || settings_.magnifyNear);
-    if (visible_ && !tucked_ && !slidOut_ && wanted)
-        SetTimer(input_, kNearTimer, kNearMs, nullptr);
-    else {
+    if (visible_ && !tucked_ && !slidOut_ && wanted) {
+        if (nearTimerMs_ == 0) {
+            nearTimerMs_ = kNearMs;
+            SetTimer(input_, kNearTimer, nearTimerMs_, nullptr);
+        }
+    } else {
         KillTimer(input_, kNearTimer);
+        nearTimerMs_ = 0;
         near_.Reset();
         if (nearX_ >= 0 || nearRise_ || nearMagnify_) {
             nearX_ = scene_.nearX = -1;
@@ -807,6 +833,13 @@ void Bar::SetVisible(bool visible)
     const bool changed = visible_ != visible;
     visible_ = visible;
     if (!visible_) {
+        if (dragging_)
+            EndDrag(false);
+        if (input_ && GetCapture() == input_)
+            ReleaseCapture();
+        pressed_.clear();
+        pressedLeft_ = false;
+        scene_.pressedKey.clear();
         UninstallStackingHooks();
         tracking_ = false;
         scene_.hoverKey.clear();
@@ -825,12 +858,15 @@ void Bar::SetVisible(bool visible)
             KillTimer(input_, kGuardTimer);
             KillTimer(input_, kCoverTimer);
             KillTimer(input_, kFileHoverTimer);
+            KillTimer(input_, kRenderWatchTimer);
         }
         coverPending_ = false;
     } else {
         InstallStackingHooks();
-        if (input_)
+        if (input_) {
             SetTimer(input_, kGuardTimer, kGuardMs, nullptr);
+            SetTimer(input_, kRenderWatchTimer, kRenderWatchMs, nullptr);
+        }
     }
     Relayout();
     if (visible_)

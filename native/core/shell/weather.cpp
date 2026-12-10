@@ -321,10 +321,13 @@ struct WeatherSource::State : std::enable_shared_from_this<WeatherSource::State>
     State& operator=(const State&) = delete;
     ~State()
     {
+        CloseHttpSessions();
         if (quitEvent_)
             CloseHandle(quitEvent_);
     }
 
+    HINTERNET EnsureHttpSession(bool direct);
+    void CloseHttpSessions();
     std::string Get(const std::wstring& url, bool direct);
     std::string GetAny(const std::wstring& url);
     std::wstring PlaceName(double lat, double lon, bool english);
@@ -348,10 +351,37 @@ private:
     WeatherLocationOverride location_;
     uint64_t fetchGen_ = 0;
     double lastLat_ = 1000, lastLon_ = 1000;
+    HINTERNET directSession_ = nullptr;
+    HINTERNET proxySession_ = nullptr;
     Fetcher fetcher_;
 };
 
-// A GET over async WinHTTP (single-owner handle close on worker thread); direct: not through the system's proxy.
+HINTERNET WeatherSource::State::EnsureHttpSession(bool direct)
+{
+    HINTERNET& slot = direct ? directSession_ : proxySession_;
+    if (!slot) {
+        slot = WinHttpOpen(L"Atrium", direct ? WINHTTP_ACCESS_TYPE_NO_PROXY : WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, WINHTTP_NO_PROXY_NAME,
+                           WINHTTP_NO_PROXY_BYPASS, WINHTTP_FLAG_ASYNC);
+        if (slot)
+            WinHttpSetTimeouts(slot, 8000, 8000, 8000, 8000);
+    }
+    return slot;
+}
+
+void WeatherSource::State::CloseHttpSessions()
+{
+    if (directSession_) {
+        WinHttpCloseHandle(directSession_);
+        directSession_ = nullptr;
+    }
+    if (proxySession_) {
+        WinHttpCloseHandle(proxySession_);
+        proxySession_ = nullptr;
+    }
+}
+
+// A GET over async WinHTTP (reused session handle, request/connect closed per call on worker thread);
+// direct: not through the system's proxy.
 std::string WeatherSource::State::Get(const std::wstring& url, bool direct)
 {
     if (quit_.load() || !quitEvent_)
@@ -366,11 +396,9 @@ std::string WeatherSource::State::Get(const std::wstring& url, bool direct)
     u.dwExtraInfoLength = 2048;
     if (!WinHttpCrackUrl(url.c_str(), 0, 0, &u))
         return {};
-    const HINTERNET session = WinHttpOpen(L"Atrium", direct ? WINHTTP_ACCESS_TYPE_NO_PROXY : WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, WINHTTP_NO_PROXY_NAME,
-                                          WINHTTP_NO_PROXY_BYPASS, WINHTTP_FLAG_ASYNC);
+    const HINTERNET session = EnsureHttpSession(direct);
     if (!session)
         return {};
-    WinHttpSetTimeouts(session, 8000, 8000, 8000, 8000);
     const HINTERNET connect = WinHttpConnect(session, host, u.nPort, 0);
     const std::wstring target = std::wstring(path) + extra;
     const HINTERNET request = connect ? WinHttpOpenRequest(connect, L"GET", target.c_str(), nullptr, WINHTTP_NO_REFERER, WINHTTP_DEFAULT_ACCEPT_TYPES,
@@ -378,10 +406,10 @@ std::string WeatherSource::State::Get(const std::wstring& url, bool direct)
                                         nullptr;
     auto ctx = std::make_shared<AsyncHttpContext>();
     struct HandleGuard {
-        HINTERNET session = nullptr, connect = nullptr, request = nullptr;
+        HINTERNET connect = nullptr, request = nullptr;
         std::shared_ptr<AsyncHttpContext> ctx;
         bool registered = false;
-        HandleGuard(HINTERNET s, HINTERNET c, HINTERNET r, std::shared_ptr<AsyncHttpContext> cx) : session(s), connect(c), request(r), ctx(std::move(cx)) {}
+        HandleGuard(HINTERNET c, HINTERNET r, std::shared_ptr<AsyncHttpContext> cx) : connect(c), request(r), ctx(std::move(cx)) {}
         ~HandleGuard()
         {
             if (request)
@@ -390,12 +418,10 @@ std::string WeatherSource::State::Get(const std::wstring& url, bool direct)
                 WaitForSingleObject(ctx->closedEvent, 250);
             if (connect)
                 WinHttpCloseHandle(connect);
-            if (session)
-                WinHttpCloseHandle(session);
         }
         HandleGuard(const HandleGuard&) = delete;
         HandleGuard& operator=(const HandleGuard&) = delete;
-    } guard{session, connect, request, ctx};
+    } guard{connect, request, ctx};
 
     if (!request || !ctx->stepEvent || !ctx->closedEvent)
         return {};
@@ -505,27 +531,51 @@ bool ParseWeatherLocationJson(const std::string& body, int serviceIndex, double&
     const auto* f = kF[serviceIndex];
     if (f[0] && !(f[1] ? JsonString(o, f[0]) == f[1] : JsonBool(o, f[0])))
         return false;
-    if (!o.HasKey(f[3]) || !o.HasKey(f[4]) || o.GetNamedValue(f[3]).ValueType() != json::JsonValueType::Number ||
-        o.GetNamedValue(f[4]).ValueType() != json::JsonValueType::Number)
+    auto parseCoord = [&](const wchar_t* key, double& out) -> bool {
+        if (!o.HasKey(key))
+            return false;
+        const auto val = o.GetNamedValue(key);
+        if (val.ValueType() == json::JsonValueType::Number) {
+            out = val.GetNumber();
+            return true;
+        }
+        if (val.ValueType() == json::JsonValueType::String) {
+            const std::wstring s(val.GetString());
+            const wchar_t* start = s.c_str();
+            wchar_t* end = nullptr;
+            errno = 0;
+            const double parsed = std::wcstod(start, &end);
+            if (end == start || errno == ERANGE)
+                return false;
+            while (*end != L'\0' && iswspace(*end))
+                ++end;
+            if (*end != L'\0')
+                return false;
+            out = parsed;
+            return true;
+        }
         return false;
-    const double pLat = o.GetNamedNumber(f[3], 0), pLon = o.GetNamedNumber(f[4], 0);
+    };
+    double pLat = 0, pLon = 0;
+    if (!parseCoord(f[3], pLat) || !parseCoord(f[4], pLon))
+        return false;
     return IsValidWeatherCoords(pLat, pLon) ? (city = JsonString(o, f[2]), lat = pLat, lon = pLon, true) : false;
 }
 
 bool WeatherSource::State::LocateByIp(double& lat, double& lon, std::wstring& city, bool english, bool located)
 {
-    // The network's place: several services, each directly (the system's proxy would give the
-    // proxy's place), then through the proxy (a network that only reaches out through it): one
-    // service blocked or over its limit (#67) is not the end of it.
+    // The network's place: prefer HTTPS geolocation services first, each directly (the system's proxy
+    // would give the proxy's place), then through the proxy (a network that only reaches out through it),
+    // keeping ip-api.com as last fallback.
     struct Service {
         const wchar_t* url;
-        const wchar_t *ok, *okValue, *city, *lat, *lon;
+        int parserIndex;
     };
     const Service services[] = {
-        {english ? L"http://ip-api.com/json/?lang=en&fields=status,city,lat,lon" : L"http://ip-api.com/json/?lang=zh-CN&fields=status,city,lat,lon", L"status",
-         L"success", L"city", L"lat", L"lon"},
-        {english ? L"https://ipwho.is/?lang=en" : L"https://ipwho.is/?lang=zh-CN", L"success", nullptr, L"city", L"latitude", L"longitude"},
-        {L"https://ipapi.co/json/", nullptr, nullptr, L"city", L"latitude", L"longitude"},
+        {english ? L"https://ipwho.is/?lang=en" : L"https://ipwho.is/?lang=zh-CN", 1},
+        {L"https://get.geojs.io/v1/ip/geo.json", 2},
+        {L"https://ipapi.co/json/", 2},
+        {english ? L"http://ip-api.com/json/?lang=en&fields=status,city,lat,lon" : L"http://ip-api.com/json/?lang=zh-CN&fields=status,city,lat,lon", 0},
     };
     for (bool direct : {true, false})
         for (const Service& s : services) {
@@ -535,7 +585,7 @@ bool WeatherSource::State::LocateByIp(double& lat, double& lon, std::wstring& ci
             if (quit_.load())
                 return false;
             double pLat = 0, pLon = 0;
-            if (!ParseWeatherLocationJson(body, int(&s - services), pLat, pLon, city))
+            if (!ParseWeatherLocationJson(body, s.parserIndex, pLat, pLon, city))
                 continue;
             if (!located)
                 lat = pLat, lon = pLon;
@@ -870,6 +920,7 @@ void WeatherSource::State::Run()
         if (notify)
             PostMessageW(notify, message_, 0, 0);
     }
+    CloseHttpSessions();
     winrt::uninit_apartment();
 }
 

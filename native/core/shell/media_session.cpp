@@ -31,6 +31,7 @@
 #include <cstdint>
 #include <cwctype>
 #include <deque>
+#include <memory>
 #include <mutex>
 #include <thread>
 #include <unordered_map>
@@ -102,16 +103,25 @@ template<typename HandlerT, typename OpT> struct AsyncWaitHandler : winrt::imple
     }
 };
 
+inline winrt::handle DuplicateEventHandle(HANDLE source)
+{
+    HANDLE dup = nullptr;
+    if (source && DuplicateHandle(GetCurrentProcess(), source, GetCurrentProcess(), &dup, 0, FALSE, DUPLICATE_SAME_ACCESS))
+        return winrt::handle{dup};
+    return {};
+}
+
 template<typename HandlerT, typename SenderT, typename ArgsT> struct WakeEventHandler
     : winrt::implements<WakeEventHandler<HandlerT, SenderT, ArgsT>, HandlerT, IAgileObject> {
-    HANDLE wake = nullptr;
-    std::atomic<bool>* flag = nullptr;
-    explicit WakeEventHandler(HANDLE w, std::atomic<bool>* f = nullptr) : wake(w), flag(f) {}
+    winrt::handle wake;
+    std::shared_ptr<std::atomic<bool>> flag;
+    explicit WakeEventHandler(HANDLE w, std::shared_ptr<std::atomic<bool>> f = nullptr) : wake(DuplicateEventHandle(w)), flag(std::move(f)) {}
     HRESULT STDMETHODCALLTYPE Invoke(SenderT* /*sender*/, ArgsT* /*args*/) noexcept override
     {
         if (flag)
             flag->store(true, std::memory_order_release);
-        SetEvent(wake);
+        if (wake)
+            SetEvent(wake.get());
         return S_OK;
     }
 };
@@ -202,7 +212,8 @@ struct TrackedSession {
     winrt::com_ptr<IUnknown> identity;
     std::wstring id, appId, title, artist, album;
     EventRegistrationToken playbackToken{}, mediaToken{}, timelineToken{};
-    std::atomic<bool> mediaDirty{true}, timelineDirty{false};
+    std::shared_ptr<std::atomic<bool>> mediaDirty{std::make_shared<std::atomic<bool>>(true)};
+    std::shared_ptr<std::atomic<bool>> timelineDirty{std::make_shared<std::atomic<bool>>(false)};
     int mediaFailCount = 0;
     double mediaRetryAfterMs = 0.0;
     double lastPlayingMs = 0.0;
@@ -416,10 +427,10 @@ private:
                     wake_.handle);
             auto mdHandler =
                 winrt::make<WakeEventHandler<MediaChangedHandler, Wmc::IGlobalSystemMediaTransportControlsSession, Wmc::IMediaPropertiesChangedEventArgs>>(
-                    wake_.handle, &ts->mediaDirty);
+                    wake_.handle, ts->mediaDirty);
             auto tlHandler = winrt::make<
                 WakeEventHandler<TimelineChangedHandler, Wmc::IGlobalSystemMediaTransportControlsSession, Wmc::ITimelinePropertiesChangedEventArgs>>(
-                wake_.handle, &ts->timelineDirty);
+                wake_.handle, ts->timelineDirty);
             s->add_PlaybackInfoChanged(pbHandler.get(), &ts->playbackToken);
             s->add_MediaPropertiesChanged(mdHandler.get(), &ts->mediaToken);
             s->add_TimelinePropertiesChanged(tlHandler.get(), &ts->timelineToken);
@@ -505,8 +516,8 @@ private:
     bool ReadSessionSnapshot(TrackedSession& ts, bool isSystemCurrent, MediaSnapshot& outSnap, MediaSessionSummary& outSummary)
     {
         const double nowMs = ClockMs();
-        const bool timelineUpdated = ts.timelineDirty.exchange(false, std::memory_order_acq_rel);
-        const bool dirty = ts.mediaDirty.exchange(false, std::memory_order_acq_rel);
+        const bool timelineUpdated = ts.timelineDirty->exchange(false, std::memory_order_acq_rel);
+        const bool dirty = ts.mediaDirty->exchange(false, std::memory_order_acq_rel);
         if (dirty) {
             ts.mediaFailCount = 0;
             ts.mediaRetryAfterMs = 0.0;

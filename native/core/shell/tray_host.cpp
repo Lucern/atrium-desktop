@@ -38,6 +38,41 @@ constexpr DWORD kForwardMs = 4000;      // as long as an app waits for Explorer 
 constexpr uint64_t kImageBase = 1ull << 62; // apart from TrayModel's own picture versions
 constexpr wchar_t kTaskband[] = L"TaskbandHWND"; // Explorer's MSTaskSwWClass, on its Shell_TrayWnd
 
+std::mutex g_keepTimerMutex;
+std::unordered_set<HWND> g_armedKeepTimers;
+
+void SetKeepTimerArmed(HWND w, bool arm)
+{
+    if (!w)
+        return;
+    std::lock_guard g(g_keepTimerMutex);
+    if (arm) {
+        if (g_armedKeepTimers.insert(w).second)
+            SetTimer(w, kKeepTimer, kKeepMs, nullptr);
+    } else if (g_armedKeepTimers.erase(w) > 0) {
+        KillTimer(w, kKeepTimer);
+    }
+}
+
+void ClearKeepTimerArmed(HWND w)
+{
+    if (!w)
+        return;
+    std::lock_guard g(g_keepTimerMutex);
+    g_armedKeepTimers.erase(w);
+}
+
+bool ShouldRunKeepTimer(ULONGLONG now, bool dirty, bool hasFlashing, TrayHostYieldReason reason, ULONGLONG broadcastAt)
+{
+    if (dirty || hasFlashing)
+        return true;
+    if (g_hostAside.load(std::memory_order_acquire) > 0 || now < g_hostAsideGraceUntil.load(std::memory_order_acquire))
+        return true;
+    if (reason == TrayHostYieldReason::RapidLoss)
+        return true;
+    return broadcastAt != 0 && now >= broadcastAt && now - broadcastAt < 5000;
+}
+
 DWORD PidOf(HWND h)
 {
     DWORD pid = 0;
@@ -202,7 +237,9 @@ void TrayHost::Run()
     HWINEVENTHOOK shown = SetWinEventHook(EVENT_OBJECT_SHOW, EVENT_OBJECT_SHOW, nullptr, ShellEvent, 0, 0, WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS);
     HWINEVENTHOOK foreground =
         SetWinEventHook(EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND, nullptr, ShellEvent, 0, 0, WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS);
-    KeepFirst(), SetTimer(w, kKeepTimer, kKeepMs, nullptr), SetTimer(w, kPruneTimer, kPruneMs, nullptr);
+    KeepFirst();
+    SetTimer(w, kPruneTimer, kPruneMs, nullptr);
+    SetKeepTimerArmed(w, true);
     if (ready_)
         SetEvent(ready_);
     if (!yielded_ && !stopping_)
@@ -235,6 +272,7 @@ void TrayHost::Run()
 void TrayHost::Broadcast()
 {
     broadcastAt_ = GetTickCount64();
+    SetKeepTimerArmed(window_.load(), true);
     SendNotifyMessageW(HWND_BROADCAST, taskbarCreated_, 0, 0);
     Log(L"tray host: on, apps asked to add their icons again");
 }
@@ -264,6 +302,7 @@ void TrayHost::OnTimer(HWND h, WPARAM w)
 {
     if (w == kKeepTimer) {
         KeepFirst();
+        bool hasFlashing = false;
         {
             std::lock_guard g(mutex_);
             const ULONGLONG now = GetTickCount64();
@@ -273,13 +312,19 @@ void TrayHost::OnTimer(HWND h, WPARAM w)
                     flashing.push_back(key);
             if (flashing != flashingKeys_)
                 flashingKeys_ = std::move(flashing), dirty_ = true;
+            hasFlashing = !flashingKeys_.empty();
         }
         if (dirty_.exchange(false)) {
             LogList();
             NotifyIcons();
         }
+        const ULONGLONG now = GetTickCount64();
+        SetKeepTimerArmed(h, ShouldRunKeepTimer(now, dirty_.load(), hasFlashing, yieldPolicy_.Reason(), broadcastAt_));
     } else if (w == kPruneTimer) {
         Prune();
+        KeepFirst();
+        if (dirty_.load())
+            SetKeepTimerArmed(h, true);
     } else if (w == kPopupTimer) {
         KillTimer(h, kPopupTimer), Popup(true);
     } else if (w == kRecollectTimer) {
@@ -303,7 +348,10 @@ LRESULT TrayHost::Message(HWND h, UINT m, WPARAM w, LPARAM l)
     case WM_TIMER: OnTimer(h, w); return 0;
     case WM_WINDOWPOSCHANGING: reinterpret_cast<WINDOWPOS*>(l)->flags &= ~SWP_SHOWWINDOW; return 0;
     case WM_MOUSEACTIVATE: return MA_NOACTIVATE;
-    case WM_DESTROY: PostQuitMessage(0); return 0;
+    case WM_DESTROY:
+        ClearKeepTimerArmed(h);
+        PostQuitMessage(0);
+        return 0;
     default: break;
     }
     if (m == quit_ && InSendMessageEx(nullptr) == ISMEX_NOSEND) // posted by ~TrayHost
@@ -434,13 +482,17 @@ void TrayHost::Record(DWORD message, DWORD cbData, const void* nidPtr, HWND hwnd
         std::lock_guard g(mutex_);
         auto it = FindIconLocked(key, hasGuid, hwnd, nid.uID);
         if (message == NIM_DELETE) {
-            if (it != icons_.end())
+            if (it != icons_.end()) {
                 icons_.erase(it), dirty_ = true;
+                SetKeepTimerArmed(window_.load(), true);
+            }
             return;
         }
         if (message == NIM_SETVERSION) {
-            if (it != icons_.end() && hasVersion)
+            if (it != icons_.end() && hasVersion) {
                 it->second.version = nid.uVersion, dirty_ = true;
+                SetKeepTimerArmed(window_.load(), true);
+            }
             return;
         }
         if (message != NIM_ADD && message != NIM_MODIFY)
@@ -464,6 +516,7 @@ void TrayHost::Record(DWORD message, DWORD cbData, const void* nidPtr, HWND hwnd
             Log(L"tray host: add '%s' (%s) -> %ld", icon.tip.substr(0, icon.tip.find(L'\n')).c_str(),
                 icon.exe.empty() ? L"-" : PathFindFileNameW(icon.exe.c_str()), long(result));
         dirty_ = true;
+        SetKeepTimerArmed(window_.load(), true);
     }
     if (pendingArt && !stopping_.load())
         QueueArtwork(std::move(*pendingArt));
@@ -598,6 +651,8 @@ void TrayHost::KeepFirst()
         HandleExplorerFront(w, now, wasYieldedBefore);
     }
     FinishKeepFirst(first, shell, shellPid, wasYieldedBefore);
+    if (ShouldRunKeepTimer(now, dirty_.load(), !flashingKeys_.empty(), yieldPolicy_.Reason(), broadcastAt_))
+        SetKeepTimerArmed(w, true);
 }
 
 void TrayHost::HandleExplorerFront(HWND w, ULONGLONG now, bool wasYielded)

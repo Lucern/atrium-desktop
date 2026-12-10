@@ -31,4 +31,7 @@ float MeasureUiText(IDWriteFactory* dw, const std::wstring& s, float px, DWRITE_
 void DrawUiText(ID2D1RenderTarget* rt, IDWriteFactory* dw, const std::wstring& s, IDWriteTextFormat* f, D2D1_RECT_F r, ID2D1Brush* b,
                 D2D1_DRAW_TEXT_OPTIONS options = D2D1_DRAW_TEXT_OPTIONS_NONE);
 
+// Releases cached DirectWrite font collection and typography objects before COM teardown.
+void ShutdownUiFont();
+
 } // namespace atrium

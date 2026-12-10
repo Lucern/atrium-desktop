@@ -64,7 +64,7 @@ std::wstring ShellAppIdOfProcess(const std::wstring& exePath)
         if (const std::wstring image = ProcessImagePath(process); !image.empty() && _wcsicmp(image.c_str(), exePath.c_str()) == 0) {
             wchar_t appId[256]{};
             UINT32 length = UINT32(std::size(appId));
-            if (SUCCEEDED(GetApplicationUserModelId(process, &length, appId)) && length > 1)
+            if (GetApplicationUserModelId(process, &length, appId) == ERROR_SUCCESS && length > 1)
                 id = appId;
         }
         CloseHandle(process);

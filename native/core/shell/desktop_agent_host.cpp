@@ -41,6 +41,7 @@ constexpr UINT kMsgTrayNotify = WM_APP + 1;
 constexpr UINT kMsgTraySnapshot = WM_APP + 2;
 constexpr UINT kMsgTrayYield = WM_APP + 3;
 constexpr UINT kMsgRunTasks = WM_APP + 4;
+constexpr UINT kMsgDropPollStart = WM_APP + 5;
 constexpr UINT_PTR kDropPollTimerId = 1;
 constexpr UINT kDropPollMs = 25;
 constexpr UINT_PTR kWatchdogTimerId = 2;
@@ -49,6 +50,24 @@ constexpr DWORD kDragOverTimeoutMs = 300;
 constexpr DWORD kDropEventTimeoutMs = 500;
 constexpr DWORD kTrayEventTimeoutMs = 1500;
 constexpr size_t kSnapshotRawPixelBudget = 1300 * 1024;
+
+std::mutex g_dropHookMutex;
+std::map<DWORD, HWND> g_dropHookApps;
+
+LRESULT CALLBACK DropMouseHookProc(int code, WPARAM wp, LPARAM lp)
+{
+    if (code >= 0 && (wp == WM_LBUTTONDOWN || wp == WM_RBUTTONDOWN)) {
+        HWND hwnd = nullptr;
+        {
+            std::lock_guard lock(g_dropHookMutex);
+            if (const auto it = g_dropHookApps.find(GetCurrentThreadId()); it != g_dropHookApps.end())
+                hwnd = it->second;
+        }
+        if (hwnd)
+            PostMessageW(hwnd, kMsgDropPollStart, 0, 0);
+    }
+    return CallNextHookEx(nullptr, code, wp, lp);
+}
 
 struct AgentDropTarget;
 
@@ -94,8 +113,12 @@ public:
     void NotifyDragLeave(uint64_t barId)
     {
         SetOverlayTransparentById(barId, true);
-        AgentEventReply reply;
-        SendEvent(AgentEventMessage{AgentEventType::DragLeave}, reply, kDropEventTimeoutMs);
+        QueueDragLeavePush();
+    }
+    void EnsureDropPollActive()
+    {
+        if (!overlays_.empty())
+            SetDropTimer(true);
     }
     bool NotifyDropFiles(uint64_t barId, const std::wstring& key, const std::vector<std::wstring>& paths)
     {
@@ -202,6 +225,15 @@ private:
         }
         evtPushCv_.notify_one();
     }
+    void QueueDragLeavePush()
+    {
+        {
+            std::lock_guard lock(evtPushMutex_);
+            pendingDragLeave_ = true;
+            dragLeaveQueueSeq_ = ++evtQueueSeq_;
+        }
+        evtPushCv_.notify_one();
+    }
     bool RequestTraySnapshotResync()
     {
         for (int n = remainingFailSnapshotPostsForTest_.load(); n > 0;)
@@ -292,6 +324,40 @@ private:
         if (hostHwnd_)
             PostMessageW(hostHwnd_, WM_CLOSE, 0, 0);
     }
+    void SetDropTimer(bool active)
+    {
+        if (!hostHwnd_ || dropTimerActive_ == active)
+            return;
+        dropTimerActive_ = active;
+        if (active)
+            SetTimer(hostHwnd_, kDropPollTimerId, kDropPollMs, nullptr);
+        else
+            KillTimer(hostHwnd_, kDropPollTimerId);
+    }
+    void SyncDropHook(bool needHook)
+    {
+        if (needHook == (dropMouseHook_ != nullptr))
+            return;
+        const DWORD tid = GetCurrentThreadId();
+        if (needHook) {
+            if (!hostHwnd_)
+                return;
+            {
+                std::lock_guard lock(g_dropHookMutex);
+                g_dropHookApps[tid] = hostHwnd_;
+            }
+            dropMouseHook_ = SetWindowsHookExW(WH_MOUSE_LL, DropMouseHookProc, GetModuleHandleW(nullptr), 0);
+            if (!dropMouseHook_) {
+                std::lock_guard lock(g_dropHookMutex);
+                g_dropHookApps.erase(tid);
+            }
+        } else {
+            UnhookWindowsHookEx(dropMouseHook_);
+            dropMouseHook_ = nullptr;
+            std::lock_guard lock(g_dropHookMutex);
+            g_dropHookApps.erase(tid);
+        }
+    }
     void OnDropPollTimer();
     void OnWatchdogTimer()
     {
@@ -317,6 +383,10 @@ private:
         case kMsgRunTasks: self->DrainStaTasks(); return 0;
         case kMsgTraySnapshot: self->PushTraySnapshot(); return 0;
         case kMsgTrayYield: self->PushTrayYield(); return 0;
+        case kMsgDropPollStart:
+            self->SetDropTimer(true);
+            self->OnDropPollTimer();
+            return 0;
         case WM_TIMER:
             if (wp == kDropPollTimerId)
                 self->OnDropPollTimer();
@@ -359,12 +429,13 @@ private:
     HANDLE evtPipe_ = INVALID_HANDLE_VALUE;
     RateLimitedLogGate evtLogGate_{5000};
     std::condition_variable evtPushCv_;
-    bool pendingYield_ = false, resyncNeeded_ = false, resyncInFlight_ = false;
+    bool pendingYield_ = false, pendingDragLeave_ = false, resyncNeeded_ = false, resyncInFlight_ = false;
     ULONGLONG snapshotRetryAfterMs_ = 0;
     std::atomic<int> remainingFailSnapshotPostsForTest_{0};
     std::optional<DequeuedEvtPush> queuedSnapshot_;
     AgentEventMessage queuedYield_;
-    uint64_t evtQueueSeq_ = 0, snapshotQueueSeq_ = 0, yieldQueueSeq_ = 0;
+    uint64_t evtQueueSeq_ = 0, snapshotQueueSeq_ = 0, yieldQueueSeq_ = 0, dragLeaveQueueSeq_ = 0;
+    HHOOK dropMouseHook_ = nullptr;
     std::thread cmdThread_, evtPushThread_;
 };
 
@@ -396,6 +467,8 @@ struct AgentDropTarget : winrt::implements<AgentDropTarget, IDropTarget> {
         FORMATETC fe{CF_HDROP, nullptr, DVASPECT_CONTENT, -1, TYMED_HGLOBAL};
         hasFiles = data && data->QueryGetData(&fe) == S_OK;
         inDrag = true;
+        if (app)
+            app->EnsureDropPollActive();
         EvalEffect(pt, effect);
         return S_OK;
     }
@@ -486,10 +559,8 @@ void DesktopAgentHostApp::Cleanup()
 
 void DesktopAgentHostApp::DestroyAllOverlays()
 {
-    if (dropTimerActive_ && hostHwnd_) {
-        KillTimer(hostHwnd_, kDropPollTimerId);
-        dropTimerActive_ = false;
-    }
+    SetDropTimer(false);
+    SyncDropHook(false);
     prevButtonDown_ = false;
     buttonPressedInsideOverlay_ = false;
     for (auto& [id, ov] : overlays_)
@@ -763,22 +834,29 @@ std::optional<DequeuedEvtPush> DesktopAgentHostApp::WaitAndDequeueEvtPush(DWORD 
     for (;;) {
         const ULONGLONG now = GetTickCount64();
         const bool cooling = (snapshotRetryAfterMs_ != 0 && now < snapshotRetryAfterMs_);
-        if (quitRequested_.load() || pendingYield_ || (queuedSnapshot_.has_value() && !cooling) || (resyncNeeded_ && !resyncInFlight_ && !cooling))
+        if (quitRequested_.load() || pendingDragLeave_ || pendingYield_ || (queuedSnapshot_.has_value() && !cooling) ||
+            (resyncNeeded_ && !resyncInFlight_ && !cooling))
             break;
         if (cooling)
-            evtPushCv_.wait_for(lock, std::chrono::milliseconds(snapshotRetryAfterMs_ - now), [&] { return quitRequested_.load() || pendingYield_; });
+            evtPushCv_.wait_for(lock, std::chrono::milliseconds(snapshotRetryAfterMs_ - now),
+                                [&] { return quitRequested_.load() || pendingDragLeave_ || pendingYield_; });
         else if (resyncInFlight_) {
             if (!evtPushCv_.wait_for(lock, std::chrono::milliseconds(resyncBackoffMs),
-                                     [&] { return quitRequested_.load() || pendingYield_ || queuedSnapshot_.has_value(); }))
+                                     [&] { return quitRequested_.load() || pendingDragLeave_ || pendingYield_ || queuedSnapshot_.has_value(); }))
                 resyncInFlight_ = false;
         } else {
-            evtPushCv_.wait(lock, [&] { return quitRequested_.load() || pendingYield_ || queuedSnapshot_.has_value() || resyncNeeded_; });
+            evtPushCv_.wait(lock, [&] { return quitRequested_.load() || pendingDragLeave_ || pendingYield_ || queuedSnapshot_.has_value() || resyncNeeded_; });
         }
     }
     if (quitRequested_.load())
         return std::nullopt;
     const ULONGLONG now = GetTickCount64();
     const bool snapshotReady = queuedSnapshot_.has_value() && (snapshotRetryAfterMs_ == 0 || now >= snapshotRetryAfterMs_);
+    if (pendingDragLeave_ && (!pendingYield_ || dragLeaveQueueSeq_ < yieldQueueSeq_) && (!snapshotReady || dragLeaveQueueSeq_ < snapshotQueueSeq_)) {
+        pendingDragLeave_ = false;
+        dragLeaveQueueSeq_ = 0;
+        return DequeuedEvtPush{.msg = AgentEventMessage{AgentEventType::DragLeave}};
+    }
     if (pendingYield_ && (!snapshotReady || yieldQueueSeq_ < snapshotQueueSeq_)) {
         if (queuedSnapshot_.has_value() && snapshotQueueSeq_ < yieldQueueSeq_) {
             ClearPendingSnapshotLocked();
@@ -812,7 +890,8 @@ void DesktopAgentHostApp::EvtPushLoop()
         std::string fallbackPayload;
         const std::string& payload = item->preSerializedPayload.empty() ? (fallbackPayload = SerializeAgentEvent(item->msg)) : item->preSerializedPayload;
         AgentEventReply reply;
-        if (SendSerializedEvent(item->msg.type, payload, reply, kTrayEventTimeoutMs) && reply.ok) {
+        const DWORD timeoutMs = item->msg.type == AgentEventType::DragLeave ? kDropEventTimeoutMs : kTrayEventTimeoutMs;
+        if (SendSerializedEvent(item->msg.type, payload, reply, timeoutMs) && reply.ok) {
             if (item->msg.type == AgentEventType::TraySnapshot) {
                 resyncBackoffMs = 250;
                 inSnapshotBackoff = false;
@@ -829,6 +908,8 @@ void DesktopAgentHostApp::EvtPushLoop()
             }
             continue;
         }
+        if (item->msg.type == AgentEventType::DragLeave)
+            continue;
         std::lock_guard lock(evtPushMutex_);
         if (item->msg.type == AgentEventType::TraySnapshot)
             snapshotBusy_ = false;
@@ -964,12 +1045,15 @@ bool DesktopAgentHostApp::SyncDropBars(const std::vector<AgentBarRect>& bars)
         DestroyOverlay(kv.second);
         return true;
     });
-    if (hostHwnd_ && overlays_.empty() == dropTimerActive_) {
-        dropTimerActive_ = !overlays_.empty();
-        if (dropTimerActive_)
-            SetTimer(hostHwnd_, kDropPollTimerId, kDropPollMs, nullptr);
-        else
-            KillTimer(hostHwnd_, kDropPollTimerId);
+    if (overlays_.empty()) {
+        SetDropTimer(false);
+        SyncDropHook(false);
+    } else {
+        SyncDropHook(true);
+        const bool buttonDown = (GetAsyncKeyState(VK_LBUTTON) < 0) || (GetAsyncKeyState(VK_RBUTTON) < 0);
+        const bool anyInDrag = std::ranges::any_of(overlays_, [](const auto& kv) { return kv.second.target && kv.second.target->inDrag; });
+        if (!dropMouseHook_ || buttonDown || anyInDrag)
+            SetDropTimer(true);
     }
     return allOk;
 }
@@ -977,8 +1061,10 @@ bool DesktopAgentHostApp::SyncDropBars(const std::vector<AgentBarRect>& bars)
 void DesktopAgentHostApp::OnDropPollTimer()
 {
     POINT pt{};
-    if (overlays_.empty() || !GetCursorPos(&pt))
+    if (overlays_.empty() || !GetCursorPos(&pt)) {
+        SetDropTimer(false);
         return;
+    }
     const bool buttonDown = (GetAsyncKeyState(VK_LBUTTON) < 0) || (GetAsyncKeyState(VK_RBUTTON) < 0);
     const bool cursorInAny = std::ranges::any_of(overlays_, [&](const auto& kv) { return PtInRect(&kv.second.rect, pt) != FALSE; });
     buttonPressedInsideOverlay_ = buttonDown && (prevButtonDown_ ? buttonPressedInsideOverlay_ : cursorInAny);
@@ -988,6 +1074,7 @@ void DesktopAgentHostApp::OnDropPollTimer()
     if (GetGUIThreadInfo(0, &gui) && gui.hwndCapture)
         GetWindowThreadProcessId(gui.hwndCapture, &capturePid);
     const bool externalDrag = buttonDown && !buttonPressedInsideOverlay_ && (capturePid != corePid_) && (GetCapture() == nullptr);
+    bool anyInDrag = false;
     for (auto& [id, ov] : overlays_) {
         const bool cursorIn = PtInRect(&ov.rect, pt) != FALSE;
         if (ov.target && ov.target->inDrag && (!buttonDown || !cursorIn)) {
@@ -995,8 +1082,12 @@ void DesktopAgentHostApp::OnDropPollTimer()
             if (!buttonDown)
                 NotifyDragLeave(id);
         }
+        if (ov.target && ov.target->inDrag)
+            anyInDrag = true;
         SetOverlayTransparent(ov, !(cursorIn && externalDrag));
     }
+    if (dropMouseHook_ && !buttonDown && !anyInDrag)
+        SetDropTimer(false);
 }
 
 } // namespace

@@ -9,9 +9,11 @@
 #include <gtest/gtest.h>
 #include <winioctl.h>
 
+#include <atomic>
 #include <filesystem>
 #include <fstream>
 #include <string>
+#include <thread>
 #include <vector>
 
 namespace {
@@ -1088,6 +1090,88 @@ TEST(FrecencyStoreTest, ComputesDecayingBoostEnforcesBoundPersistsAndIsolatesPer
 
     std::error_code ec;
     std::filesystem::remove_all(root, ec);
+}
+
+TEST(FrecencyStoreTest, ConcurrentSnapshotForSidAndNoteOpenedStress)
+{
+    wchar_t tempBuf[MAX_PATH]{};
+    GetTempPathW(MAX_PATH, tempBuf);
+    const std::filesystem::path root =
+        std::filesystem::path(tempBuf) / (L"atrium-frec-race-" + std::to_wstring(GetCurrentProcessId()) + L"-" + std::to_wstring(GetTickCount64()));
+    std::filesystem::create_directories(root);
+
+    const std::wstring sidAlice = L"S-1-5-21-555-666-1001";
+    FrecencyManager mgr(root.wstring(), 64);
+    mgr.NoteOpened(sidAlice, L"C:\\Work\\seed_item.txt", kNowTime);
+
+    std::atomic<bool> done{false};
+    std::thread writer([&mgr, &sidAlice, &done] {
+        for (int i = 0; i < 200; ++i) {
+            const std::wstring path = L"C:\\Work\\doc_" + std::to_wstring(i % 80) + L".txt";
+            mgr.NoteOpened(sidAlice, path, kNowTime + static_cast<uint64_t>(i));
+        }
+        done.store(true, std::memory_order_release);
+    });
+
+    std::vector<std::thread> readers;
+    readers.reserve(4);
+    for (int t = 0; t < 4; ++t) {
+        readers.emplace_back([&mgr, &sidAlice, &done] {
+            while (!done.load(std::memory_order_acquire)) {
+                const auto snap = mgr.SnapshotForSid(sidAlice);
+                ASSERT_NE(snap, nullptr);
+                EXPECT_FALSE(snap->Empty());
+                (void)snap->MightMatchLeaf("doc_0.txt");
+                (void)snap->BonusForFoldedPath("c:\\work\\doc_0.txt", kNowTime + 300);
+            }
+        });
+    }
+
+    writer.join();
+    for (std::thread& r : readers)
+        r.join();
+
+    const auto finalSnap = mgr.SnapshotForSid(sidAlice);
+    ASSERT_NE(finalSnap, nullptr);
+    EXPECT_LE(finalSnap->Size(), 64u);
+    EXPECT_GT(finalSnap->BonusForFoldedPath("c:\\work\\doc_79.txt", kNowTime + 300), 0);
+
+    std::error_code ec;
+    std::filesystem::remove_all(root, ec);
+}
+
+TEST(VolumeStoreTest, ChildIndexHandlesNestedFolderDeleteAndSwapMove)
+{
+    VolumeStore store(L"C:", kRootFrn, 1);
+    store.Upsert(10, kRootFrn, L"ParentA", kFlagFolder);
+    store.Upsert(20, kRootFrn, L"ParentB", kFlagFolder);
+    store.Upsert(21, 20, L"inside_b.txt", 0);
+    // ChildD sits at the very end (lastIdx) while being a child of ParentA (idx 0).
+    store.Upsert(30, 10, L"ChildD", kFlagFolder);
+    store.Upsert(31, 30, L"deep.txt", 0);
+
+    // Swap-removing ParentA (index 0) when lastIdx (index 4, deep.txt) or ParentB's child moves must keep ChildD orphaned
+    // and ParentB intact; also test deleting ParentA when ChildD is at the very last slot.
+    VolumeStore store2(L"C:", kRootFrn, 2);
+    store2.Upsert(10, kRootFrn, L"ParentA", kFlagFolder); // idx 0
+    store2.Upsert(20, kRootFrn, L"ParentB", kFlagFolder); // idx 1
+    store2.Upsert(21, 20, L"inside_b.txt", 0);            // idx 2
+    store2.Upsert(30, 10, L"ChildD", kFlagFolder);        // idx 3 (lastIdx, child of idx 0!)
+
+    ASSERT_TRUE(store2.Remove(10));
+    EXPECT_TRUE(store2.BuildPath(30).empty());
+    EXPECT_EQ(store2.BuildPath(20), L"C:\\ParentB");
+    EXPECT_EQ(store2.BuildPath(21), L"C:\\ParentB\\inside_b.txt");
+
+    // Delete ParentB (which now has child inside_b.txt) and verify surviving orphans stay clean.
+    ASSERT_TRUE(store2.Remove(20));
+    EXPECT_TRUE(store2.BuildPath(21).empty());
+
+    // Verify original store also orphans ChildD and deep.txt while keeping ParentB\inside_b.txt intact.
+    ASSERT_TRUE(store.Remove(10));
+    EXPECT_TRUE(store.BuildPath(30).empty());
+    EXPECT_TRUE(store.BuildPath(31).empty());
+    EXPECT_EQ(store.BuildPath(21), L"C:\\ParentB\\inside_b.txt");
 }
 
 } // namespace

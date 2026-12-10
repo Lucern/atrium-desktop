@@ -229,6 +229,12 @@ private:
     uint32_t ResolveParentIndex(uint64_t parentFrn) const;
     void SetRecordParent(uint32_t idx, uint64_t parentFrn);
     void ResolveWaitingChildren(uint64_t folderFrn, uint32_t folderIdx);
+    void ResetChildIndex();
+    void EnsureChildIndex();
+    void LinkChild(uint32_t idx, uint32_t parentIdx);
+    void UnlinkChild(uint32_t idx, uint32_t parentIdx);
+    void DetachChildrenOf(uint32_t parentIdx);
+    void ReparentChildren(uint32_t oldParentIdx, uint32_t newParentIdx);
     EncodedName EncodeAndAppendName(std::wstring_view name, uint8_t baseFlags);
     void StoreMetadata(uint32_t recordIndex, uint64_t frn, bool hasMetadata, uint64_t size, uint64_t lastWrite);
     void StoreCompactSize(uint32_t recordIndex, uint64_t frn, uint64_t size);
@@ -257,6 +263,10 @@ private:
     bool bulkBuilding_ = false;
     std::unordered_map<uint32_t, uint64_t> unresolvedParents_;
     std::vector<PendingRenameEntry> pendingRenames_;
+    bool childIndexBuilt_ = false;
+    std::vector<uint32_t> prevSibling_;
+    std::vector<uint32_t> nextSibling_;
+    std::unordered_map<uint32_t, uint32_t> firstChild_;
 };
 
 } // namespace atrium::index

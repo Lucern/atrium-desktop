@@ -15,6 +15,8 @@
 
 #include <algorithm>
 #include <cmath>
+#include <unordered_map>
+#include <unordered_set>
 #include <utility>
 
 namespace atrium {
@@ -66,6 +68,41 @@ std::vector<std::wstring> ReadDropPaths(IDataObject* data)
     }
     ReleaseStgMedium(&sm);
     return paths;
+}
+
+struct WidgetShadowCache {
+    winrt::com_ptr<ID2D1Device> device;
+    winrt::com_ptr<ID2D1CommandList> shadow;
+    float w = 0, h = 0, scale = 0;
+};
+
+std::unordered_map<const void*, WidgetShadowCache>& ShadowCaches()
+{
+    static std::unordered_map<const void*, WidgetShadowCache> cache;
+    return cache;
+}
+
+std::unordered_map<const void*, std::unordered_set<std::wstring>>& ShelfKeyCaches()
+{
+    static std::unordered_map<const void*, std::unordered_set<std::wstring>> cache;
+    return cache;
+}
+
+void PruneWidgetShelfKeys(const void* widgetPtr, Surface& surface, WidgetKind kind, const WidgetContent& content, const WidgetWorld& world)
+{
+    std::unordered_set<std::wstring> live;
+    if (world.shelf) {
+        for (size_t idx : ShelfVisibleItems(kind, content, *world.shelf)) {
+            const ShelfItem& it = (*world.shelf)[idx];
+            if (it.icon && !it.icon->Empty())
+                live.insert(L"shelf|" + it.path + L"|" + std::to_wstring(it.modified) + L"|" + std::to_wstring(it.icon->width));
+        }
+    }
+    auto& prev = ShelfKeyCaches()[widgetPtr];
+    for (const std::wstring& k : prev)
+        if (!live.contains(k))
+            surface.ForgetImage(k);
+    prev = std::move(live);
 }
 
 struct ShelfDropTarget : winrt::implements<ShelfDropTarget, IDropTarget> {
@@ -153,11 +190,14 @@ void DesktopWidgets::SetMaterial(WidgetMaterial material)
     if (material == material_)
         return;
     material_ = material;
-    for (auto& w : widgets_)
+    for (auto& w : widgets_) {
+        if (material_ != WidgetMaterial::Color)
+            ShadowCaches().erase(w.get());
         if (w->surface) {
             w->surface->SetGlassless(material_ == WidgetMaterial::Color);
             w->surface->Invalidate();
         }
+    }
 }
 
 void DesktopWidgets::SetLocation(const WidgetLocationConfig& location)
@@ -232,6 +272,12 @@ DesktopWidgets::~DesktopWidgets()
     photoCv_.notify_one();
     if (photoWorker_.joinable())
         photoWorker_.join();
+    shelf_.reset();
+    media_.reset();
+    beat_.reset();
+    weather_.reset();
+    bluetooth_.reset();
+    network_.reset();
     if (zSentinel_)
         DestroyWindow(zSentinel_);
     if (topmostFloor_)
@@ -257,6 +303,7 @@ void DesktopWidgets::SetEnabled(bool on)
         SetTimer(host_, kTickTimer, 1000, nullptr);
         SetTimer(host_, kSafetyTimer, kSafetyNormalMs, nullptr);
         Build();
+        Tick();
         const DWORD flags = WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS;
         hook_ = SetWinEventHook(EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND, nullptr, OnWinEvent, 0, 0, flags);
         minHook_ = SetWinEventHook(EVENT_SYSTEM_MINIMIZESTART, EVENT_SYSTEM_MINIMIZEEND, nullptr, OnWinEvent, 0, 0, flags);
@@ -275,6 +322,7 @@ void DesktopWidgets::SetEnabled(bool on)
         KillTimer(host_, kRestackFollowupTimer);
         wasShowDesktop_ = false;
         restackPosted_ = false;
+        safetyDirty_ = false;
         restackFollowupStage_ = 0;
         weather_->SetActive(false);
         bluetooth_->SetActive(false);
@@ -285,6 +333,7 @@ void DesktopWidgets::SetEnabled(bool on)
         if (KillTimer(host_, kSaveTimer))
             Save(); // typing not saved yet
         Clear();
+        UpdateSources();
         ParkTopmostFloor();
         Log(L"widgets: off");
     }
@@ -389,6 +438,8 @@ void DesktopWidgets::Clear()
     EndAnyEdit();
     DestroyEditHost();
     for (auto& w : widgets_) {
+        ShadowCaches().erase(w.get());
+        ShelfKeyCaches().erase(w.get());
         DetachDropTarget(*w);
         if (w->surface)
             w->surface->Hide(false);
@@ -443,6 +494,7 @@ void DesktopWidgets::Place(Widget& w, bool glide)
         return;
     if (w.overflowHidden) {
         w.glideMs = 0;
+        ShadowCaches().erase(&w);
         if (w.surface->Visible())
             w.surface->Hide(false);
         return;
@@ -552,6 +604,8 @@ void DesktopWidgets::RemoveNow(Widget& w)
         editingWidget_ = nullptr;
     std::unique_ptr<Widget> gone = std::move(*it);
     widgets_.erase(it);
+    ShadowCaches().erase(gone.get());
+    ShelfKeyCaches().erase(gone.get());
     DetachDropTarget(*gone);
     if (gone->surface)
         gone->surface->Hide(false);
@@ -604,6 +658,7 @@ void CALLBACK DesktopWidgets::OnWinEvent(HWINEVENTHOOK, DWORD event, HWND h, LON
     const bool clickThrough = (ex & (WS_EX_TRANSPARENT | WS_EX_LAYERED)) == (WS_EX_TRANSPARENT | WS_EX_LAYERED);
     if (!ShouldWidgetWinEventTriggerRestack(event, isOurs, topmost, toolwindow, owned, clickThrough, g_widgets->wasShowDesktop_))
         return;
+    g_widgets->safetyDirty_ = true;
     if (!g_widgets->restackPosted_) {
         g_widgets->restackPosted_ = true; // a burst of events, one restack right after it
         PostMessageW(g_widgets->host_, WM_WIDGET_RESTACK, 0, 0);
@@ -713,7 +768,10 @@ void DesktopWidgets::OnHostTimer(WPARAM timerId)
 {
     switch (timerId) {
     case kTickTimer: Tick(); break;
-    case kSafetyTimer: Restack(); break;
+    case kSafetyTimer:
+        if (std::exchange(safetyDirty_, false) || wasShowDesktop_)
+            Restack();
+        break;
     case kRestackFollowupTimer:
         if (restackFollowupStage_ == 1) {
             restackFollowupStage_ = 2;
@@ -888,6 +946,9 @@ void DesktopWidgets::OnMedia(LPARAM lp)
     world_.media = &mediaSnap_;
     if (mediaSnap_.artworkVersion != mediaArtVersion_) {
         mediaArtVersion_ = mediaSnap_.artworkVersion;
+        for (auto& w : widgets_)
+            if (w->kind == WidgetKind::Music && w->surface)
+                w->surface->ForgetImage(L"wm|art");
         world_.mediaArt = mediaSnap_.artwork && !mediaSnap_.artwork->Empty() ? RoundArtwork(*mediaSnap_.artwork, 12.f / 52.f) : IconImage{};
         world_.mediaArtVersion = mediaArtVersion_;
         world_.mediaTint = mediaSnap_.artwork && !mediaSnap_.artwork->Empty() ? ArtworkTint(*mediaSnap_.artwork) : std::nullopt;
@@ -927,29 +988,43 @@ void DesktopWidgets::SampleSystem()
 
 // ---- painting ------------------------------------------------------------------
 
-// Without glass there is no glass shadow: a soft one of its own in the margin, a little lower
-// than the face, as under macOS's widgets. Only around the face (it is opaque, and already drawn).
-void DesktopWidgets::PaintShadow(Canvas& c, D2D1_RECT_F face)
+// Without glass there is no glass shadow: a soft one of its own in the margin, drawn behind
+// the opaque rounded face via DESTINATION_OVER so the opaque face occludes the interior.
+void DesktopWidgets::PaintShadow(Widget& w, Canvas& c, D2D1_RECT_F face)
 {
     ID2D1DeviceContext* d2d = c.D2D();
-    winrt::com_ptr<ID2D1Factory> factory;
-    d2d->GetFactory(factory.put());
-    winrt::com_ptr<ID2D1RectangleGeometry> outer;
-    winrt::com_ptr<ID2D1RoundedRectangleGeometry> inner;
-    winrt::com_ptr<ID2D1PathGeometry> ring;
-    winrt::com_ptr<ID2D1GeometrySink> sink;
-    const D2D1_RECT_F px = c.Px(face);
-    const float r = kWidgetRadius * c.scale, room = 14 * c.scale;
-    if (FAILED(factory->CreateRectangleGeometry(D2D1::RectF(px.left - room, px.top - room, px.right + room, px.bottom + room), outer.put())) ||
-        FAILED(factory->CreateRoundedRectangleGeometry(D2D1::RoundedRect(px, r, r), inner.put())) || FAILED(factory->CreatePathGeometry(ring.put())) ||
-        FAILED(ring->Open(sink.put())) || FAILED(outer->CombineWithGeometry(inner.get(), D2D1_COMBINE_MODE_EXCLUDE, nullptr, sink.get())) ||
-        FAILED(sink->Close()))
-        return;
-    d2d->PushLayer(D2D1::LayerParameters1(D2D1::InfiniteRect(), ring.get()), nullptr);
-    for (int i = 9; i >= 1; --i)
-        c.Fill(D2D1::RectF(face.left - float(i), face.top - float(i) + 2, face.right + float(i), face.bottom + float(i) + 2), kWidgetRadius + float(i),
-               D2D1::ColorF(0, 0, 0, 0.018f));
-    d2d->PopLayer();
+    winrt::com_ptr<ID2D1Device> dev;
+    d2d->GetDevice(dev.put());
+    const float fw = face.right - face.left, fh = face.bottom - face.top;
+    auto& entry = ShadowCaches()[&w];
+    if (!entry.shadow || entry.device.get() != dev.get() || entry.w != fw || entry.h != fh || entry.scale != c.scale) {
+        entry = {};
+        winrt::com_ptr<ID2D1CommandList> shadow;
+        winrt::com_ptr<ID2D1SolidColorBrush> brush;
+        if (FAILED(d2d->CreateCommandList(shadow.put())) || FAILED(d2d->CreateSolidColorBrush(D2D1::ColorF(0, 0, 0, 0.018f), brush.put())))
+            return;
+        winrt::com_ptr<ID2D1Image> target;
+        D2D1_MATRIX_3X2_F transform{};
+        d2d->GetTarget(target.put());
+        d2d->GetTransform(&transform);
+        d2d->SetTarget(shadow.get());
+        d2d->SetTransform(D2D1::Matrix3x2F::Identity());
+        for (int i = 9; i >= 1; --i) {
+            const D2D1_RECT_F px = c.Px(D2D1::RectF(face.left - float(i), face.top - float(i) + 2, face.right + float(i), face.bottom + float(i) + 2));
+            const float r = (kWidgetRadius + float(i)) * c.scale;
+            d2d->FillRoundedRectangle(D2D1::RoundedRect(px, r, r), brush.get());
+        }
+        d2d->SetTarget(target.get());
+        d2d->SetTransform(transform);
+        if (FAILED(shadow->Close()))
+            return;
+        entry.device = std::move(dev);
+        entry.shadow = std::move(shadow);
+        entry.w = fw;
+        entry.h = fh;
+        entry.scale = c.scale;
+    }
+    d2d->DrawImage(entry.shadow.get(), nullptr, nullptr, D2D1_INTERPOLATION_MODE_NEAREST_NEIGHBOR, D2D1_COMPOSITE_MODE_DESTINATION_OVER);
 }
 
 // The bars as the card moves them (MusicBars), frame by frame while they move; settled while the
@@ -1005,8 +1080,10 @@ void DesktopWidgets::Paint(Widget& w, Canvas& c)
     if (w.kind == WidgetKind::Music)
         StepBars(w, c);
     const float scrollTo = w.content.scroll;
-    if (w.kind == WidgetKind::DeskFiles || w.kind == WidgetKind::DeskApps)
+    if (w.kind == WidgetKind::DeskFiles || w.kind == WidgetKind::DeskApps) {
+        PruneWidgetShelfKeys(&w, *w.surface, w.kind, w.content, world_);
         w.content.scroll = GlideScroll(w, c);
+    }
     PaintWidget(c, w.kind, w.size, material_, w.content, world_, w.hits);
     w.content.scroll = scrollTo;
     if ((w.hover || w.resizing) && !w.dragging && Resizable(w.kind)) {
@@ -1018,7 +1095,7 @@ void DesktopWidgets::Paint(Widget& w, Canvas& c)
     c.Unclip();
     c.MaskRounded(bounds, kWidgetRadius);
     if (material_ == WidgetMaterial::Color)
-        PaintShadow(c, bounds);
+        PaintShadow(w, c, bounds);
     if (w.content.editing)
         PlaceImeWindow(w);
 }

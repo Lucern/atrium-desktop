@@ -22,6 +22,16 @@ inline constexpr size_t kWeChatDbPageSize = 4096;
 inline constexpr size_t kWeChatDbReserveSize = 80;
 inline constexpr size_t kWeChatWalHeaderSize = 32;
 inline constexpr size_t kWeChatWalFrameHeaderSize = 24;
+inline constexpr size_t kWeChatMaxDbBytes = 256 * 1024 * 1024;
+inline constexpr uint32_t kWeChatMaxDbPages = static_cast<uint32_t>(kWeChatMaxDbBytes / kWeChatDbPageSize);
+
+struct WeChatWalHeader {
+    bool valid = false;
+    bool bigEndianChecksum = false;
+    uint32_t s0 = 0;
+    uint32_t s1 = 0;
+    std::array<uint8_t, 8> salt{};
+};
 
 struct WeChatDbKeyCandidate {
     std::array<uint8_t, 32> key{};
@@ -62,6 +72,9 @@ std::wstring ExtractPathFromWeChatConfig(std::string_view raw);
 std::vector<WeChatDbKeyCandidate> ExtractHexKeyCandidates(std::string_view decoded);
 bool VerifySqlCipher4Page1(const uint8_t key32[32], const uint8_t page1[kWeChatDbPageSize], const uint8_t* explicitSalt16 = nullptr);
 bool DecryptSqlCipher4Buffer(const std::vector<uint8_t>& rawDb, const uint8_t key32[32], bool plainHeader48, std::vector<uint8_t>& outPlain);
+void UpdateWeChatWalChecksum(const uint8_t* data, size_t byteLen, bool bigEndian, uint32_t& s0, uint32_t& s1);
+WeChatWalHeader ValidateWeChatWalHeader(const uint8_t* hdr, size_t len);
+bool VerifyWeChatWalFrameChecksum(const uint8_t* frameHdr, const uint8_t* framePage, bool bigEndian, uint32_t& ioS0, uint32_t& ioS1);
 bool MergeEncryptedWalInMemory(std::vector<uint8_t>& plainDb, const std::vector<uint8_t>& rawWal, const uint8_t key32[32], bool plainHeader48);
 WeChatRow BuildWeChatDbRow(const WeChatDbSessionRecord& rec, const WeChatContactPolicy* contact);
 bool IsOwnWeChatAccountSender(std::wstring_view accountDir, std::wstring_view rawLastSender);
@@ -90,6 +103,8 @@ private:
     bool AttachAndExtractKeys(DWORD pid);
     bool RefreshContacts(ULONGLONG nowTick, bool force);
     bool RefreshSessions(std::vector<std::pair<std::wstring, WeChatRow>>& outRows);
+    template<typename ReaderFn> bool TryQuerySnapshot(const std::wstring& path, const DbKey& dbKey, bool includeWal, bool runQuickCheck,
+                                                      WeChatFileStamp& outDbStamp, WeChatFileStamp& outWalStamp, ReaderFn&& reader) const;
     bool DecryptDbSnapshot(const std::wstring& path, const DbKey& dbKey, bool includeWal, std::vector<uint8_t>& outPlain, WeChatFileStamp& outDbStamp,
                            WeChatFileStamp& outWalStamp) const;
 
@@ -97,6 +112,8 @@ private:
     bool mainProcessChecked_ = false;
     bool isMainProcess_ = false;
     bool attached_ = false;
+    size_t keyExtractFailCount_ = 0;
+    size_t sessionQueryFailCount_ = 0;
     ULONGLONG nextRetryTick_ = 0;
     ULONGLONG lastContactRefreshTick_ = 0;
     WeChatAccountDbPaths paths_;

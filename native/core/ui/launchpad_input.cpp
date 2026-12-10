@@ -87,13 +87,14 @@ bool Launchpad::Message(UINT m, WPARAM w, LPARAM l, LRESULT& result)
             ReleaseCapture();
         return true;
     case WM_CAPTURECHANGED:
-        if (reinterpret_cast<HWND>(l) != surface_.Hwnd() && (down_ || dragging_ || pressed_ != -1)) {
-            DropLifted();
-            down_ = dragging_ = false;
-            pressed_ = -1;
-            SetPage(int(std::lround(pageShown_)));
-        }
+        if (reinterpret_cast<HWND>(l) != surface_.Hwnd())
+            AbortActiveDrag();
         return true;
+    case WM_CANCELMODE:
+        if (GetCapture() == surface_.Hwnd())
+            ReleaseCapture();
+        AbortActiveDrag();
+        return false;
     case WM_RBUTTONUP: AppMenu(pt); return true;
     case WM_MOUSEWHEEL:
     case WM_MOUSEHWHEEL: {
@@ -239,6 +240,16 @@ void Launchpad::Type(wchar_t ch)
     Filter();
     surface_.Invalidate();
     PlaceIme();
+}
+
+void Launchpad::AbortActiveDrag()
+{
+    if (!down_ && !dragging_ && pressed_ == -1 && lifted_ < 0)
+        return;
+    CancelDrag();
+    down_ = dragging_ = false;
+    pressed_ = -1;
+    SetPage(int(std::lround(pageShown_)));
 }
 
 void Launchpad::Press(POINT pt)

@@ -40,6 +40,13 @@ Assert-Flags $settingsPkg $expectSettingsPkg 'settings-csproj-pr'
 $settingsManifest = Get-ChangeClassification -EventName 'pull_request' -ChangedFiles @('settings/Atrium.Settings/app.manifest')
 Assert-Flags $settingsManifest $expectSettingsPkg 'settings-manifest-pr'
 
+# 4b. Indexer version/protocol changes mark native, packaging, and lint true
+$expectIndexerPkg = @{ full = $false; lint = $true; native = $true; settings = $false; locales = $false; tools = $false; packaging = $true }
+Assert-Flags (Get-ChangeClassification -EventName 'pull_request' -ChangedFiles @('native/indexer/service/indexer.rc.in')) `
+    $expectIndexerPkg 'indexer-rc-pr'
+Assert-Flags (Get-ChangeClassification -EventName 'pull_request' -ChangedFiles @('native/indexer/index_protocol.h')) `
+    $expectIndexerPkg 'indexer-proto-pr'
+
 # 5. Direct push to main, schedule, workflow_dispatch, and ForceFull always run full CI (even for docs)
 $mainPush = Get-ChangeClassification -EventName 'push' -ChangedFiles @('README.md')
 Assert-Flags $mainPush $allTrue 'main-push-always-full'

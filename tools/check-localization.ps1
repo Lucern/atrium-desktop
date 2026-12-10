@@ -66,8 +66,8 @@ foreach ($file in $nativeFiles) {
         Add-Key (Unescaped $match.Groups[2].Value) $kind
     }
 }
-$settingsFiles = Get-ChildItem (Join-Path $root 'settings/Atrium.Settings') -File -Filter *.cs |
-    Where-Object Name -ne 'Loc.cs'
+$settingsFiles = Get-ChildItem (Join-Path $root 'settings/Atrium.Settings') -Recurse -File -Filter *.cs |
+    Where-Object { $_.Name -ne 'Loc.cs' -and $_.FullName -notmatch '[\\/](bin|obj)[\\/]' }
 foreach ($file in $settingsFiles) {
     $text = Get-Content -LiteralPath $file.FullName -Raw -Encoding utf8
     foreach ($match in [regex]::Matches($text, '\bLoc\.(T|F|Plural)\s*\(\s*"((?:[^"\\]|\\.)*)"')) {
@@ -75,7 +75,8 @@ foreach ($file in $settingsFiles) {
         Add-Key (Unescaped $match.Groups[2].Value) $kind
     }
 }
-foreach ($file in (Get-ChildItem (Join-Path $root 'settings/Atrium.Settings') -File -Filter *.xaml)) {
+foreach ($file in (Get-ChildItem (Join-Path $root 'settings/Atrium.Settings') -Recurse -File -Filter *.xaml |
+        Where-Object { $_.FullName -notmatch '[\\/](bin|obj)[\\/]' })) {
     $text = Get-Content -LiteralPath $file.FullName -Raw -Encoding utf8
     $attributes = 'Text|Title|Note|Content|SwitchName|Header|PlaceholderText|AutomationProperties\.Name|ToolTipService\.ToolTip'
     foreach ($match in [regex]::Matches($text, "(?:$attributes)=`"([^`"]*[A-Za-z][^`"]*)`"")) {

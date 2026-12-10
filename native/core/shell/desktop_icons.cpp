@@ -102,6 +102,32 @@ struct ScopedChildPidl {
     ~ScopedChildPidl() { CoTaskMemFree(pidl); }
 };
 
+DWORD WaitAndPumpSta(DWORD count, const HANDLE* handles, DWORD timeoutMs)
+{
+    auto pump = [] {
+        MSG msg{};
+        while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) {
+            TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
+    };
+    pump();
+    const ULONGLONG deadline = timeoutMs == INFINITE ? 0 : (GetTickCount64() + timeoutMs);
+    for (;;) {
+        DWORD waitMs = INFINITE;
+        if (timeoutMs != INFINITE) {
+            const ULONGLONG now = GetTickCount64();
+            if (now >= deadline)
+                return WAIT_TIMEOUT;
+            waitMs = static_cast<DWORD>(deadline - now);
+        }
+        const DWORD r = MsgWaitForMultipleObjects(count, handles, FALSE, waitMs, QS_ALLINPUT);
+        if (r != WAIT_OBJECT_0 + count)
+            return r;
+        pump();
+    }
+}
+
 } // namespace
 
 RECT BarFootprint(BarEdge edge, const RECT& monitor, float scale, double height, double margin, bool autoWidth, double width)
@@ -240,10 +266,10 @@ void DesktopIconAvoider::Run()
     arranging_ = GetFileAttributesW(ArrangingMark().c_str()) != INVALID_FILE_ATTRIBUTES; // an end without giving it back
     std::vector<RECT> blocked;
     for (;;) {
-        const DWORD r = WaitForMultipleObjects(DWORD(waits.size()), waits.data(), FALSE, blocked.empty() ? INFINITE : kRecheckMs);
+        const DWORD r = WaitAndPumpSta(DWORD(waits.size()), waits.data(), blocked.empty() ? INFINITE : kRecheckMs);
         if (r > WAIT_OBJECT_0 && r < WAIT_OBJECT_0 + waits.size()) {
             FindNextChangeNotification(waits[r - WAIT_OBJECT_0]);
-            WaitForSingleObject(wake_, kSettleMs); // or less: a Set, the end, look now
+            WaitAndPumpSta(1, &wake_, kSettleMs); // or less: a Set, the end, look now
         }
         {
             std::lock_guard g(mu_);
@@ -267,12 +293,15 @@ void DesktopIconAvoider::Run()
 void DesktopIconAvoider::GiveBackAutoArrange()
 {
     HWND listView = nullptr;
-    if (const auto view = DesktopView(listView)) {
-        const HRESULT hr = view->SetCurrentFolderFlags(FWF_AUTOARRANGE, FWF_AUTOARRANGE);
-        Log(L"desktop icons: auto arrange given back to the desktop (0x%08X)", unsigned(hr));
+    const auto view = DesktopView(listView);
+    if (!view)
+        return;
+    const HRESULT hr = view->SetCurrentFolderFlags(FWF_AUTOARRANGE, FWF_AUTOARRANGE);
+    Log(L"desktop icons: auto arrange given back to the desktop (0x%08X)", unsigned(hr));
+    if (SUCCEEDED(hr)) {
+        DeleteFileW(ArrangingMark().c_str());
+        arranging_ = false;
     }
-    DeleteFileW(ArrangingMark().c_str());
-    arranging_ = false;
 }
 
 void DesktopIconAvoider::Pass(const std::vector<RECT>& blocked, bool resort)

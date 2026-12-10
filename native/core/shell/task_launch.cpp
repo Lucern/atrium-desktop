@@ -267,6 +267,8 @@ std::wstring TaskProcessImagePath(HANDLE process)
 
 bool ExecTaskLaunch(const std::wstring& file, const std::wstring& args, const std::wstring& dir, bool noAsync)
 {
+    if (file.empty())
+        return false;
     LaunchRequest req;
     req.target = file;
     req.parameters = args;
@@ -279,8 +281,13 @@ bool ExecTaskLaunch(const std::wstring& file, const std::wstring& args, const st
         req.kind = LaunchTargetKind::Executable;
     req.privilege = LaunchPrivilege::ShellDefault;
     req.noAsync = noAsync;
-    req.preferExplorerShell = !file.empty() && (req.kind != LaunchTargetKind::AppUserModelId || req.parameters.empty());
+    req.preferExplorerShell = req.kind != LaunchTargetKind::AppUserModelId || req.parameters.empty();
 
+    if (!noAsync) {
+        ShellLaunchAsync(std::move(req));
+        Log(L"tasks: queued launch %s", file.c_str());
+        return true;
+    }
     const LaunchResult result = ShellLaunch(req);
     if (result.outcome != LaunchOutcome::Succeeded) {
         Log(L"tasks: launch of %s failed (%lu)", file.c_str(), result.error);

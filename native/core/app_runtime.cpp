@@ -14,6 +14,7 @@
 #include "posted.h"
 #include "render/capture.h"
 #include "render/shutdown_wait.h"
+#include "render/ui_font.h"
 #include "resource.h"
 #include "settings_server.h"
 #include "shell/app_catalog.h"
@@ -122,7 +123,7 @@ void OnTasksChanged()
     WithdrawForegroundBadgeApp();
     const std::vector<TaskItem> all = g_app.tasks->Snapshot(true);
     RecordGames(all);
-    SyncGamePause();
+    SyncGamePause(false, false, &all);
     if (g_app.gamePause.paused)
         return;
     if (g_app.stage)
@@ -132,7 +133,7 @@ void OnTasksChanged()
     if (g_app.menuBar)
         g_app.menuBar->TrayChanged(); // the kept apps' tray icons wait for attention as the tray's do
     const double t1 = ClockMs();
-    const auto items = BarItems();
+    const auto items = BarItems(&all);
     const double t2 = ClockMs();
     ForBars([&](Bar& bar) { bar.SetItems(items); });
     if (g_app.preview)
@@ -602,15 +603,10 @@ void InitializeSubsystems(HINSTANCE instance, Settings& settings)
         req.show = SW_SHOWNORMAL;
         return ShellLaunch(req, kDefaultShellLaunchTimeoutMs).outcome == LaunchOutcome::Succeeded;
     };
+    g_app.openSettingsQueue.Attach(g_app.host);
     g_app.lifecycle = std::make_unique<LifecycleServer>(g_app.host, std::wstring{},
                                                         LifecycleCallbacks{
-                                                            .onOpenSettings =
-                                                                [](const std::wstring& page) {
-                                                                    if (page.empty() && g_app.host)
-                                                                        PostMessageW(g_app.host, WM_OPEN_SETTINGS, 0, 0);
-                                                                    else
-                                                                        OpenSettingsQuiet(page.empty() ? nullptr : page.c_str());
-                                                                },
+                                                            .onOpenSettings = [](const std::wstring& page) { g_app.openSettingsQueue.Enqueue(page); },
                                                             .onQuit =
                                                                 [] {
                                                                     if (g_app.host)
@@ -721,10 +717,16 @@ void ShutdownApp(HANDLE mutex, std::thread& startupThread)
     }
     g_app.winKey.reset(), g_app.imeWatcher.reset(), g_app.status.reset();
     g_app.preview->Close();
+    g_app.menuBar.reset();
     std::vector<Bar*> stopBars;
-    ForBars([&](Bar& bar) { stopBars.push_back(&bar); });
-    for (const auto& bar : g_app.drainingBars)
+    ForBars([&](Bar& bar) {
+        bar.DetachInput();
+        stopBars.push_back(&bar);
+    });
+    for (const auto& bar : g_app.drainingBars) {
+        bar->DetachInput();
         stopBars.push_back(bar.get());
+    }
     const bool renderingStopped =
         StopWithinDeadline(stopBars, 3000, [](Bar* bar) { bar->SignalStopRendering(); }, [](Bar* bar, DWORD ms) { return bar->WaitStopRendering(ms); });
     if (!renderingStopped) {
@@ -737,7 +739,7 @@ void ShutdownApp(HANDLE mutex, std::thread& startupThread)
     g_app.desktopIcons.reset();
     g_app.trayPanel.reset(), g_app.tray.reset(), g_app.start.reset();
     StopAppMenuJumpWorker();
-    g_app.menuBar.reset(), g_app.menu.reset(), g_app.preview.reset();
+    g_app.menu.reset(), g_app.preview.reset();
     TaskModel::SetWindowSteps({}, {});
     if (g_app.genie)
         g_app.genie->SetEnabled(false);
@@ -756,8 +758,10 @@ void ShutdownApp(HANDLE mutex, std::thread& startupThread)
     g_app.extras.reset(), g_app.catalog.reset();
     g_app.tasks.reset();
     g_app.drainingBars.clear(), g_app.secondaryBars.clear(), g_app.bar.reset();
+    g_app.cachedDisplays.clear();
     g_app.chrome.reset();
     StopShellLaunch();
+    ShutdownUiFont();
     if (g_app.guard) {
         CloseHandle(g_app.guard);
         g_app.guard = nullptr;

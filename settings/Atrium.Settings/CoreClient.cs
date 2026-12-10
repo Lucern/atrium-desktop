@@ -176,10 +176,43 @@ internal sealed partial class CoreClient : IDisposable
 
     private readonly SemaphoreSlim _io = new(1, 1);
     private readonly CancellationTokenSource _lifetime = new();
+    private readonly Lock _connGate = new();
     private CancellationTokenSource? _connection;
     private readonly byte[] _readBuffer = new byte[4096];
     private NamedPipeClientStream? _pipe;
     private bool _connectionLost;
+    private int _disposed, _syncDisposed;
+    private int _activeOps = 1;
+
+    private bool TryEnterLifetime()
+    {
+        int cur = Volatile.Read(ref _activeOps);
+        while (cur > 0 && Volatile.Read(ref _disposed) == 0)
+        {
+            int prev = Interlocked.CompareExchange(ref _activeOps, cur + 1, cur);
+            if (prev == cur)
+            {
+                if (Volatile.Read(ref _disposed) == 0) return true;
+                LeaveLifetime();
+                return false;
+            }
+            cur = prev;
+        }
+        return false;
+    }
+
+    private void LeaveLifetime()
+    {
+        if (Interlocked.Decrement(ref _activeOps) == 0)
+            DisposeSyncObjects();
+    }
+
+    private void DisposeSyncObjects()
+    {
+        if (Interlocked.Exchange(ref _syncDisposed, 1) != 0) return;
+        _lifetime.Dispose();
+        _io.Dispose();
+    }
     internal static bool Development
     {
         get
@@ -268,10 +301,11 @@ internal sealed partial class CoreClient : IDisposable
 
     public async Task<bool> ConnectAsync(int timeoutMs)
     {
-        Disconnect();
+        if (!TryEnterLifetime()) return false;
         NamedPipeClientStream? pipe = null;
         try
         {
+            Disconnect();
             (pipe, uint pid, bool wrongLocation) = await OpenVerifiedPipeAsync(_pipeName, timeoutMs, _lifetime.Token);
             if (pipe == null)
             {
@@ -282,31 +316,66 @@ internal sealed partial class CoreClient : IDisposable
                 }
                 return false;
             }
-            _lifetime.Token.ThrowIfCancellationRequested();
-            _connection = CancellationTokenSource.CreateLinkedTokenSource(_lifetime.Token);
-            _pipe = pipe;
+            CancellationTokenSource? oldConnection;
+            NamedPipeClientStream? oldPipe;
+            lock (_connGate)
+            {
+                if (Volatile.Read(ref _disposed) != 0 || _lifetime.IsCancellationRequested)
+                {
+                    pipe.Dispose();
+                    pipe = null;
+                    return false;
+                }
+                oldConnection = _connection;
+                oldPipe = _pipe;
+                _connection = CancellationTokenSource.CreateLinkedTokenSource(_lifetime.Token);
+                _pipe = pipe;
+                pipe = null;
+            }
+            DisposeConnection(oldConnection, oldPipe);
             ProcessId = (int)pid;
             _connectionLost = false;
             ConnectionError = null;
             return true;
         }
         catch (Exception e) when (e is TimeoutException or IOException or UnauthorizedAccessException
-            or ArgumentException or InvalidOperationException or OperationCanceledException or System.ComponentModel.Win32Exception)
+            or ArgumentException or InvalidOperationException or OperationCanceledException or ObjectDisposedException
+            or System.ComponentModel.Win32Exception)
         {
-            if (e is not TimeoutException and not OperationCanceledException)
+            if (e is not TimeoutException and not OperationCanceledException and not ObjectDisposedException)
             { _connectionLost = true; ConnectionError = Loc.F("Could not connect to the core in this folder: {0}", e.Message); }
             pipe?.Dispose();
             return false;
         }
+        finally
+        {
+            LeaveLifetime();
+        }
+    }
+
+    private static void DisposeConnection(CancellationTokenSource? connection, NamedPipeClientStream? pipe)
+    {
+        if (connection != null)
+        {
+            try { connection.Cancel(); } // also wakes every request waiting for the semaphore
+            catch (ObjectDisposedException) { }
+            connection.Dispose();
+        }
+        pipe?.Dispose();
     }
 
     public void Disconnect(bool coreStopped = false)
     {
-        _connection?.Cancel(); // also wakes every request waiting for the semaphore
-        _connection?.Dispose();
-        _connection = null;
-        _pipe?.Dispose();
-        _pipe = null;
+        CancellationTokenSource? connection;
+        NamedPipeClientStream? pipe;
+        lock (_connGate)
+        {
+            connection = _connection;
+            _connection = null;
+            pipe = _pipe;
+            _pipe = null;
+        }
+        DisposeConnection(connection, pipe);
         ProcessId = 0;
         CoreElevated = false;
         PrivilegeMode = CorePrivilegeMode.Unknown;
@@ -319,36 +388,53 @@ internal sealed partial class CoreClient : IDisposable
 
     private async Task<JsonNode?> RequestAsync(JsonObject request)
     {
-        var pipe = _pipe;
-        var connection = _connection;
-        if (pipe is not { IsConnected: true } || connection == null || _lifetime.IsCancellationRequested) return null;
-        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(connection.Token, _lifetime.Token);
-        deadline.CancelAfter(TimeSpan.FromSeconds(5)); // includes queueing, writing and the reply
-        bool entered = false;
+        if (!TryEnterLifetime()) return null;
         try
         {
-            await _io.WaitAsync(deadline.Token);
-            entered = true;
-            deadline.Token.ThrowIfCancellationRequested();
-            if (!ReferenceEquals(pipe, _pipe)) return null;
-            byte[] bytes = JsonSerializer.SerializeToUtf8Bytes(request);
-            await pipe.WriteAsync(bytes, deadline.Token);
-            await pipe.FlushAsync(deadline.Token);
-            return await ReadPipeReplyAsync(pipe, _readBuffer, 1024 * 1024, deadline.Token);
-        }
-        catch (Exception e) when (e is IOException or ObjectDisposedException or JsonException or OperationCanceledException)
-        {
-            if (ReferenceEquals(pipe, _pipe))
+            NamedPipeClientStream? pipe;
+            CancellationTokenSource? connection;
+            lock (_connGate)
             {
-                _connectionLost = true;
-                ConnectionError = Loc.T("The core did not respond or the connection was lost; the running state is not confirmed.");
-                Disconnect();
+                pipe = _pipe;
+                connection = _connection;
             }
-            return null;
+            if (pipe is not { IsConnected: true } || connection == null || _lifetime.IsCancellationRequested) return null;
+            bool entered = false;
+            try
+            {
+                using var deadline = CancellationTokenSource.CreateLinkedTokenSource(connection.Token, _lifetime.Token);
+                deadline.CancelAfter(TimeSpan.FromSeconds(5)); // includes queueing, writing and the reply
+                await _io.WaitAsync(deadline.Token);
+                entered = true;
+                deadline.Token.ThrowIfCancellationRequested();
+                bool samePipe;
+                lock (_connGate) { samePipe = ReferenceEquals(pipe, _pipe); }
+                if (!samePipe) return null;
+                byte[] bytes = JsonSerializer.SerializeToUtf8Bytes(request);
+                await pipe.WriteAsync(bytes, deadline.Token);
+                await pipe.FlushAsync(deadline.Token);
+                return await ReadPipeReplyAsync(pipe, _readBuffer, 1024 * 1024, deadline.Token);
+            }
+            catch (Exception e) when (e is IOException or ObjectDisposedException or JsonException or OperationCanceledException)
+            {
+                bool samePipe;
+                lock (_connGate) { samePipe = ReferenceEquals(pipe, _pipe); }
+                if (samePipe)
+                {
+                    _connectionLost = true;
+                    ConnectionError = Loc.T("The core did not respond or the connection was lost; the running state is not confirmed.");
+                    Disconnect();
+                }
+                return null;
+            }
+            finally
+            {
+                if (entered) _io.Release();
+            }
         }
         finally
         {
-            if (entered) _io.Release();
+            LeaveLifetime();
         }
     }
 
@@ -384,28 +470,36 @@ internal sealed partial class CoreClient : IDisposable
     public async Task<CommitResult> CommitAsync(BarSettings s, string? expectedInstanceId = null, ulong expectedRevision = 0)
     {
         LastSaveWarning = null;
-        if (Connected)
-            return await SendCommitAsync(s, expectedInstanceId ?? InstanceId, expectedRevision > 0 ? expectedRevision : Revision);
-        if (_connectionLost || _lifetime.IsCancellationRequested) return ConnectionLostCommitError();
-        var snapshot = s.Clone();
-        bool entered = false;
+        if (!TryEnterLifetime()) return ConnectionLostCommitError();
         try
         {
-            await _io.WaitAsync(_lifetime.Token);
-            entered = true;
-            if (_lifetime.IsCancellationRequested) return ConnectionLostCommitError();
             if (Connected)
+                return await SendCommitAsync(s, expectedInstanceId ?? InstanceId, expectedRevision > 0 ? expectedRevision : Revision);
+            if (_connectionLost || _lifetime.IsCancellationRequested) return ConnectionLostCommitError();
+            var snapshot = s.Clone();
+            bool entered = false;
+            try
             {
-                _io.Release();
-                entered = false;
-                return await SendCommitAsync(snapshot, expectedInstanceId ?? InstanceId, expectedRevision > 0 ? expectedRevision : Revision);
+                await _io.WaitAsync(_lifetime.Token);
+                entered = true;
+                if (_lifetime.IsCancellationRequested) return ConnectionLostCommitError();
+                if (Connected)
+                {
+                    _io.Release();
+                    entered = false;
+                    return await SendCommitAsync(snapshot, expectedInstanceId ?? InstanceId, expectedRevision > 0 ? expectedRevision : Revision);
+                }
+                LastSaveWarning = await Task.Run(() => _writeFileOverride != null ? _writeFileOverride(snapshot) : WriteFile(_settingsPath, snapshot));
+                return new CommitResult(CommitStatus.Saved, Warning: LastSaveWarning);
             }
-            LastSaveWarning = await Task.Run(() => _writeFileOverride != null ? _writeFileOverride(snapshot) : WriteFile(_settingsPath, snapshot));
-            return new CommitResult(CommitStatus.Saved, Warning: LastSaveWarning);
+            catch (OperationCanceledException) { return ConnectionLostCommitError(); }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return new CommitResult(CommitStatus.Error, Error: e.Message); }
+            finally { if (entered) _io.Release(); }
         }
-        catch (OperationCanceledException) { return ConnectionLostCommitError(); }
-        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return new CommitResult(CommitStatus.Error, Error: e.Message); }
-        finally { if (entered) _io.Release(); }
+        finally
+        {
+            LeaveLifetime();
+        }
     }
 
     internal static CorePrivilegeInfo ParsePrivilegeInfo(JsonObject r)
@@ -459,6 +553,7 @@ internal sealed partial class CoreClient : IDisposable
 
     internal async Task<JsonObject?> RequestLifecycleAsync(JsonObject request, int timeoutMs = 1500, CancellationToken ct = default)
     {
+        if (!TryEnterLifetime()) return null;
         try
         {
             using var linked = CancellationTokenSource.CreateLinkedTokenSource(_lifetime.Token, ct);
@@ -475,6 +570,10 @@ internal sealed partial class CoreClient : IDisposable
         catch (Exception e) when (e is TimeoutException or IOException or UnauthorizedAccessException
             or ArgumentException or InvalidOperationException or OperationCanceledException or JsonException)
         { return null; }
+        finally
+        {
+            LeaveLifetime();
+        }
     }
 
     internal async Task<int?> PingLifecyclePidAsync(int timeoutMs = 400, CancellationToken ct = default)
@@ -565,25 +664,32 @@ internal sealed partial class CoreClient : IDisposable
     // takes the user's time, so it is asked for until there is one. Null: cancelled, or the core is gone.
     internal async Task<List<PickedApp>?> PickAppsAsync(string purpose)
     {
-        var start = await RequestAsync(new JsonObject { ["op"] = "pick-apps", ["for"] = purpose });
-        if (start?["op"]?.GetValue<string>() != "ok" || start["id"] is not JsonValue idValue) return null;
-        double id = idValue.GetValue<double>();
-        while (true)
+        if (!TryEnterLifetime()) return null;
+        try
         {
-            await Task.Delay(300);
-            var r = await RequestAsync(new JsonObject { ["op"] = "pick-result", ["id"] = id });
-            string? op = r?["op"]?.GetValue<string>();
-            if (op == "pending") continue;
-            if (op != "ok" || r!["apps"] is not JsonArray apps) return null;
-            var picked = new List<PickedApp>();
-            foreach (var node in apps)
+            var start = await RequestAsync(new JsonObject { ["op"] = "pick-apps", ["for"] = purpose });
+            if (start?["op"]?.GetValue<string>() != "ok" || start["id"] is not JsonValue idValue) return null;
+            double id = idValue.GetValue<double>();
+            while (!_lifetime.IsCancellationRequested)
             {
-                if (node is not JsonObject a) continue;
-                string Str(string k) => a[k] is JsonValue v && v.TryGetValue(out string? x) && x != null ? x : "";
-                picked.Add(new PickedApp(Str("name"), Str("path"), Str("args"), Str("aumid"), Str("exe"), Str("stageEntry")));
+                await Task.Delay(300, _lifetime.Token);
+                var r = await RequestAsync(new JsonObject { ["op"] = "pick-result", ["id"] = id });
+                string? op = r?["op"]?.GetValue<string>();
+                if (op == "pending") continue;
+                if (op != "ok" || r!["apps"] is not JsonArray apps) return null;
+                var picked = new List<PickedApp>();
+                foreach (var node in apps)
+                {
+                    if (node is not JsonObject a) continue;
+                    string Str(string k) => a[k] is JsonValue v && v.TryGetValue(out string? x) && x != null ? x : "";
+                    picked.Add(new PickedApp(Str("name"), Str("path"), Str("args"), Str("aumid"), Str("exe"), Str("stageEntry")));
+                }
+                return picked;
             }
-            return picked;
+            return null;
         }
+        catch (OperationCanceledException) { return null; }
+        finally { LeaveLifetime(); }
     }
 
     private async Task<CommitResult> SendCommitAsync(BarSettings s, string? expectedInstanceId, ulong expectedRevision)
@@ -635,6 +741,7 @@ internal sealed partial class CoreClient : IDisposable
 
     private async Task<BarSettings> ReadFileSerializedAsync()
     {
+        if (!TryEnterLifetime()) return new BarSettings();
         bool entered = false;
         try
         {
@@ -643,7 +750,11 @@ internal sealed partial class CoreClient : IDisposable
             return await Task.Run(() => ReadFile(_settingsPath));
         }
         catch (OperationCanceledException) { return new BarSettings(); }
-        finally { if (entered) _io.Release(); }
+        finally
+        {
+            if (entered) _io.Release();
+            LeaveLifetime();
+        }
     }
 
     private static string? ParseNonEmptyString(JsonNode? node) =>
@@ -819,8 +930,15 @@ internal sealed partial class CoreClient : IDisposable
 
     public void Dispose()
     {
-        _lifetime.Cancel();
-        Disconnect();
-        // In-flight requests still release this semaphore after Disconnect completes their I/O.
+        if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
+        try
+        {
+            _lifetime.Cancel();
+            Disconnect();
+        }
+        finally
+        {
+            LeaveLifetime();
+        }
     }
 }

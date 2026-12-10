@@ -476,6 +476,54 @@ struct BarRender {
         return source;
     }
 
+    void UpdateClockCache()
+    {
+        if (!snap.settings.showClock) {
+            clockCache = {};
+            return;
+        }
+        SYSTEMTIME st{};
+        GetLocalTime(&st);
+        const int sec = snap.settings.showClockSeconds ? int(st.wSecond) : -1;
+        if (clockCache.showClock && clockCache.showSeconds == snap.settings.showClockSeconds && clockCache.year == st.wYear && clockCache.month == st.wMonth &&
+            clockCache.day == st.wDay && clockCache.hour == st.wHour && clockCache.minute == st.wMinute && clockCache.second == sec)
+            return;
+        clockCache.showClock = true;
+        clockCache.showSeconds = snap.settings.showClockSeconds;
+        clockCache.year = st.wYear;
+        clockCache.month = st.wMonth;
+        clockCache.day = st.wDay;
+        clockCache.hour = st.wHour;
+        clockCache.minute = st.wMinute;
+        clockCache.second = sec;
+        Bar::ClockStrings(clockCache.time, clockCache.date, snap.settings.showClockSeconds);
+        clockCache.textKey = clockCache.time + L"|" + clockCache.date;
+    }
+
+    bool DeferFrameIfUnready(GlassRenderer& renderer, const BarAnimation& anim, double nowMs, bool& keepSession)
+    {
+        if (!renderer.Ready()) {
+            if (IsPresentReadyStalled(false, nowMs, readyStalledSinceMs, 1000.0)) {
+                Log(L"render: swap chain latency waitable stalled; rebuilding");
+                keepSession = false;
+                return true;
+            }
+            barOwed = true; // the last frame is not on screen yet: drawn when it is
+            owedBody |= anim.body;
+            owedMusic |= anim.music;
+            keepSession = true;
+            return true;
+        }
+        if (!renderer.HasBackdrop() && ClockMs() - sessionStartMs < 1500) {
+            barOwed = true; // no backdrop yet: drawn when it is
+            owedBody |= anim.body;
+            owedMusic |= anim.music;
+            keepSession = true;
+            return true;
+        }
+        return false;
+    }
+
     bool DrawBarFrame(GlassRenderer& renderer, BarPainter& painter, const PanelGlassHost& panelHost, GenieRenderer& genieRenderer, double frameNowMs,
                       bool forceGlass, bool hadBackdrop, LARGE_INTEGER t0)
     {
@@ -490,12 +538,12 @@ struct BarRender {
         auto ink = [&](bool autoDark) { return snap.settings.textColor == L"dark" || (snap.settings.textColor == L"auto" && autoDark); };
         const bool dark = ink(darkClock), darkIcons = ink(darkApps);
 
-        std::wstring time, date;
-        if (snap.settings.showClock)
-            Bar::ClockStrings(time, date, snap.settings.showClockSeconds);
-        const std::wstring textKey = time + L"|" + date;
+        UpdateClockCache();
+        const std::wstring& time = clockCache.time;
+        const std::wstring& date = clockCache.date;
+        const std::wstring& textKey = clockCache.textKey;
         const double nowMs = frameNowMs;
-        BarAnimation anim = painter.Animate(snap.scene, nowMs);
+        BarAnimation anim = painter.Animate(snap.scene, nowMs, snap.generation);
         clockInk.Target(dark ? 1.f : 0.f, nowMs);
         appsInk.Target(darkIcons ? 1.f : 0.f, nowMs);
         anim.body |= painter.UpdateDotInk(snap.scene, dotBackdrop, snap.settings, nowMs);
@@ -508,7 +556,7 @@ struct BarRender {
         const bool backdropDirty = forceGlass || changed || pendingBackdropDirty;
         const bool needPresent = backdropDirty || snap.generation != drawnGeneration || textKey != drawnText || dark != drawnDark ||
                                  darkIcons != drawnDarkIcons || anim.Any() || wasGlass || wasBody || wasMusic || barOwed || owedBody || owedMusic ||
-                                 genieBarDirty || now - lastPresent > kStaleMs;
+                                 genieBarDirty || (hadBackdrop && (now - lastPresent > kStaleMs));
         if (!needPresent) {
             readyStalledSinceMs = 0;
             ++stats.skipped; // echo of our own present, or nothing new under the glass
@@ -527,23 +575,8 @@ struct BarRender {
             return true;
         }
         pendingBackdropDirty = backdropDirty;
-        const bool ready = renderer.Ready();
-        if (!ready) {
-            if (IsPresentReadyStalled(false, nowMs, readyStalledSinceMs, 1000.0)) {
-                Log(L"render: swap chain latency waitable stalled; rebuilding");
-                return false;
-            }
-            barOwed = true; // the last frame is not on screen yet: drawn when it is
-            owedBody |= anim.body;
-            owedMusic |= anim.music;
-            return true;
-        }
-        if (!renderer.HasBackdrop() && ClockMs() - sessionStartMs < 1500) {
-            barOwed = true; // no backdrop yet: drawn when it is
-            owedBody |= anim.body;
-            owedMusic |= anim.music;
-            return true;
-        }
+        if (bool keepSession = true; DeferFrameIfUnready(renderer, anim, nowMs, keepSession))
+            return keepSession;
         barOwed = false;
         const GlassParams params = BarFrameParams(snap.settings, snap.scale, painter.Frame(), snap.scene.edge, snap.window);
         const bool forceBody = owedBody && !anim.body;
@@ -642,8 +675,7 @@ struct BarRender {
                 missedFrame = true;
             }
             if (!capture->CanReplay()) {
-                if (!capture->KeepsOwnWindowsOut())
-                    panelHost.ReleaseBackupFrame();
+                panelHost.ReleaseBackupFrame();
                 capture.reset();
                 blackOut = false;
                 frozen = nullptr;
@@ -858,6 +890,15 @@ struct BarRender {
 
     unsigned drawnGeneration = 0;
     float backdropBrightest = 1; // the brightest cell of the last backdrop read back
+    struct ClockCache {
+        WORD year = 0, month = 0, day = 0, hour = 0, minute = 0;
+        int second = -2;
+        bool showClock = false;
+        bool showSeconds = false;
+        std::wstring time;
+        std::wstring date;
+        std::wstring textKey;
+    } clockCache;
     std::wstring drawnText;
     bool darkClock = false, darkApps = false, drawnDark = false, drawnDarkIcons = false, animating = false;
     InkFade clockInk, appsInk; // the inks fade to a new colour, not switch

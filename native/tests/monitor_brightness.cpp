@@ -67,3 +67,34 @@ TEST(MonitorBrightnessTest, NumbersDisplaysOfOneName)
     EXPECT_EQ(d[1].name, L"Built-in display");
     EXPECT_EQ(d[2].name, L"DELL U2720Q 2");
 }
+
+TEST(MonitorBrightnessTest, TargetCacheTtlInvalidationAndGenerationGuard)
+{
+    DisplayBrightnessCache cache;
+    EXPECT_FALSE(cache.HasFreshTargets(1000));
+
+    std::vector<DisplayBrightness> initial{
+        {.id = L"wmi0", .name = L"Built-in", .primary = true, .internal = true, .transport = BrightnessTransport::Wmi, .brightness = 40},
+        {.id = L"ddc1", .name = L"External", .primary = false, .internal = false, .transport = BrightnessTransport::DdcCi, .brightness = -1},
+    };
+    const uint64_t gen0 = cache.generation;
+    cache.Store(initial, 1000, gen0);
+    EXPECT_TRUE(cache.HasFreshTargets(1000));
+    EXPECT_TRUE(cache.HasFreshTargets(5999));
+    EXPECT_FALSE(cache.HasFreshTargets(6000)) << "cache expires at TTL boundary";
+    EXPECT_FALSE(cache.HasFreshTargets(900)) << "clock earlier than populatedAtMs is not treated as fresh";
+
+    cache.UpdateBrightness(75);
+    EXPECT_EQ(cache.targets[0].brightness, 75);
+    EXPECT_EQ(cache.targets[1].brightness, -1) << "non-adjustable target stays -1";
+
+    // Invalidation clears targets and bumps generation so an in-flight discovery cannot repopulate stale data.
+    cache.Invalidate();
+    EXPECT_FALSE(cache.HasFreshTargets(1500));
+    EXPECT_TRUE(cache.targets.empty());
+    cache.Store(initial, 1500, gen0);
+    EXPECT_FALSE(cache.HasFreshTargets(1500)) << "stale generation store is ignored after Invalidate()";
+
+    cache.Store(initial, 1500, cache.generation);
+    EXPECT_TRUE(cache.HasFreshTargets(1500));
+}

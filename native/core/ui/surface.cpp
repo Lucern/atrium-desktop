@@ -17,9 +17,10 @@ namespace atrium {
 namespace {
 
 constexpr wchar_t kClass[] = L"AtriumSurface";
-constexpr UINT_PTR kHideTimer = 0x5A01, kGlassWaitTimer = 0x5A03;
-constexpr UINT kHideMs = 140;        // the closing pop (PopVisual) lasts 130 ms
-constexpr double kGlassWaitMs = 300; // then a plain panel stands in for missing glass
+constexpr UINT_PTR kHideTimer = 0x5A01, kGlassWaitTimer = 0x5A03, kPresentFallbackTimer = 0x5A04;
+constexpr UINT kHideMs = 140;            // the closing pop (PopVisual) lasts 130 ms
+constexpr UINT kPresentFallbackMs = 150; // force Present() if glass presentation does not arrive
+constexpr double kGlassWaitMs = 300;     // then a plain panel stands in for missing glass
 
 GlassHost* g_host = nullptr;
 bool g_capturable = false, g_captureVisible = false;
@@ -66,14 +67,16 @@ std::shared_ptr<Surface::Shared> Surface::SharedDevice()
         Log(L"surface: no D3D11 device");
         return nullptr;
     }
-    auto dxgiDevice = s->d3d.as<IDXGIDevice>();
+    auto dxgiDevice = s->d3d.try_as<IDXGIDevice>();
     winrt::com_ptr<IDXGIAdapter> adapter;
-    dxgiDevice->GetAdapter(adapter.put());
-    adapter->GetParent(IID_PPV_ARGS(s->dxgi.put()));
+    if (!dxgiDevice || FAILED(dxgiDevice->GetAdapter(adapter.put())) || !adapter || FAILED(adapter->GetParent(IID_PPV_ARGS(s->dxgi.put()))) || !s->dxgi) {
+        Log(L"surface: dxgi adapter/factory setup failed");
+        return nullptr;
+    }
     D2D1_FACTORY_OPTIONS fo{};
-    if (FAILED(D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, __uuidof(ID2D1Factory1), &fo, s->d2dFactory.put_void())) ||
-        FAILED(s->d2dFactory->CreateDevice(dxgiDevice.get(), s->d2d.put())) ||
-        FAILED(DCompositionCreateDevice(dxgiDevice.get(), IID_PPV_ARGS(s->dcomp.put())))) {
+    if (FAILED(D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, __uuidof(ID2D1Factory1), &fo, s->d2dFactory.put_void())) || !s->d2dFactory ||
+        FAILED(s->d2dFactory->CreateDevice(dxgiDevice.get(), s->d2d.put())) || !s->d2d ||
+        FAILED(DCompositionCreateDevice(dxgiDevice.get(), IID_PPV_ARGS(s->dcomp.put()))) || !s->dcomp) {
         Log(L"surface: device setup failed");
         return nullptr;
     }
@@ -108,7 +111,10 @@ Surface::Surface(HINSTANCE instance, const wchar_t* title, bool activatable, flo
     // captures only while the bar uses Windows.Graphics.Capture).
     g_all.push_back(this);
     ApplyCaptureExclusion();
-    DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED, __uuidof(IDWriteFactory), reinterpret_cast<IUnknown**>(dwrite_.put()));
+    if (FAILED(DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED, __uuidof(IDWriteFactory), reinterpret_cast<IUnknown**>(dwrite_.put())))) {
+        dwrite_ = nullptr;
+        Log(L"surface: DWriteCreateFactory failed");
+    }
 }
 
 Surface::~Surface()
@@ -117,14 +123,33 @@ Surface::~Surface()
     if (hwnd_) {
         if (g_host)
             g_host->SetPanel(GlassPanel{hwnd_}); // not visible: removes the layer
+        KillTimer(hwnd_, kHideTimer);
+        KillTimer(hwnd_, kGlassWaitTimer);
+        KillTimer(hwnd_, kPresentFallbackTimer);
+        ResetDevice();
         SetWindowLongPtrW(hwnd_, GWLP_USERDATA, 0);
         DestroyWindow(hwnd_);
+        hwnd_ = nullptr;
+    } else {
+        ResetDevice();
     }
 }
 
 void Surface::SetGlassHost(GlassHost* host)
 {
     g_host = host;
+    const std::vector<Surface*> surfaces = g_all;
+    for (Surface* s : surfaces) {
+        if (std::ranges::find(g_all, s) == g_all.end())
+            continue;
+        if (s->presentPending_) {
+            if (s->hwnd_)
+                KillTimer(s->hwnd_, kPresentFallbackTimer);
+            s->Present();
+        }
+        if (host && std::ranges::find(g_all, s) != g_all.end() && (s->visible_ || s->hiding_))
+            s->PublishPanel();
+    }
     if (!host)
         FramePump::Get().Shutdown();
 }
@@ -264,6 +289,7 @@ void Surface::SetGlassless(bool on)
         glassPending_ = false;
         glassReady_ = true;
         KillTimer(hwnd_, kGlassWaitTimer);
+        KillTimer(hwnd_, kPresentFallbackTimer);
         Present(); // a frame waiting for the glass that will not come
         Invalidate();
         return;
@@ -327,6 +353,12 @@ bool Surface::HandleFrameMessage(UINT m, WPARAM w)
             }
             return true;
         }
+        if (w == kPresentFallbackTimer) {
+            KillTimer(hwnd_, kPresentFallbackTimer);
+            if (presentPending_)
+                Present();
+            return true;
+        }
         return false;
     case WM_SURFACE_FRAME:
         if (visible_) {
@@ -337,8 +369,10 @@ bool Surface::HandleFrameMessage(UINT m, WPARAM w)
         }
         return true;
     case WM_GLASS_PRESENTED:
-        if (presentPending_ && unsigned(w) >= presentGen_)
+        if (presentPending_ && unsigned(w) >= presentGen_) {
+            KillTimer(hwnd_, kPresentFallbackTimer);
             Present();
+        }
         return true;
     case WM_GLASS_READY:
         if (AcceptGlassReadyMessage(glassReady_, visible_, hiding_, unsigned(w), glassShown_)) {
@@ -446,7 +480,9 @@ void Surface::ApplyPlacement(bool keepZOrder)
     }
     const bool noZOrder = keepZOrder;
     const UINT flags = SWP_NOACTIVATE | (noZOrder ? SWP_NOZORDER : 0u);
+    const bool prevApplying = std::exchange(applyingPlacement_, true);
     SetWindowPos(hwnd_, noZOrder ? nullptr : HWND_TOPMOST, window_.left, window_.top, window_.right - window_.left, window_.bottom - window_.top, flags);
+    applyingPlacement_ = prevApplying;
     ApplyRegion();
 }
 
@@ -510,8 +546,15 @@ void Surface::Show(RECT rect, bool activate, POINT anchor, bool pop, bool raiseT
     popOpen_ = true;
     if (pop)
         ++pop_;
-    if (EnsureDevice() && pop)
-        PopVisual(shared_->dcomp.get(), visual_.get(), true, float(PopOrigin(anchor).x), float(PopOrigin(anchor).y));
+    if (EnsureDevice()) {
+        if (pop) {
+            PopVisual(shared_->dcomp.get(), visual_.get(), true, float(PopOrigin(anchor).x), float(PopOrigin(anchor).y));
+        } else if (wasHiding) {
+            visual_->SetTransform(nullptr);
+            visual_->SetEffect(nullptr);
+            shared_->dcomp->Commit();
+        }
+    }
     PublishPanel();
     Paint();
     if (!wasVisible && glassReady_ && onReady)
@@ -562,6 +605,8 @@ void Surface::ReserveResize(D2D1_SIZE_F sizeDip)
         return;
     resizeReserve_ = sizeDip;
     presentPending_ = false;
+    if (hwnd_)
+        KillTimer(hwnd_, kPresentFallbackTimer);
     if (visible_) {
         PublishPanel();
         Invalidate();
@@ -571,6 +616,7 @@ void Surface::ReserveResize(D2D1_SIZE_F sizeDip)
 void Surface::Hide(bool animate)
 {
     KillTimer(hwnd_, kGlassWaitTimer);
+    KillTimer(hwnd_, kPresentFallbackTimer);
     if (!visible_)
         return;
     visible_ = false;
@@ -596,6 +642,7 @@ void Surface::FinishHide()
 {
     KillTimer(hwnd_, kHideTimer);
     KillTimer(hwnd_, kGlassWaitTimer);
+    KillTimer(hwnd_, kPresentFallbackTimer);
     hiding_ = false;
     visible_ = false;
     glassReady_ = false;
@@ -636,6 +683,8 @@ void Surface::Invalidate()
 
 void Surface::ResetDevice()
 {
+    if (hwnd_)
+        KillTimer(hwnd_, kPresentFallbackTimer);
     presentPending_ = false;
     presentedWindow_ = {};
     nextResize_.reset();
@@ -652,7 +701,11 @@ void Surface::ResetDevice()
     roundedMask_ = nullptr;
     blur_ = nullptr; // an effect belongs to the device context that made it
     bitmaps_.clear();
+    bitmapBytes_ = 0;
+    bitmapUseSeq_ = 0;
     imeGlyphs_.Clear();
+    wifiGlyphs_.Clear();
+    roundStroke_.Clear();
     bufW_ = bufH_ = 0;
     if (shared_)
         shared_->dcomp->Commit();
@@ -822,12 +875,19 @@ void Surface::PaintFrame()
     presentPending_ = true;
     bool waitForGlass = glassPending_ && glassReady_ && !IsGlassPresented(hwnd_, presentGen_);
     glassPending_ = false;
-    if (!waitForGlass)
+    if (!waitForGlass) {
+        if (hwnd_)
+            KillTimer(hwnd_, kPresentFallbackTimer);
         Present();
+    } else if (hwnd_) {
+        SetTimer(hwnd_, kPresentFallbackTimer, kPresentFallbackMs, nullptr);
+    }
 }
 
 void Surface::Present()
 {
+    if (hwnd_)
+        KillTimer(hwnd_, kPresentFallbackTimer);
     if (!visible_ || !presentPending_ || !swap_)
         return;
     if (desktopLayer_) {

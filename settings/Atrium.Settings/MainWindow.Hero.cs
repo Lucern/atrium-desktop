@@ -66,6 +66,8 @@ public sealed partial class MainWindow
     private bool _darkInk; // the bar's ink over the preview, with the core's hysteresis
     private string? _engaged;
     private bool _heroSized;
+    private XamlRoot? _heroXamlRoot;
+    private TypedEventHandler<XamlRoot, XamlRootChangedEventArgs>? _heroXamlRootChanged;
 
     // Render-thread caches.
     private Backdrop? _mainBg, _loupeBg;
@@ -122,9 +124,20 @@ public sealed partial class MainWindow
         if (!_heroSized && HeroFrame.XamlRoot != null)
         {
             _heroSized = true;
-            HeroFrame.XamlRoot.Changed += (_, _) => UpdateHero();
+            _heroXamlRoot = HeroFrame.XamlRoot;
+            _heroXamlRootChanged = (_, _) => UpdateHero();
+            _heroXamlRoot.Changed += _heroXamlRootChanged;
         }
         UpdateHero();
+    }
+
+    private void UnsubscribeHero()
+    {
+        if (_heroXamlRoot != null && _heroXamlRootChanged != null)
+            _heroXamlRoot.Changed -= _heroXamlRootChanged;
+        _heroXamlRoot = null;
+        _heroXamlRootChanged = null;
+        _heroSized = false;
     }
 
     // A card was focused or let go: remember which one so the hero can point at it.

@@ -11,6 +11,7 @@
 #include <string>
 #include <string_view>
 #include <unordered_map>
+#include <vector>
 
 namespace atrium::index {
 
@@ -32,11 +33,26 @@ public:
     DirectoryIndex(DirectoryIndex&&) noexcept = default;
     DirectoryIndex& operator=(DirectoryIndex&&) noexcept = default;
 
+    struct WalkedSubtreeEntry {
+        std::wstring relPath;
+        std::wstring foldedRelPath;
+        uint8_t flags = 0;
+        uint64_t size = 0;
+        uint64_t mtime = 0;
+    };
+
     // Walks rootPath recursively (skipping reparse-point directories) and populates the internal VolumeStore.
     bool WalkFull(std::wstring_view rootPath, const DirWalkOptions& options = {});
 
+    // Collects subtree entries from disk without touching VolumeStore or holding any lock.
+    static void CollectSubtreeFromDisk(std::wstring_view rootPath, std::wstring_view startRelDir, HANDLE stopEvent, std::vector<WalkedSubtreeEntry>& out);
+
+    // Inserts pre-walked subtree entries into this DirectoryIndex (caller holds exclusive storeMutex).
+    void IngestWalkedSubtree(const std::vector<WalkedSubtreeEntry>& entries);
+
     // Applies a single FILE_NOTIFY_INFORMATION event (relative to rootPath).
-    void ApplyChange(DWORD action, std::wstring_view relPath, std::wstring& pendingRenameOldRel);
+    // If newSubtreesOut is provided, newly added directories are appended to it instead of walking inline.
+    void ApplyChange(DWORD action, std::wstring_view relPath, std::wstring& pendingRenameOldRel, std::vector<std::wstring>* newSubtreesOut = nullptr);
 
     const VolumeStore& Store() const { return store_; }
     VolumeStore& MutableStore() { return store_; }
@@ -46,8 +62,8 @@ private:
     uint64_t EnsureDirectoryChain(std::wstring_view relDir);
     void WalkSubtree(uint64_t startParentFrn, std::wstring_view startRelDir, HANDLE stopEvent);
     void RemoveSubtreeByRelPath(std::wstring_view foldedRel);
-    void RenameSubtreePathKeys(std::wstring_view oldFoldedRel, std::wstring_view newFoldedRel);
-    void UpsertFromDisk(std::wstring_view relPath, bool walkIfNewDir);
+    void RenameSubtreePathKeys(std::wstring_view oldFoldedRel, std::wstring_view newFoldedRel, bool isFolder);
+    void UpsertFromDisk(std::wstring_view relPath, bool walkIfNewDir, std::vector<std::wstring>* newSubtreesOut);
 
     VolumeStore store_;
     std::unique_ptr<std::unordered_map<std::wstring, uint64_t>> pathToFrn_;

@@ -318,21 +318,70 @@ function Stop-InstallProcesses([int]$WaitMilliseconds, [System.Diagnostics.Proce
 # 增强搜索: the service runs its own copy in Program Files, so a newer one in the package is put there
 # (AtriumIndexer --install upgrades in place, one administrator prompt). Declined or failed, the update
 # stands: the old service keeps answering, and the settings offer the update again.
-function Update-SearchService([string]$Root) {
+function Update-SearchService {
+    param(
+        [string]$Root,
+        [string]$InstalledPath = (Join-Path ([Environment]::GetFolderPath('ProgramFiles')) 'Atrium\Indexer\AtriumIndexer.exe')
+    )
     try {
         if (-not (Get-Service -Name 'AtriumIndexer' -ErrorAction SilentlyContinue)) { return }
         $bundled = Join-Path $Root 'AtriumIndexer.exe'
         if (!(Test-Path -LiteralPath $bundled)) { return }
-        $installed = Join-Path ([Environment]::GetFolderPath('ProgramFiles')) 'Atrium\Indexer\AtriumIndexer.exe'
         $new = [Diagnostics.FileVersionInfo]::GetVersionInfo($bundled).FilePrivatePart
-        $old = if (Test-Path -LiteralPath $installed) { [Diagnostics.FileVersionInfo]::GetVersionInfo($installed).FilePrivatePart } else { 0 }
+        $old = if (Test-Path -LiteralPath $InstalledPath) { [Diagnostics.FileVersionInfo]::GetVersionInfo($InstalledPath).FilePrivatePart } else { 0 }
         if ($new -le $old) { return }
         $upgrade = Start-Process -FilePath $bundled -ArgumentList '--install' -Verb RunAs -WindowStyle Hidden `
-            -WorkingDirectory $workingDirectory -PassThru -Wait
-        if ($upgrade.ExitCode -ne 0) { Write-Warning "搜索服务没有更新（代码 $($upgrade.ExitCode)）。" }
+            -WorkingDirectory $workingDirectory -PassThru
+        try {
+            if (-not $upgrade.WaitForExit(30000)) { Write-Warning '搜索服务更新超时。' }
+            elseif ($upgrade.ExitCode -ne 0) { Write-Warning "搜索服务没有更新（代码 $($upgrade.ExitCode)）。" }
+        } finally {
+            $upgrade.Dispose()
+        }
     } catch {
         Write-Warning "搜索服务没有更新：$($_.Exception.Message)"
     }
+}
+
+function Remove-ConfirmedTempDirectories {
+    $cleanup = New-Object 'System.Collections.Generic.List[string]'
+    if ($script:incoming) { $cleanup.Add($script:incoming) }
+    $backupEmpty = !$script:backup -or !(Test-Path -LiteralPath $script:backup) -or
+        (@(Get-ChildItem -LiteralPath $script:backup -Recurse -File -Force -ErrorAction SilentlyContinue).Count -eq 0)
+    if ($script:backup -and ($script:confirmed -or $backupEmpty)) { $cleanup.Add($script:backup) }
+    foreach ($temporary in $cleanup) {
+        Assert-TemporaryPath $temporary
+        if (Test-Path -LiteralPath $temporary) {
+            try { Remove-Item -LiteralPath $temporary -Recurse -Force } catch { Write-Warning $_.Exception.Message }
+        }
+    }
+}
+
+function Remove-PackageWorkDirectory {
+    $work = $script:package
+    while ($work.StartsWith($script:cache + '\', [StringComparison]::OrdinalIgnoreCase) -and (Split-Path -Parent $work) -ne $script:cache) {
+        $work = Split-Path -Parent $work
+    }
+    $absoluteWork = [IO.Path]::GetFullPath($work)
+    if ((Split-Path -Parent $absoluteWork) -eq $script:cache -and (Split-Path -Leaf $absoluteWork) -match '^package-(background|[0-9a-f]{32})$') {
+        if (Test-Path -LiteralPath $absoluteWork) {
+            try { Remove-Item -LiteralPath $absoluteWork -Recurse -Force } catch { Write-Warning $_.Exception.Message }
+        }
+    }
+    $script:packageCleaned = $true
+}
+
+function Release-UpdateMutexes {
+    if ($script:installMutexAcquired -and $script:installMutex) {
+        try { $script:installMutex.ReleaseMutex() } catch { }
+    }
+    $script:installMutexAcquired = $false
+    if ($script:installMutex) { $script:installMutex.Dispose(); $script:installMutex = $null }
+    if ($script:cacheResultMutexAcquired -and $script:cacheResultMutex) {
+        try { $script:cacheResultMutex.ReleaseMutex() } catch { }
+    }
+    $script:cacheResultMutexAcquired = $false
+    if ($script:cacheResultMutex) { $script:cacheResultMutex.Dispose(); $script:cacheResultMutex = $null }
 }
 
 function Write-Result([string]$ErrorText) {
@@ -341,6 +390,7 @@ function Write-Result([string]$ErrorText) {
     Move-Item -LiteralPath $temporary -Destination $result -Force
 }
 
+$script:packageCleaned = $false
 try {
     if (!$parent -or !$name -or $install -eq [IO.Path]::GetPathRoot($install).TrimEnd('\') -or
         !$package.StartsWith($cache + '\', [StringComparison]::OrdinalIgnoreCase)) { throw '更新目录无效。' }
@@ -487,7 +537,6 @@ try {
     }
     # With the core intentionally off, only settings is launched and verified.
     $confirmed = $true
-    Update-SearchService $install
     foreach ($rel in $retired) {
         $dirRel = Split-Path -Parent $rel
         while ($dirRel) {
@@ -495,8 +544,12 @@ try {
             $dirRel = Split-Path -Parent $dirRel
         }
     }
-    Remove-Item -LiteralPath $StatePath -Force
+    Remove-ConfirmedTempDirectories
+    if (Test-Path -LiteralPath $StatePath -PathType Leaf) { Remove-Item -LiteralPath $StatePath -Force }
     Write-Result ''
+    Remove-PackageWorkDirectory
+    Release-UpdateMutexes
+    Update-SearchService $install
 } catch {
     $failure = $_.Exception.Message
     if ($backupStarted -and !$confirmed) {
@@ -546,17 +599,7 @@ try {
 } finally {
     # Never delete an unconfirmed recovery point, and never clean up directories unless this process holds the install mutex.
     if ($installMutexAcquired) {
-        $cleanup = New-Object 'System.Collections.Generic.List[string]'
-        if ($incoming) { $cleanup.Add($incoming) }
-        $backupEmpty = !$backup -or !(Test-Path -LiteralPath $backup) -or
-            (@(Get-ChildItem -LiteralPath $backup -Recurse -File -Force -ErrorAction SilentlyContinue).Count -eq 0)
-        if ($backup -and ($confirmed -or $backupEmpty)) { $cleanup.Add($backup) }
-        foreach ($temporary in $cleanup) {
-            Assert-TemporaryPath $temporary
-            if (Test-Path -LiteralPath $temporary) {
-                try { Remove-Item -LiteralPath $temporary -Recurse -Force } catch { Write-Warning $_.Exception.Message }
-            }
-        }
+        Remove-ConfirmedTempDirectories
     }
     if ($installMutexAcquired -and !$confirmed -and (!$backupStarted -or $restored)) {
         $restoredCore = Join-Path $install 'Atrium.exe'; $backupCore = Join-Path $backup 'Atrium.exe'
@@ -571,19 +614,7 @@ try {
             catch { Write-Warning $_.Exception.Message }
         }
     }
-    if ($confirmed) {
-        $work = $package
-        while ($work.StartsWith($cache + '\', [StringComparison]::OrdinalIgnoreCase) -and (Split-Path -Parent $work) -ne $cache) {
-            $work = Split-Path -Parent $work
-        }
-        $absoluteWork = [IO.Path]::GetFullPath($work)
-        if ((Split-Path -Parent $absoluteWork) -eq $cache -and (Split-Path -Leaf $absoluteWork) -match '^package-(background|[0-9a-f]{32})$') {
-            try { Remove-Item -LiteralPath $absoluteWork -Recurse -Force } catch { Write-Warning $_.Exception.Message }
-        }
-    }
+    if ($confirmed -and !$script:packageCleaned -and $cacheResultMutexAcquired) { Remove-PackageWorkDirectory }
     foreach ($process in $started) { $process.Dispose() }
-    if ($installMutexAcquired) { try { $installMutex.ReleaseMutex() } catch { } }
-    if ($installMutex) { $installMutex.Dispose() }
-    if ($cacheResultMutexAcquired) { try { $cacheResultMutex.ReleaseMutex() } catch { } }
-    if ($cacheResultMutex) { $cacheResultMutex.Dispose() }
+    Release-UpdateMutexes
 }

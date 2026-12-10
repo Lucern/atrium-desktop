@@ -34,7 +34,7 @@ The Windows desktop is several generations of design stacked on top of each othe
 - **One design language**: corners, spacing, type and motion follow one set of rules, and the same control feels the same wherever it appears.
 - **Four independent modules**: the taskbar, the menu bar, desktop widgets and Stage Manager turn on and off on their own. Use just one if you like.
 - **Multilingual interface**: choose 简体中文, English, Русский, Türkçe, or Follow Windows under System → Language; the bar, panels, menus, notifications, widgets and settings switch together. Strings live under `locales/`, one JSON file per language; an untranslated key falls back to English.
-- **Clean**: no code injected into system processes, no system files changed, no services, no administrator rights. When you quit, Windows' own taskbar comes back as usual.
+- **Clean**: no code injected into system processes, and no system files changed. By default it installs no services and needs no administrator rights; only if you explicitly enable Spotlight Enhanced Search does it install the optional `AtriumIndexer` (`LocalSystem`) Windows service via a single UAC prompt, communicating locally over `\\.\pipe\AtriumIndexer`, which can be removed anytime in Settings or by the uninstaller. When you quit, Windows' own taskbar comes back as usual.
 
 ## Features
 
@@ -135,7 +135,7 @@ Instead of a row of battery, network and volume icons, the right of the bar has 
   <img src="docs/images/readme/control-center.jpg" alt="The control centre: Wi‑Fi and Bluetooth, battery, casting, Stage Manager, Do Not Disturb, display brightness and sound, each its own piece of glass" width="100%">
 </p>
 
-Click the ring for the control centre: Wi‑Fi, Bluetooth, battery, casting, Stage Manager, display brightness, sound and output device, and a volume for each app. Do Not Disturb, dark mode, energy saver, mobile hotspot and airplane mode can be added in Settings. Click the clock for a calendar with the Chinese lunar calendar and holidays.
+Click the ring for the control centre: Wi‑Fi, Bluetooth, battery, casting, Stage Manager, display brightness, sound and output device, and a volume for each app. Expand a Wi‑Fi network inline to enter a password and connect, or disconnect and forget saved networks (enterprise login networks hand off to Windows); connect or disconnect headphones and speakers right in Bluetooth; adjust brightness per monitor across multiple displays (via DDC/CI for external monitors, noting any unsupported ones). Do Not Disturb, dark mode, energy saver, mobile hotspot, airplane mode, Hide Desktop Icons, plus Screenshot, Screen Recording, Calculator and Settings shortcuts can be arranged row by row in Settings — pick a layout per row (full width, two tiles, one tile plus two round buttons, or four round buttons) and choose a module for each slot. Click the clock for a calendar with the Chinese lunar calendar and holidays.
 
 <p align="center">
   <img src="docs/images/readme/notifications.jpg" alt="The notification list: three cards, and below them a capsule with the count, Collapse and Clear all" width="100%">
@@ -196,8 +196,8 @@ More strip controls:
 
 1. Download `Atrium-<version>-win-x64.zip` from [Releases](https://github.com/wynter-yaxley/atrium-desktop/releases/latest) and unzip it anywhere.
 2. Run `Atrium.exe`. The glass taskbar appears at the bottom of the screen; on first run it imports the apps pinned to the Windows taskbar.
-3. Double-click Atrium's tray icon, or right-click it and choose 外观设置… (Appearance settings…), to open the settings: material, size, pinned apps, notifications, widgets and the three modules' switches. Check for updates on the 关于 (About) page.
-4. Right-click the tray icon and choose 退出 Atrium (Quit Atrium) to exit completely. Settings are kept in `%LOCALAPPDATA%\Atrium`.
+3. Double-click Atrium's tray icon, or right-click it and choose 外观设置… (Appearance settings…), to open the settings: material, size, pinned apps, notifications, widgets and the four modules' switches. Check for updates on the 关于 (About) page.
+4. Right-click the tray icon and choose 退出 Atrium (Quit Atrium) to exit completely. Settings are kept in `%LOCALAPPDATA%\Atrium`. If you opted into Spotlight Enhanced Search, the optional `AtriumIndexer` service runs as `LocalSystem` from `%ProgramFiles%\Atrium\Indexer` and answers local queries over `\\.\pipe\AtriumIndexer`; you can turn it off in Settings or remove it during uninstall.
 
 > Upgrading from `v2.7.0` or earlier with custom files inside the install folder? Extract the new release to a fresh empty folder first — see [docs/UPGRADE-MIGRATION.md](docs/UPGRADE-MIGRATION.md).
 

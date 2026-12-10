@@ -42,11 +42,12 @@ function Invoke-Uninstaller([string]$InstallDir, [string]$LegacyManifestPath = '
     $psi.UseShellExecute = $false; $psi.RedirectStandardError = $true; $psi.CreateNoWindow = $true
     $proc = [System.Diagnostics.Process]::Start($psi)
     try {
-        $stderr = $proc.StandardError.ReadToEnd()
+        $stderrTask = $proc.StandardError.ReadToEndAsync()
         if (!$proc.WaitForExit(30000)) {
             Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue; [void]$proc.WaitForExit(3000)
             throw "Uninstall.ps1 timed out in $InstallDir"
         }
+        $stderr = $stderrTask.GetAwaiter().GetResult()
         return [pscustomobject]@{ ExitCode = $proc.ExitCode; Error = $stderr }
     } finally { $proc.Dispose() }
 }
@@ -204,6 +205,11 @@ static class UninstallStub
         var m = ReadMode(dir);
         string tag = Get(m, "tag");
         string hostCls = Get(m, "host_class");
+        if (Array.IndexOf(args, "--uninstall") >= 0)
+        {
+            Log(m, tag + ":indexer:uninstall");
+            return 0;
+        }
         if (Array.IndexOf(args, "--exit") >= 0)
         {
             IntPtr w = FindForExe(hostCls, self);
@@ -348,6 +354,59 @@ static class UninstallStub
             !(Test-Path -LiteralPath (Join-Path $instA 'Atrium.exe'))) { throw 'Case 3: wrong directory affected' }
     } finally { Stop-CaseProcesses $cDir $tracked }
     Write-Host 'Uninstall Case 3 passed (uninstalling idle B did not affect running A).'
+
+    # Case 3b: Dual-directory AtriumIndexer preservation (A owns Uninstall InstallLocation -> uninstalling B keeps AtriumIndexer; owner A uninstalls it)
+    $cDir = Join-Path $fixtureRoot 'case3b-indexer-owner'; $instA = Join-Path $cDir 'Atrium-A'; $instB = Join-Path $cDir 'Atrium-B'
+    $log = Join-Path $cDir 'events.log'; $tracked = New-Object System.Collections.ArrayList
+    try {
+        Populate-Install $instA @{ tag = 'A'; host_class = $testHostClass; events_log = $log }
+        Populate-Install $instB @{ tag = 'B'; host_class = $testHostClass; events_log = $log }
+        Copy-Item -LiteralPath $stubExe -Destination (Join-Path $instA 'AtriumIndexer.exe') -Force
+        Copy-Item -LiteralPath $stubExe -Destination (Join-Path $instB 'AtriumIndexer.exe') -Force
+        Write-TestManifest $instA '2.8.0'; Write-TestManifest $instB '2.8.0'
+        $invokeMockedUninstall = {
+            param([string]$TargetDir, [string]$RegLocation)
+            $uScript = Join-Path $TargetDir 'Uninstall.ps1'
+            $escReg = $RegLocation.Replace("'", "''")
+            $escScript = $uScript.Replace("'", "''")
+            $cmd = @"
+function Get-Service { param(`$Name, `$ErrorAction) if (`$Name -eq 'AtriumIndexer') { [pscustomobject]@{ Name = 'AtriumIndexer' } } }
+function Get-ItemProperty {
+    param(`$LiteralPath, `$Name, `$ErrorAction)
+    if (`$LiteralPath -eq 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\Atrium') { return [pscustomobject]@{ InstallLocation = '$escReg' } }
+    Microsoft.PowerShell.Management\Get-ItemProperty @PSBoundParameters
+}
+function Remove-Item {
+    param(`$LiteralPath, [switch]`$Recurse, [switch]`$Force)
+    if (`$LiteralPath -eq 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\Atrium') { return }
+    Microsoft.PowerShell.Management\Remove-Item @PSBoundParameters
+}
+function Start-Process {
+    param(`$FilePath, `$ArgumentList, `$Verb, `$WindowStyle, [switch]`$PassThru)
+    `$PSBoundParameters.Remove('Verb') | Out-Null
+    Microsoft.PowerShell.Management\Start-Process @PSBoundParameters
+}
+& '$escScript' -Confirmed -Quiet
+"@
+            $psi = New-Object System.Diagnostics.ProcessStartInfo($ps51, "-NoProfile -ExecutionPolicy Bypass -Command `"$($cmd.Replace('"', '\"'))`"")
+            $psi.UseShellExecute = $false; $psi.RedirectStandardError = $true; $psi.CreateNoWindow = $true
+            $p = [System.Diagnostics.Process]::Start($psi)
+            try {
+                $errTask = $p.StandardError.ReadToEndAsync()
+                if (!$p.WaitForExit(30000)) { Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue; throw "Case 3b timed out in $TargetDir" }
+                $err = $errTask.GetAwaiter().GetResult()
+                if ($p.ExitCode -ne 0) { throw "Case 3b uninstall failed in $TargetDir (exit $($p.ExitCode)): $err" }
+            } finally { $p.Dispose() }
+        }
+        & $invokeMockedUninstall $instB $instA
+        $logText = if (Test-Path -LiteralPath $log) { Get-Content -LiteralPath $log -Raw } else { '' }
+        if ($logText -match 'B:indexer:uninstall') { throw 'Case 3b: uninstalling non-owner B must not uninstall shared AtriumIndexer' }
+        if (Test-Path -LiteralPath (Join-Path $instB 'AtriumIndexer.exe')) { throw 'Case 3b: B\AtriumIndexer.exe remained after uninstall' }
+        if (!(Test-Path -LiteralPath (Join-Path $instA 'AtriumIndexer.exe'))) { throw 'Case 3b: A\AtriumIndexer.exe was disturbed' }
+        & $invokeMockedUninstall $instA $instA
+        Wait-Log $log 'A:indexer:uninstall'
+    } finally { Stop-CaseProcesses $cDir $tracked }
+    Write-Host 'Uninstall Case 3b passed (non-owner B preserved shared AtriumIndexer; owner A uninstalled it).'
 
     # Case 4: Unresponsive Settings in B -> uninstall fails and keeps B files
     $cDir = Join-Path $fixtureRoot 'case4-unresponsive'; $instB = Join-Path $cDir 'Atrium-B'

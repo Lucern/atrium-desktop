@@ -249,7 +249,15 @@ public sealed partial class MainWindow
     private async void OnClosing(AppWindow sender, AppWindowClosingEventArgs args)
     {
         args.Cancel = true;
-        await CloseRequestedAsync();
+        try
+        {
+            if (_updatesClosed || _session.Closed) return;
+            await CloseRequestedAsync();
+        }
+        catch (Exception ex)
+        {
+            App.LogCrash(ex);
+        }
     }
 
     // Window.Close does not raise AppWindow.Closing. Both the title-bar close

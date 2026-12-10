@@ -4,6 +4,7 @@
 #include "settings.h"
 #include "settings_server.h"
 #include "shell/process_integrity.h"
+#include "utf8_util.h"
 #include "win32_path.h"
 
 #include <gtest/gtest.h>
@@ -86,22 +87,6 @@ struct StopThreadGuard {
     StopThreadGuard& operator=(const StopThreadGuard&) = delete;
 };
 
-std::wstring Widen(const std::string& s)
-{
-    const int n = MultiByteToWideChar(CP_UTF8, 0, s.data(), static_cast<int>(s.size()), nullptr, 0);
-    std::wstring w(static_cast<size_t>(n), L'\0');
-    MultiByteToWideChar(CP_UTF8, 0, s.data(), static_cast<int>(s.size()), w.data(), n);
-    return w;
-}
-
-std::string Narrow(const std::wstring& w)
-{
-    const int n = WideCharToMultiByte(CP_UTF8, 0, w.data(), static_cast<int>(w.size()), nullptr, 0, nullptr, nullptr);
-    std::string s(static_cast<size_t>(n), '\0');
-    WideCharToMultiByte(CP_UTF8, 0, w.data(), static_cast<int>(w.size()), s.data(), n, nullptr, nullptr);
-    return s;
-}
-
 template<class Server> bool WaitReady(const Server& server)
 {
     const ULONGLONG deadline = GetTickCount64() + 5000;
@@ -138,7 +123,7 @@ HANDLE ConnectMessagePipe(const std::wstring& pipeName)
 
 bool TransactJson(HANDLE pipe, const json::JsonObject& req, json::JsonObject& out)
 {
-    const std::string payload = Narrow(std::wstring(req.Stringify()));
+    const std::string payload = atrium::WideToUtf8(std::wstring(req.Stringify()));
     DWORD written = 0;
     if (!WriteFile(pipe, payload.data(), static_cast<DWORD>(payload.size()), &written, nullptr) || written != payload.size())
         return false;
@@ -154,7 +139,7 @@ bool TransactJson(HANDLE pipe, const json::JsonObject& req, json::JsonObject& ou
         if (err != ERROR_MORE_DATA)
             break;
     }
-    return json::JsonObject::TryParse(Widen(reply), out);
+    return json::JsonObject::TryParse(atrium::Utf8ToWide(reply), out);
 }
 
 TEST(PrivilegeLifecycleTest, IntegrityAndPrivilegeClassification)
@@ -427,6 +412,14 @@ TEST(PrivilegeLifecycleTest, LifecycleAndSettingsServers)
                 openReply.status == L"accepted" && openedPage == L"widgets")
         << "LifecycleServer open-settings dispatches page";
 
+    for (const wchar_t* badPage : {L"widgets --evil", L"widgets\" --x", L"../about", L"a\tb"}) {
+        LifecycleReply badReply;
+        EXPECT_TRUE(SendLifecycleCommand(L"open-settings", badPage, &badReply, lifecyclePipe, 2000, selfPid, selfExe) && !badReply.ok &&
+                    badReply.error == L"invalid_page")
+            << "LifecycleServer open-settings rejects invalid page ID";
+        EXPECT_EQ(openedPage, L"widgets") << "rejected open-settings does not invoke callback";
+    }
+
     LifecycleReply zeroTimeoutReply;
     const int notifyBeforeZeroTimeout = notifyUpdateCount.load();
     EXPECT_TRUE(!SendLifecycleCommand(L"notify-update-ready", {}, &zeroTimeoutReply, lifecyclePipe, 0, selfPid, selfExe) &&
@@ -662,6 +655,32 @@ TEST(PrivilegeLifecycleTest, GuardAgentPidFile)
     EXPECT_TRUE(ReadAgentPid(pidPath) == 0 && !fs::exists(pidPath)) << "ClearAgentPid removes agent.pid";
     ClearAgentPid(pidPath);
     EXPECT_EQ(ReadAgentPid(pidPath), 0U) << "ClearAgentPid on missing file stays 0";
+}
+
+TEST(PrivilegeLifecycleTest, SettingsPageIdValidationAndLaunchArgs)
+{
+    using namespace atrium;
+    EXPECT_TRUE(IsValidSettingsPageId(L"widgets"));
+    EXPECT_TRUE(IsValidSettingsPageId(L"bar_1"));
+    EXPECT_TRUE(IsValidSettingsPageId(L"about-update"));
+    EXPECT_TRUE(IsValidSettingsPageId(std::wstring(32, L'a')));
+
+    EXPECT_FALSE(IsValidSettingsPageId(L""));
+    EXPECT_FALSE(IsValidSettingsPageId(std::wstring(33, L'a')));
+    EXPECT_FALSE(IsValidSettingsPageId(L"widgets --evil"));
+    EXPECT_FALSE(IsValidSettingsPageId(L"widgets\t"));
+    EXPECT_FALSE(IsValidSettingsPageId(L"\"widgets\""));
+    EXPECT_FALSE(IsValidSettingsPageId(L"a/b"));
+    EXPECT_FALSE(IsValidSettingsPageId(L"a\\b"));
+    EXPECT_FALSE(IsValidSettingsPageId(L"\u4E2D\u6587"));
+
+    EXPECT_EQ(FormatSettingsLaunchArgs(L"widgets", L""), L"--page widgets");
+    EXPECT_EQ(FormatSettingsLaunchArgs(L"about-update", L" --data-dir C:\\atrium "), L"--page about-update --data-dir C:\\atrium");
+    EXPECT_EQ(FormatSettingsLaunchArgs(nullptr, L" --data-dir C:\\atrium "), L"--data-dir C:\\atrium");
+    EXPECT_EQ(FormatSettingsLaunchArgs(L"", L""), L"");
+    EXPECT_EQ(FormatSettingsLaunchArgs(L"widgets --data-dir C:\\evil", L"--data-dir C:\\safe"), L"--data-dir C:\\safe")
+        << "FormatSettingsLaunchArgs strips injected CLI flags from page";
+    EXPECT_EQ(FormatSettingsLaunchArgs(L"widgets\" --evil", L""), L"") << "FormatSettingsLaunchArgs drops quoted injection attempt";
 }
 
 } // namespace

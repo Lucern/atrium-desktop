@@ -6,7 +6,7 @@ $script:FileSlocPolicies = @(
     # Production source (C++, HLSL, C#, PowerShell tooling): warn at 1000 SLOC, fail at 1500 SLOC.
     @{
         Kind   = 'prod'
-        Regex  = '^(?:native/core/.*\.(?:cpp|h|hlsl)|settings/.*\.cs|tools/(?!tests/).*\.ps1)$'
+        Regex  = '^(?:native/(?:core|indexer)/.*\.(?:cpp|h|hlsl)|settings/.*\.cs|tools/(?!tests/).*\.ps1)$'
         Warn   = 1000
         Fail   = 1500
         IsTest = $false
@@ -507,24 +507,32 @@ function Clear-PowerShellComments($tokens, [char[]]$buf) {
     }
 }
 
-function Measure-PowerShellSloc([string[]]$lines) {
+function Measure-PowerShellSloc([string[]]$lines, [hashtable]$Diagnostics = $null) {
     $norm = @($lines | ForEach-Object { $_.TrimEnd("`r") })
     $text = $norm -join "`n"
+    if ($text.Length -gt 0 -and $text[0] -eq [char]0xFEFF) { $text = $text.Substring(1) }
     if (-not $text.Length) { return 0 }
     $tokens = $null
     $parseErrors = $null
     [void][System.Management.Automation.Language.Parser]::ParseInput($text, [ref]$tokens, [ref]$parseErrors)
+    if ($parseErrors -and $parseErrors.Count -gt 0) {
+        if ($null -ne $Diagnostics) {
+            $Diagnostics['ParseErrors'] = $parseErrors
+        } else {
+            throw "PowerShell syntax error at line $($parseErrors[0].Extent.StartLineNumber): $($parseErrors[0].Message)"
+        }
+    }
     if (-not $tokens) { return 0 }
     $buf = $text.ToCharArray()
     Clear-PowerShellComments $tokens $buf
     @(([string]::new($buf)).Split("`n") | Where-Object { $_.Trim().Length -gt 0 }).Count
 }
 
-function Measure-FileSloc([string]$rel, [string[]]$lines) {
+function Measure-FileSloc([string]$rel, [string[]]$lines, [hashtable]$Diagnostics = $null) {
     if (-not $lines -or -not $lines.Count) { return 0 }
     if ($rel -match '\.(?:cpp|h|hlsl)$') { return Measure-CppSloc $lines }
     if ($rel -match '\.cs$') { return Measure-CSharpSloc $lines }
     if ($rel -match '\.xaml$') { return Measure-XamlSloc $lines }
-    if ($rel -match '\.ps1$') { return Measure-PowerShellSloc $lines }
+    if ($rel -match '\.ps1$') { return Measure-PowerShellSloc $lines $Diagnostics }
     @($lines | Where-Object { $_.TrimEnd("`r").Trim().Length -gt 0 }).Count
 }

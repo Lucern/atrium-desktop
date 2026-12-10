@@ -48,6 +48,8 @@ function Get-ChangeClassification {
         'tools/tests/package-ownership\.fixtures\.ps1$',
         'settings/Atrium\.Settings/(Atrium\.Settings\.csproj|app\.manifest|Properties/.*)$',
         'native/core/(core\.manifest|core\.rc)$',
+        'native/indexer/service/indexer\.rc\.in$',
+        'native/indexer/index_protocol\.h$',
         'assets/',
         'LICENSE$'
     )

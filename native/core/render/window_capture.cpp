@@ -132,9 +132,13 @@ bool WindowFrameCapturer::CheckDeviceHr(HRESULT hr, HRESULT* hrOut)
 {
     if (hrOut)
         *hrOut = hr;
-    if (hr == DXGI_ERROR_DEVICE_REMOVED || hr == DXGI_ERROR_DEVICE_RESET || hr == E_FAIL)
+    if (SUCCEEDED(hr))
+        return true;
+    const bool deviceLost = hr == DXGI_ERROR_DEVICE_REMOVED || hr == DXGI_ERROR_DEVICE_RESET || hr == DXGI_ERROR_DEVICE_HUNG ||
+                            (d3dDevice_ && FAILED(d3dDevice_->GetDeviceRemovedReason()));
+    if (deviceLost)
         ResetDevice();
-    return SUCCEEDED(hr);
+    return false;
 }
 
 bool WindowFrameCapturer::EnsureDevice(HRESULT* hrOut)
@@ -250,6 +254,22 @@ bool WindowFrameCapturer::Capture(HWND window, HANDLE stopEvent, DWORD timeoutMs
         return SetHr(E_INVALIDARG, hrOut);
     if (!EnsureDevice(hrOut))
         return false;
+    struct StagingReset {
+        ComPtr<ID3D11Texture2D>& staging;
+        int& w;
+        int& h;
+        DXGI_FORMAT& fmt;
+        StagingReset(ComPtr<ID3D11Texture2D>& s, int& sw, int& sh, DXGI_FORMAT& sf) : staging(s), w(sw), h(sh), fmt(sf) {}
+        StagingReset(const StagingReset&) = delete;
+        StagingReset& operator=(const StagingReset&) = delete;
+        ~StagingReset()
+        {
+            staging.Reset();
+            w = 0;
+            h = 0;
+            fmt = DXGI_FORMAT_UNKNOWN;
+        }
+    } releaseStagingWhenIdle{staging_, stagingW_, stagingH_, stagingFormat_};
 
     ComPtr<IGraphicsCaptureItemInterop> interop;
     HRESULT hr = RoGetActivationFactory(HStringReference(RuntimeClass_Windows_Graphics_Capture_GraphicsCaptureItem).Get(), IID_PPV_ARGS(&interop));

@@ -186,7 +186,7 @@ if ($Base) {
 
 $files = @((Invoke-Tool 'git' @('-C', $Root, '-c', 'core.quotepath=false', 'ls-files', '--cached', '--others', '--exclude-standard')).Lines |
     Where-Object { Test-Path (Join-Path $Root $_) })
-$native = @($files | Where-Object { $_ -match '^native/(core|tests)/.*\.(cpp|h|hlsl)$' })
+$native = @($files | Where-Object { $_ -match '^native/(core|indexer|tests)/.*\.(cpp|h|hlsl)$' })
 $projects = @($files | Where-Object { $_ -match '\.csproj$' } | ForEach-Object { Join-Path $Root $_ })
 $clangFormat = Llvm 'clang-format.exe'
 $style = Join-Path $rules '.clang-format'
@@ -237,9 +237,10 @@ foreach ($rel in $files | Where-Object { $_ -match $text -and $_ -notmatch '^tes
         $blank = if ($line.Trim()) { 0 } else { $blank + 1 }
         if ($blank -eq 2 -and $rel -match $code) { Fail $where 'blank-lines' 'one blank line at most' }
     }
+    $psDiag = if ($rel -match '\.ps1$') { @{} } else { $null }
     $pol = Get-FileSlocPolicy $rel
     if ($pol) {
-        $sloc = Measure-FileSloc $rel $lines
+        $sloc = Measure-FileSloc $rel $lines $psDiag
         $metricKey = if ($rel.StartsWith('native/')) { $rel.Substring(7) } else { $rel }
         if ($null -ne $pol.Fail -and $sloc -gt $pol.Fail) {
             $counts["$metricKey|file-lines"] = $sloc
@@ -252,6 +253,11 @@ foreach ($rel in $files | Where-Object { $_ -match $text -and $_ -notmatch '^tes
             }
             $warnings.Add([pscustomobject]@{ File = $rel; Text = $msg })
         }
+    } elseif ($psDiag) {
+        [void](Measure-PowerShellSloc $lines $psDiag)
+    }
+    if ($psDiag -and $psDiag['ParseErrors']) {
+        foreach ($pe in $psDiag['ParseErrors']) { Fail "${rel}:$($pe.Extent.StartLineNumber)" 'ps-syntax' $pe.Message }
     }
 }
 
@@ -697,11 +703,11 @@ function Match-BaselineMoves([System.Collections.IDictionary]$oldMap, [System.Co
         $repoRel = BaselineFile $keyFile
         $full = Join-Path $Root $repoRel
         if (-not (Test-Path $full)) { return ($shrank[$keyFile] = $true) }
-        $cur = Measure-FileSloc $repoRel ([IO.File]::ReadAllLines($full))
+        $cur = Measure-FileSloc $repoRel ([IO.File]::ReadAllLines($full)) @{}
         $rev = if ($Base) { $mergeBase } else { 'HEAD' }
         $res = Invoke-Tool 'git' @('-C', $Root, 'show', "${rev}:$repoRel") -AllowNonZero
         # A file added and split in the same change has no prior version here; it cannot count as shrunk.
-        $old = if ($res.ExitCode -eq 0) { Measure-FileSloc $repoRel $res.Lines }
+        $old = if ($res.ExitCode -eq 0) { Measure-FileSloc $repoRel $res.Lines @{} }
             elseif ($oldMap.Contains("$keyFile|file-lines")) { [int]$oldMap["$keyFile|file-lines"] } else { 0 }
         $shrank[$keyFile] = ($cur -lt $old)
         $shrank[$keyFile]

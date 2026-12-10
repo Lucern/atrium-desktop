@@ -56,8 +56,13 @@ internal static class ReleaseInstaller
         ReleaseValidation.TryRecoverPrepared(
             () => ReadPrepared(current, cacheDirectory, statePath, versionReader), statePath, workDirectory, logError);
 
+    internal static string CacheResultMutexName(string cacheDirectory) =>
+        @"Local\Atrium.Update.Result." +
+        Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(
+            Path.TrimEndingDirectorySeparator(Path.GetFullPath(cacheDirectory)).ToUpperInvariant())))[..16];
+
     internal static string? ReadFailure() =>
-        ReleaseValidation.ReadFailureWithLock(ResultPath, @"Local\Atrium.Update." + Path.GetFileName(CacheDirectory), App.LogCrash);
+        ReleaseValidation.ReadFailureWithLock(ResultPath, CacheResultMutexName(CacheDirectory), App.LogCrash);
 
     internal static Process StartBackgroundDownload(ReleaseInfo release)
     {
@@ -126,7 +131,7 @@ internal static class ReleaseInstaller
         {
             cache = CacheDirectory;
             Directory.CreateDirectory(cache);
-            mutex = new Mutex(false, @"Local\Atrium.Update." + Path.GetFileName(cache));
+            mutex = new Mutex(false, CacheResultMutexName(cache));
             try
             {
                 if (!mutex.WaitOne(TimeSpan.FromSeconds(30)))
@@ -134,11 +139,15 @@ internal static class ReleaseInstaller
             }
             catch (AbandonedMutexException) { }
             acquired = true;
+            if (args.Length == 0)
+                throw new ArgumentException("Missing update command.");
             // Read once. Error reporting must not depend on the same corrupt or
             // inaccessible state that brought us into the catch branch.
             pending = ReadDownload();
             if (args[0] == "--queue-update")
             {
+                if (args.Length < 2 || string.IsNullOrWhiteSpace(args[1]))
+                    throw new ArgumentException("Missing release payload.");
                 var release = JsonSerializer.Deserialize<ReleaseInfo>(Convert.FromBase64String(args[1]))
                     ?? throw new JsonException("Missing release.");
                 Queue(release, pending);
@@ -172,7 +181,7 @@ internal static class ReleaseInstaller
                 catch (Exception reporting) when (reporting is IOException or UnauthorizedAccessException)
                 { App.LogCrash(new AggregateException(Loc.T("Could not write the update error state"), error, reporting)); }
             }
-            return args[0] == "--finish-update" ? 0 : 1; // permanent failures wait for a retry, not callback loops
+            return args.Length > 0 && args[0] == "--finish-update" ? 0 : 1; // permanent failures wait for a retry, not callback loops
         }
         finally
         {
@@ -347,8 +356,9 @@ internal static class ReleaseInstaller
         ValidatePackage(ready.Directory, Version.Parse(ready.Version));
         // Copy the helper out of the install directory before replacing that directory.
         string script = Path.Combine(CacheDirectory, "Update.ps1");
+        string installedScript = Path.Combine(AppContext.BaseDirectory, "Update.ps1");
         string packagedScript = Path.Combine(ready.Directory, "Settings", "Update.ps1");
-        string sourceScript = File.Exists(packagedScript) ? packagedScript : Path.Combine(AppContext.BaseDirectory, "Update.ps1");
+        string sourceScript = File.Exists(installedScript) ? installedScript : packagedScript;
         // Windows PowerShell 5.1 needs a BOM to read the helper's Chinese messages.
         File.WriteAllText(script, File.ReadAllText(sourceScript), new System.Text.UTF8Encoding(true));
         var start = new ProcessStartInfo(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System),

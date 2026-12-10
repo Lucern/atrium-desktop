@@ -92,7 +92,9 @@ private:
 
     void LogMessage(std::wstring_view msg) const;
     std::vector<VolumeInfo> EnumerateCurrentVolumes() const;
-    void AttachVolumeLocked(const VolumeInfo& info);
+    bool ShouldAttachVolumeLocked(const VolumeInfo& info) const;
+    void ProbeAndAttachCandidates(const std::vector<VolumeInfo>& candidates);
+    void AttachVolumeLocked(const VolumeInfo& info, bool useDirIndex);
     void DetachDrive(wchar_t driveLetter, bool isQueryRemove, bool waitForHandles);
     void ReconcileVolumes();
     void ReapRetiredVolumes();
@@ -105,6 +107,7 @@ private:
     void FlushVolumeCacheIfDirty(ManagedVolume& vol, uint64_t& dirtyMutations, ULONGLONG& lastSaveTick, bool force) const;
     void RunNtfsLiveLoop(ManagedVolume& vol);
     void NoteVolumeInitialDone();
+    static void WriteBackVolumeLazyMetadata(const std::vector<std::shared_ptr<ManagedVolume>>& activeVols, const std::vector<SearchHit>& items);
     std::function<void(bool, bool)> MakeDeviceEventCallback(wchar_t driveLetter);
 
     VolumeManagerConfig config_;

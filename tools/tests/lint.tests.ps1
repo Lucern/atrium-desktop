@@ -554,6 +554,11 @@ try {
         $env:ATRIUM_TIDY_CACHE_DIR = $prevCacheDir
     }
 
+    # 13. PowerShell syntax errors fail lint
+    $r = New-FixtureRepo 'ps-syntax'
+    Write-RepoFile $r 'tools/broken.ps1' 'function Broken {' $true
+    Invoke-LintCase $r @() 1 @('tools/broken\.ps1:1: ps-syntax:')
+
     Write-Host "Lint regressions passed ($($script:caseCount) cases)."
 } finally {
     $resolved = [IO.Path]::GetFullPath($fixtureRoot)

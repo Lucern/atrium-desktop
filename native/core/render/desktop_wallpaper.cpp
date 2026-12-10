@@ -138,6 +138,64 @@ bool PlaceWithFallback(IWICImagingFactory* wic, const std::wstring& path, RECT t
     return path != transcoded && Place(wic, transcoded, target, pos, canvas, width, height);
 }
 
+bool ComposeWallpaperData(IDesktopWallpaper* dw, IWICImagingFactory* wic, HANDLE stopEvent, std::wstring& composed, bool& composedOnce, int& outWidth,
+                          int& outHeight, POINT& outOrigin, std::vector<uint8_t>& outPixels, bool& wallpaperInterfaceFailed)
+{
+    wallpaperInterfaceFailed = false;
+    if (!dw || !wic)
+        return false;
+    DESKTOP_WALLPAPER_POSITION pos = DWPOS_FILL;
+    COLORREF bg = 0;
+    if (FAILED(dw->GetPosition(&pos)) || FAILED(dw->GetBackgroundColor(&bg))) {
+        wallpaperInterfaceFailed = true;
+        return false;
+    }
+    const std::vector<WallpaperScreen> screens = QueryWallpaperScreens(dw);
+    RECT virt{GetSystemMetrics(SM_XVIRTUALSCREEN), GetSystemMetrics(SM_YVIRTUALSCREEN), 0, 0};
+    virt.right = virt.left + GetSystemMetrics(SM_CXVIRTUALSCREEN);
+    virt.bottom = virt.top + GetSystemMetrics(SM_CYVIRTUALSCREEN);
+    const std::wstring sig = BuildWallpaperSignature(pos, bg, virt, screens);
+    if (sig == composed)
+        return false;
+    outWidth = virt.right - virt.left;
+    outHeight = virt.bottom - virt.top;
+    outOrigin = POINT{virt.left, virt.top};
+    if (outWidth <= 0 || outHeight <= 0)
+        return false;
+    if (stopEvent && WaitForSingleObject(stopEvent, 0) == WAIT_OBJECT_0)
+        return false;
+    outPixels.resize(size_t(outWidth) * size_t(outHeight) * 4);
+    for (size_t i = 0; i < outPixels.size(); i += 4) {
+        outPixels[i] = GetBValue(bg);
+        outPixels[i + 1] = GetGValue(bg);
+        outPixels[i + 2] = GetRValue(bg);
+        outPixels[i + 3] = 255;
+    }
+    bool ok = true;
+    auto local = [&](RECT r) { return RECT{r.left - virt.left, r.top - virt.top, r.right - virt.left, r.bottom - virt.top}; };
+    if (pos == DWPOS_SPAN && !screens.empty()) {
+        ok = PlaceWithFallback(wic, screens[0].path, local(virt), pos, outPixels.data(), outWidth, outHeight);
+    } else {
+        for (const WallpaperScreen& s : screens) {
+            if (stopEvent && WaitForSingleObject(stopEvent, 0) == WAIT_OBJECT_0)
+                return false;
+            ok &= PlaceWithFallback(wic, s.path, local(s.rect), pos, outPixels.data(), outWidth, outHeight);
+        }
+    }
+    if (!ok && composedOnce) {
+        Log(L"render: a wallpaper could not be read; the last picture stays");
+        composed = sig;
+        return false;
+    }
+    for (size_t i = 3; i < outPixels.size(); i += 4)
+        outPixels[i] = 255; // opaque, as the desktop is
+    composed = sig;
+    composedOnce = true;
+    Log(L"render: wallpaper composed %dx%d (%zu screens, position %d)%s", outWidth, outHeight, screens.size(), int(pos),
+        ok ? L"" : L", a picture could not be read");
+    return true;
+}
+
 } // namespace
 
 void DesktopBackdrop::UploadWallpaperPicture(std::unique_ptr<Picture> pic)
@@ -243,54 +301,10 @@ std::unique_ptr<DesktopBackdrop::Picture> DesktopBackdrop::ComposeWallpaper(cons
     if (FAILED(CoCreateInstance(CLSID_DesktopWallpaper, nullptr, CLSCTX_ALL, IID_PPV_ARGS(dw.put()))) ||
         FAILED(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(wic.put()))))
         return nullptr;
-    DESKTOP_WALLPAPER_POSITION pos = DWPOS_FILL;
-    COLORREF bg = 0;
-    dw->GetPosition(&pos);
-    dw->GetBackgroundColor(&bg);
-    const std::vector<WallpaperScreen> screens = QueryWallpaperScreens(dw.get());
-    RECT virt{GetSystemMetrics(SM_XVIRTUALSCREEN), GetSystemMetrics(SM_YVIRTUALSCREEN), 0, 0};
-    virt.right = virt.left + GetSystemMetrics(SM_CXVIRTUALSCREEN);
-    virt.bottom = virt.top + GetSystemMetrics(SM_CYVIRTUALSCREEN);
-    const std::wstring sig = BuildWallpaperSignature(pos, bg, virt, screens);
-    if (sig == composed)
-        return nullptr;
     auto pic = std::make_unique<Picture>();
-    pic->width = virt.right - virt.left;
-    pic->height = virt.bottom - virt.top;
-    pic->origin = POINT{virt.left, virt.top};
-    if (pic->width <= 0 || pic->height <= 0)
+    bool dwFailed = false;
+    if (!ComposeWallpaperData(dw.get(), wic.get(), work.stop, composed, composedOnce, pic->width, pic->height, pic->origin, pic->pixels, dwFailed))
         return nullptr;
-    if (work.stop && WaitForSingleObject(work.stop, 0) == WAIT_OBJECT_0)
-        return nullptr;
-    pic->pixels.resize(size_t(pic->width) * size_t(pic->height) * 4);
-    for (size_t i = 0; i < pic->pixels.size(); i += 4) {
-        pic->pixels[i] = GetBValue(bg);
-        pic->pixels[i + 1] = GetGValue(bg);
-        pic->pixels[i + 2] = GetRValue(bg);
-        pic->pixels[i + 3] = 255;
-    }
-    bool ok = true;
-    auto local = [&](RECT r) { return RECT{r.left - virt.left, r.top - virt.top, r.right - virt.left, r.bottom - virt.top}; };
-    if (pos == DWPOS_SPAN && !screens.empty()) {
-        ok = PlaceWithFallback(wic.get(), screens[0].path, local(virt), pos, pic->pixels.data(), pic->width, pic->height);
-    } else {
-        for (const WallpaperScreen& s : screens) {
-            if (work.stop && WaitForSingleObject(work.stop, 0) == WAIT_OBJECT_0)
-                return nullptr;
-            ok &= PlaceWithFallback(wic.get(), s.path, local(s.rect), pos, pic->pixels.data(), pic->width, pic->height);
-        }
-    }
-    if (!ok && composedOnce) {
-        Log(L"render: a wallpaper could not be read; the last picture stays");
-        composed = sig;
-        return nullptr;
-    }
-    for (size_t i = 3; i < pic->pixels.size(); i += 4)
-        pic->pixels[i] = 255; // opaque, as the desktop is
-    composed = sig;
-    composedOnce = true;
-    Log(L"render: wallpaper composed %dx%d (%zu screens, position %d)%s", pic->width, pic->height, screens.size(), int(pos),
-        ok ? L"" : L", a picture could not be read");
     return pic;
 }
 
@@ -299,18 +313,31 @@ void DesktopBackdrop::WallpaperLoop(Wallpaper& work)
     SetThreadDescription(GetCurrentThread(), L"Atrium wallpaper");
     if (FAILED(CoInitializeEx(nullptr, COINIT_MULTITHREADED)))
         return;
-    std::wstring composed; // what the last picture was made of
-    bool composedOnce = false;
-    do {
-        if (std::unique_ptr<Picture> pic = ComposeWallpaper(work, composed, composedOnce)) {
-            {
-                std::lock_guard g(work.lock);
-                work.picture = std::move(pic);
+    {
+        winrt::com_ptr<IDesktopWallpaper> dw;
+        winrt::com_ptr<IWICImagingFactory> wic;
+        std::wstring composed; // what the last picture was made of
+        bool composedOnce = false;
+        do {
+            if (!dw && FAILED(CoCreateInstance(CLSID_DesktopWallpaper, nullptr, CLSCTX_ALL, IID_PPV_ARGS(dw.put()))))
+                dw = nullptr;
+            if (!wic && FAILED(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(wic.put()))))
+                wic = nullptr;
+            auto pic = std::make_unique<Picture>();
+            bool dwFailed = false;
+            if (dw && wic &&
+                ComposeWallpaperData(dw.get(), wic.get(), work.stop, composed, composedOnce, pic->width, pic->height, pic->origin, pic->pixels, dwFailed)) {
+                {
+                    std::lock_guard g(work.lock);
+                    work.picture = std::move(pic);
+                }
+                if (work.wake)
+                    SetEvent(work.wake);
+            } else if (dwFailed) {
+                dw = nullptr;
             }
-            if (work.wake)
-                SetEvent(work.wake);
-        }
-    } while (work.stop && WaitForSingleObject(work.stop, kWallpaperPollMs) == WAIT_TIMEOUT);
+        } while (work.stop && WaitForSingleObject(work.stop, kWallpaperPollMs) == WAIT_TIMEOUT);
+    }
     CoUninitialize();
 }
 
@@ -333,11 +360,12 @@ ID3D11Texture2D* WallpaperCapture::Acquire()
     ID3D11Texture2D* picture = wallpaper_.Texture();
     if (!picture || wallpaper_.Version() == version_)
         return nullptr;
-    version_ = wallpaper_.Version();
     MONITORINFO mi{sizeof(mi)};
     if (!GetMonitorInfoW(monitor_, &mi))
         return nullptr;
     const RECT m = mi.rcMonitor;
+    if (m.right <= m.left || m.bottom <= m.top)
+        return nullptr;
     const UINT w = UINT(m.right - m.left), h = UINT(m.bottom - m.top);
     D3D11_TEXTURE2D_DESC pd{}, have{};
     picture->GetDesc(&pd);
@@ -346,18 +374,35 @@ ID3D11Texture2D* WallpaperCapture::Acquire()
     if (!texture_ || have.Width != w || have.Height != h || have.Format != pd.Format) {
         texture_ = nullptr;
         hasTexture_ = false;
-        D3D11_TEXTURE2D_DESC d{w, h, 1, 1, pd.Format, {1, 0}, D3D11_USAGE_DEFAULT, D3D11_BIND_SHADER_RESOURCE, 0, 0};
-        if (FAILED(gpu_.device->CreateTexture2D(&d, nullptr, texture_.put())))
-            return nullptr;
+        D3D11_TEXTURE2D_DESC d{w, h, 1, 1, pd.Format, {1, 0}, D3D11_USAGE_DEFAULT, D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET, 0, 0};
+        if (FAILED(gpu_.device->CreateTexture2D(&d, nullptr, texture_.put()))) {
+            d.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+            if (FAILED(gpu_.device->CreateTexture2D(&d, nullptr, texture_.put())))
+                return nullptr;
+        }
     }
     // The monitor's part of the desktop's picture.
     const POINT o = wallpaper_.Origin();
-    D3D11_BOX box{UINT(std::max(0L, m.left - o.x)), UINT(std::max(0L, m.top - o.y)), 0, 0, 0, 1};
-    box.right = std::min(pd.Width, box.left + w);
-    box.bottom = std::min(pd.Height, box.top + h);
-    if (box.right <= box.left || box.bottom <= box.top)
+    const LONG srcLeft = std::max(0L, m.left - o.x);
+    const LONG srcTop = std::max(0L, m.top - o.y);
+    const LONG dstX = std::max(0L, o.x - m.left);
+    const LONG dstY = std::max(0L, o.y - m.top);
+    if (srcLeft >= LONG(pd.Width) || srcTop >= LONG(pd.Height) || dstX >= LONG(w) || dstY >= LONG(h))
         return nullptr;
-    gpu_.context->CopySubresourceRegion(texture_.get(), 0, 0, 0, 0, picture, 0, &box);
+    const UINT copyW = std::min(pd.Width - UINT(srcLeft), w - UINT(dstX));
+    const UINT copyH = std::min(pd.Height - UINT(srcTop), h - UINT(dstY));
+    if (copyW == 0 || copyH == 0)
+        return nullptr;
+    if (dstX > 0 || dstY > 0 || copyW < w || copyH < h) {
+        winrt::com_ptr<ID3D11RenderTargetView> rtv;
+        if (SUCCEEDED(gpu_.device->CreateRenderTargetView(texture_.get(), nullptr, rtv.put()))) {
+            const float clear[4] = {0.0f, 0.0f, 0.0f, 1.0f};
+            gpu_.context->ClearRenderTargetView(rtv.get(), clear);
+        }
+    }
+    const D3D11_BOX box{UINT(srcLeft), UINT(srcTop), 0, UINT(srcLeft) + copyW, UINT(srcTop) + copyH, 1};
+    gpu_.context->CopySubresourceRegion(texture_.get(), 0, UINT(dstX), UINT(dstY), 0, picture, 0, &box);
+    version_ = wallpaper_.Version();
     hasTexture_ = true;
     return texture_.get();
 }

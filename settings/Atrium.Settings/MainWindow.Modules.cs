@@ -272,6 +272,7 @@ public sealed partial class MainWindow
         protected double Now { get; set; }
         protected bool Ticking { get; private set; }
         private bool _open, _popPending;
+        private Microsoft.UI.Dispatching.DispatcherQueueTimer? _replayTimer;
         private long _last;
         private int _posted, _applied;
         private string _postedKey = "";
@@ -352,7 +353,15 @@ public sealed partial class MainWindow
             if (Fit()) Kick();
         }
 
-        public void Leave() { if (!Active) return; Active = false; StopTicking(); Left(); }
+        public void Leave()
+        {
+            _replayTimer?.Stop();
+            _replayTimer = null;
+            if (!Active) return;
+            Active = false;
+            StopTicking();
+            Left();
+        }
         public void Stop() { Leave(); _worker.Stop(); }
         public void Resize() { if (!Active) return; _postedKey = ""; if (Fit()) Kick(); }
 
@@ -670,14 +679,16 @@ public sealed partial class MainWindow
         // The popup closes and opens again (a choice of where it opens): `between` runs while it is away.
         protected void Replay(Action between)
         {
-            if (!_open || !HasFrame) { between(); return; }
+            _replayTimer?.Stop();
+            if (!_open || !HasFrame) { _replayTimer = null; between(); return; }
             PopOut();
-            var timer = M.DispatcherQueue.CreateTimer();
+            var timer = _replayTimer = M.DispatcherQueue.CreateTimer();
             timer.Interval = TimeSpan.FromMilliseconds(160);
             timer.IsRepeating = false;
             timer.Tick += (_, _) =>
             {
-                if (M._updatesClosed) return;
+                if (!ReferenceEquals(_replayTimer, timer) || !Active || M._updatesClosed) return;
+                _replayTimer = null;
                 between();
                 _postedKey = "";
                 if (Active && _open) PopIn();

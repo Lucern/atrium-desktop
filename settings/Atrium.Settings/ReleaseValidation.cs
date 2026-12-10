@@ -7,9 +7,16 @@ namespace Atrium.Settings;
 
 internal static class ReleaseValidation
 {
+    internal const int MaxEntries = 4096;
+    internal const long MaxTotalUncompressedBytes = 512L * 1024 * 1024;
+
     internal static void VerifyZipDigest(string zipPath, string? expectedDigest, Func<string, string>? localize = null)
     {
-        if (expectedDigest is null) return;
+        if (string.IsNullOrWhiteSpace(expectedDigest))
+        {
+            string missing = "The update package failed verification. Download again.";
+            throw new IOException(localize?.Invoke(missing) ?? missing);
+        }
         using var stream = File.OpenRead(zipPath);
         string actual = "sha256:" + Convert.ToHexString(SHA256.HashData(stream));
         if (!actual.Equals(expectedDigest, StringComparison.OrdinalIgnoreCase))
@@ -19,11 +26,18 @@ internal static class ReleaseValidation
         }
     }
 
-    internal static void ExtractZipSafely(string zipPath, string destination)
+    internal static void ExtractZipSafely(
+        string zipPath,
+        string destination,
+        int maxEntries = MaxEntries,
+        long maxTotalUncompressedBytes = MaxTotalUncompressedBytes)
     {
         string destRoot = Path.GetFullPath(destination);
         if (!destRoot.EndsWith(Path.DirectorySeparatorChar)) destRoot += Path.DirectorySeparatorChar;
         using var archive = ZipFile.OpenRead(zipPath);
+        if (archive.Entries.Count > maxEntries)
+            throw new InvalidDataException($"Zip archive exceeds entry limit ({archive.Entries.Count} > {maxEntries}).");
+        long declaredTotal = 0;
         foreach (var entry in archive.Entries)
         {
             string name = entry.FullName;
@@ -35,8 +49,13 @@ internal static class ReleaseValidation
             string fullPath = Path.GetFullPath(Path.Combine(destRoot, name));
             if (!fullPath.StartsWith(destRoot, StringComparison.OrdinalIgnoreCase))
                 throw new InvalidDataException($"Zip entry escapes destination: {name}");
+            if (entry.Length < 0 || entry.Length > maxTotalUncompressedBytes - declaredTotal)
+                throw new InvalidDataException($"Zip archive exceeds uncompressed size limit ({maxTotalUncompressedBytes} bytes).");
+            declaredTotal += entry.Length;
         }
         Directory.CreateDirectory(destRoot);
+        byte[] buffer = new byte[81920];
+        long totalBytes = 0;
         foreach (var entry in archive.Entries)
         {
             string fullPath = Path.GetFullPath(Path.Combine(destRoot, entry.FullName));
@@ -47,7 +66,16 @@ internal static class ReleaseValidation
             else
             {
                 Directory.CreateDirectory(Path.GetDirectoryName(fullPath)!);
-                entry.ExtractToFile(fullPath, overwrite: true);
+                using var entryStream = entry.Open();
+                using var output = new FileStream(fullPath, FileMode.Create, FileAccess.Write, FileShare.None);
+                int read;
+                while ((read = entryStream.Read(buffer, 0, buffer.Length)) > 0)
+                {
+                    totalBytes += read;
+                    if (totalBytes > maxTotalUncompressedBytes)
+                        throw new InvalidDataException($"Zip archive exceeds uncompressed size limit ({maxTotalUncompressedBytes} bytes).");
+                    output.Write(buffer, 0, read);
+                }
             }
         }
     }
@@ -59,9 +87,10 @@ internal static class ReleaseValidation
         Func<string, string>? localize = null)
     {
         string core = Path.Combine(directory, "Atrium.exe");
+        string indexer = Path.Combine(directory, "AtriumIndexer.exe");
         string settings = Path.Combine(directory, "Settings", "Atrium.Settings.exe");
         string settingsDll = Path.ChangeExtension(settings, ".dll");
-        if (!File.Exists(core) || !File.Exists(settings) || !File.Exists(settingsDll))
+        if (!File.Exists(core) || !File.Exists(indexer) || !File.Exists(settings) || !File.Exists(settingsDll))
         {
             string missing = "The update package is missing program files. Download again.";
             throw new IOException(localize?.Invoke(missing) ?? missing);

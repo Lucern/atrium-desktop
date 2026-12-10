@@ -1,8 +1,11 @@
 #include "lifecycle_server.h"
 
 #include "host_messages.h"
+#include "launch_args.h"
 #include "log.h"
+#include "posted.h"
 #include "shell/pipe_io.h"
+#include "utf8_util.h"
 #include "win32_path.h"
 
 #include <sddl.h>
@@ -22,33 +25,10 @@ namespace {
 
 constexpr DWORD kBuffer = 16 * 1024;
 constexpr DWORD kMaxMessageBytes = 1024 * 1024;
+constexpr DWORD kIoTimeoutMs = 5000;
 constexpr DWORD kDrainTimeoutMs = 200;
 
-std::wstring Widen(const std::string& s)
-{
-    if (s.empty())
-        return {};
-    const int n = MultiByteToWideChar(CP_UTF8, 0, s.data(), int(s.size()), nullptr, 0);
-    if (n <= 0)
-        return {};
-    std::wstring w(size_t(n), L'\0');
-    MultiByteToWideChar(CP_UTF8, 0, s.data(), int(s.size()), w.data(), n);
-    return w;
-}
-
-std::string Narrow(const std::wstring& w)
-{
-    if (w.empty())
-        return {};
-    const int n = WideCharToMultiByte(CP_UTF8, 0, w.data(), int(w.size()), nullptr, 0, nullptr, nullptr);
-    if (n <= 0)
-        return {};
-    std::string s(size_t(n), '\0');
-    WideCharToMultiByte(CP_UTF8, 0, w.data(), int(w.size()), s.data(), n, nullptr, nullptr);
-    return s;
-}
-
-std::string JsonStringify(const json::JsonObject& obj) { return Narrow(std::wstring(obj.Stringify())); }
+std::string JsonStringify(const json::JsonObject& obj) { return WideToUtf8(std::wstring(obj.Stringify())); }
 
 std::string ErrorReply(const wchar_t* error)
 {
@@ -158,7 +138,7 @@ bool VerifyImpersonatedClientSid(HANDLE pipe, const std::wstring& expectedSid)
 bool ParseLifecycleReply(const std::string& raw, LifecycleReply& out)
 {
     json::JsonObject o{nullptr};
-    if (!json::JsonObject::TryParse(Widen(raw), o))
+    if (!json::JsonObject::TryParse(Utf8ToWide(raw), o))
         return false;
     out = {};
     if (o.HasKey(L"ok") && o.GetNamedValue(L"ok").ValueType() == json::JsonValueType::Boolean)
@@ -311,27 +291,28 @@ void LifecycleServer::Serve(HANDLE pipe)
     OVERLAPPED ov{};
     ov.hEvent = event.handle;
 
-    std::string message;
-    bool disconnected = false;
-    DWORD lastErr = ERROR_SUCCESS;
-    if (!ReadPipeMessageOverlappedTimed(pipe, ov, quit_, INFINITE, kBuffer, kMaxMessageBytes, message, disconnected, &lastErr)) {
-        if (lastErr == ERROR_INSUFFICIENT_BUFFER)
-            Log(L"lifecycle: request exceeded 1 MB, disconnecting");
-        return;
-    }
     if (!VerifyClientUser(pipe)) {
         Log(L"lifecycle: rejected client with mismatched or unknown user SID");
         return;
     }
+
+    std::string message;
+    bool disconnected = false;
+    DWORD lastErr = ERROR_SUCCESS;
+    if (!ReadPipeMessageOverlappedTimed(pipe, ov, quit_, kIoTimeoutMs, kBuffer, kMaxMessageBytes, message, disconnected, &lastErr)) {
+        if (lastErr == ERROR_INSUFFICIENT_BUFFER)
+            Log(L"lifecycle: request exceeded 1 MB, disconnecting");
+        return;
+    }
     const std::string reply = Handle(message);
-    if (WritePipeMessageOverlappedTimed(pipe, ov, quit_, INFINITE, kMaxMessageBytes, reply))
+    if (WritePipeMessageOverlappedTimed(pipe, ov, quit_, kIoTimeoutMs, kMaxMessageBytes, reply))
         DrainPipeClientOverlapped(pipe, ov, quit_, kDrainTimeoutMs);
 }
 
 std::string LifecycleServer::Handle(const std::string& request)
 {
     json::JsonObject o{nullptr};
-    if (!json::JsonObject::TryParse(Widen(request), o) || !o.HasKey(L"cmd"))
+    if (!json::JsonObject::TryParse(Utf8ToWide(request), o) || !o.HasKey(L"cmd"))
         return ErrorReply(L"malformed_request");
     const std::wstring cmd(o.GetNamedString(L"cmd", L""));
     const PrivilegeMode mode = callbacks_.privilegeModeProvider ? callbacks_.privilegeModeProvider() : CurrentPrivilegeMode();
@@ -346,7 +327,15 @@ std::string LifecycleServer::Handle(const std::string& request)
         return JsonStringify(r);
     }
     if (cmd == L"open-settings") {
-        const std::wstring page(o.GetNamedString(L"page", L""));
+        std::wstring page;
+        if (o.HasKey(L"page")) {
+            const auto v = o.GetNamedValue(L"page");
+            if (v.ValueType() != json::JsonValueType::String)
+                return ErrorReply(L"invalid_page");
+            page = v.GetString();
+            if (!page.empty() && !IsValidSettingsPageId(page))
+                return ErrorReply(L"invalid_page");
+        }
         if (callbacks_.onOpenSettings)
             callbacks_.onOpenSettings(page);
         else if (host_)

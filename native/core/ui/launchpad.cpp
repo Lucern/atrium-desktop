@@ -245,14 +245,9 @@ void Launchpad::Close(bool launched)
     if (mouseWatcherToken_ > 0)
         KeyboardHook::Instance().RemoveMouseDownWatcher(std::exchange(mouseWatcherToken_, 0));
     KillTimer(surface_.Hwnd(), kCaretTimer);
-    KillTimer(surface_.Hwnd(), kDragTimer);
     down_ = dragging_ = false;
     pressed_ = -1;
-    lifted_ = -1;
-    liftedFromFolder_ = dragInFolder_ = false;
-    mergeTarget_ = dragPendingSlot_ = -1;
-    dragEdge_ = 0;
-    catDragHover_ = -1;
+    CancelDrag();
     if (GetCapture() == surface_.Hwnd())
         ReleaseCapture();
     closedMs_ = ClockMs();
@@ -261,10 +256,6 @@ void Launchpad::Close(bool launched)
     searchFocused_ = false;
     inlineEdit_ = InlineEdit::None;
     editCatId_.clear();
-    hover_ = -1;
-    hoverHit_ = kGlass;
-    tipText_.clear();
-    tipRect_ = {};
     SetTimer(surface_.Hwnd(), kCloseTimer, UINT(kCloseMs) + 20, nullptr);
     surface_.Invalidate();
 }

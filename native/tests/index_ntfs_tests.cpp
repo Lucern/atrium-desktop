@@ -348,6 +348,42 @@ TEST(MftParserTest, RejectsCorruptFixupsOverlongAttributesTruncatedRunsAndFuzzIn
         EXPECT_FALSE(ApplyMftUsaFixups(rec.data(), rec.size()));
     }
 
+    // 2b. Truncated / mismatched USA sector count vs recordSize rejected safely.
+    {
+        std::vector<uint8_t> rec(1024, 0);
+        size_t pos = 56;
+        AppendResidentAttr(rec, pos, kAttrStandardInfo, BuildStdInfoPayload(123, 0));
+        FinalizeMftRecord(rec, pos, 1, 0x0001u, 0, 0x1234u);
+
+        // Record is 1024 bytes (2 sectors), but usaCount = 2 declares only 1 sector (512 != 1024).
+        std::vector<uint8_t> truncatedUsa = rec;
+        WriteU16Le(truncatedUsa.data() + 0x06, 2);
+        EXPECT_FALSE(ApplyMftUsaFixups(truncatedUsa.data(), truncatedUsa.size()));
+        EXPECT_FALSE(ParseMftRecord(truncatedUsa.data(), truncatedUsa.size(), 100, true, true, 10000, parsed));
+
+        // Zero sectors (usaCount = 1) rejected.
+        std::vector<uint8_t> zeroSectorUsa = rec;
+        WriteU16Le(zeroSectorUsa.data() + 0x06, 1);
+        EXPECT_FALSE(ApplyMftUsaFixups(zeroSectorUsa.data(), zeroSectorUsa.size()));
+
+        // Over-large sector count (usaCount = 4 -> 3 sectors = 1536 != 1024) rejected.
+        std::vector<uint8_t> overUsa = rec;
+        WriteU16Le(overUsa.data() + 0x06, 4);
+        EXPECT_FALSE(ApplyMftUsaFixups(overUsa.data(), overUsa.size()));
+
+        // Exact 512-byte 1-sector record (usaCount = 2 -> 512 == 512) succeeds.
+        std::vector<uint8_t> rec512(512, 0);
+        WriteU32Le(rec512.data() + 0x00, kNtfsFileSignature);
+        WriteU16Le(rec512.data() + 0x04, 48);
+        WriteU16Le(rec512.data() + 0x06, 2);
+        WriteU16Le(rec512.data() + 48, 0x7777u);
+        WriteU16Le(rec512.data() + 50, 0xABCDu);
+        WriteU16Le(rec512.data() + 510, 0x7777u);
+        EXPECT_TRUE(ApplyMftUsaFixups(rec512.data(), rec512.size()));
+        EXPECT_EQ(rec512[510], 0xCDu);
+        EXPECT_EQ(rec512[511], 0xABu);
+    }
+
     // 3. Zero-length and overlong attribute records rejected without hanging or reading OOB.
     {
         std::vector<uint8_t> rec(1024, 0);
@@ -376,6 +412,21 @@ TEST(MftParserTest, RejectsCorruptFixupsOverlongAttributesTruncatedRunsAndFuzzIn
         EXPECT_FALSE(DecodeNtfsDataRuns(negativeLcn.data(), negativeLcn.size(), 0, 1000, extents));
         const std::vector<uint8_t> pastVolume = {0x12, 0x00, 0x08, 0x05, 0x00}; // count=2048 > maxClusters=1000
         EXPECT_FALSE(DecodeNtfsDataRuns(pastVolume.data(), pastVolume.size(), 0, 1000, extents));
+
+        // Mid-stream failure after a valid first run must return false and leave extents empty.
+        extents.push_back(MftExtent{0, 1, 1});
+        const std::vector<uint8_t> midStreamFail = {0x11, 0x04, 0x10, 0x22, 0x01};
+        EXPECT_FALSE(DecodeNtfsDataRuns(midStreamFail.data(), midStreamFail.size(), 0, 1000, extents));
+        EXPECT_TRUE(extents.empty());
+
+        // Non-resident $ATTRIBUTE_LIST with mid-stream failed data run must fail ParseMftRecord and leave runs empty.
+        std::vector<uint8_t> badAttrListRec(1024, 0);
+        size_t pos = 56;
+        AppendNonResidentDataAttr(badAttrListRec, pos, 0, 3, 256, midStreamFail);
+        WriteU32Le(badAttrListRec.data() + 56, kAttrAttributeList);
+        FinalizeMftRecord(badAttrListRec, pos, 1, 0x0001u, 0, 0x5555u);
+        EXPECT_FALSE(ParseMftRecord(badAttrListRec.data(), badAttrListRec.size(), 0, true, true, 1000, parsed));
+        EXPECT_TRUE(parsed.nonResidentAttrListRuns.empty());
     }
 
     // 5. Corrupt $ATTRIBUTE_LIST (zero recLen, truncated, OOB name offset) rejected.

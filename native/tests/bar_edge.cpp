@@ -518,4 +518,37 @@ TEST(BarEdgeTest, RemoteDesktopFullscreenPolicy)
     const RECT maxCaptionedRdp{0, 28, 1920, 1080};
     EXPECT_FALSE(IsFullscreenWindowBounds(maxCaptionedRdp, maxCaptionedRdp, monLeft, workLeft, WS_OVERLAPPEDWINDOW, true));
 }
+
+TEST(BarEdgeTest, VisualItemEqualityAndNearWatchCadence)
+{
+    TaskItem a;
+    a.key = L"chrome.exe";
+    a.name = L"Tab 1";
+    a.active = true;
+    a.badge = 2;
+    a.iconVersion = 3;
+    a.windows = {reinterpret_cast<HWND>(static_cast<uintptr_t>(0x100))};
+
+    TaskItem titleOnlyChange = a;
+    titleOnlyChange.name = L"Tab 2";
+    EXPECT_TRUE(AreBarItemListsVisuallyEqual({a}, {titleOnlyChange})) << "title-only changes do not require relayout";
+
+    TaskItem badgeChange = a;
+    badgeChange.badge = 3;
+    EXPECT_FALSE(AreBarItemListsVisuallyEqual({a}, {badgeChange}));
+
+    TaskItem iconChange = a;
+    iconChange.iconVersion = 4;
+    EXPECT_FALSE(AreBarItemListsVisuallyEqual({a}, {iconChange}));
+
+    TaskItem closedWindows = a;
+    closedWindows.windows.clear();
+    EXPECT_FALSE(AreBarItemListsVisuallyEqual({a}, {closedWindows}));
+
+    EXPECT_EQ(ChooseNearWatchIntervalMs(true, false, true, true, 16, 80), 16U);
+    EXPECT_EQ(ChooseNearWatchIntervalMs(true, true, false, false, 16, 80), 16U);
+    EXPECT_EQ(ChooseNearWatchIntervalMs(true, false, false, true, 16, 80), 80U);
+    EXPECT_EQ(ChooseNearWatchIntervalMs(true, false, true, false, 16, 80), 80U);
+    EXPECT_EQ(ChooseNearWatchIntervalMs(false, true, true, true, 16, 80), 80U);
+}
 } // namespace

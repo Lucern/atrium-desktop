@@ -2,6 +2,7 @@
 #pragma once
 
 #include <cstdint>
+#include <limits>
 #include <memory>
 #include <utility>
 #include <vector>
@@ -16,10 +17,17 @@ struct IconImage {
 
     IconImage() = default;
     IconImage(int w, int h, std::vector<uint8_t> data)
-        : width(w),
-          height(h),
-          pixels(data.empty() ? nullptr : std::make_shared<const std::vector<uint8_t>>(std::move(data)))
     {
+        if (w <= 0 || h <= 0)
+            return;
+        const size_t rowBytes = static_cast<size_t>(w) * 4;
+        if (rowBytes == 0 || static_cast<size_t>(h) > (std::numeric_limits<size_t>::max)() / rowBytes)
+            return;
+        if (data.size() < rowBytes * static_cast<size_t>(h))
+            return;
+        width = w;
+        height = h;
+        pixels = std::make_shared<const std::vector<uint8_t>>(std::move(data));
     }
 
     static IconImage FromBgra(int w, int h, std::vector<uint8_t> data) { return IconImage(w, h, std::move(data)); }

@@ -10,6 +10,8 @@
 #include "icon_image.h"
 #include "render/glass_panel.h"
 #include "render/ime_glyph.h"
+#include "render/round_stroke.h"
+#include "render/wifi_glyph.h"
 #include "ui/popup_theme.h"
 
 #include <windows.h>
@@ -227,7 +229,13 @@ public:
     POINT ScreenToContent(POINT screen) const { return POINT{screen.x - rect_.left, screen.y - rect_.top}; }
     POINT ContentToScreen(POINT content) const { return POINT{content.x + rect_.left, content.y + rect_.top}; }
     // Drops an image Canvas::Image cached under `key` (it is replaced by another).
-    void ForgetImage(const std::wstring& key) { bitmaps_.erase(key); }
+    void ForgetImage(const std::wstring& key)
+    {
+        if (const auto it = bitmaps_.find(key); it != bitmaps_.end()) {
+            bitmapBytes_ -= it->second.bytes;
+            bitmaps_.erase(it);
+        }
+    }
 
 private:
     friend class Canvas;
@@ -331,9 +339,26 @@ private:
     winrt::com_ptr<ID2D1CommandList> roundedMask_;
     D2D1_RECT_F roundedMaskRect_{};
     float roundedMaskRadius_ = 0;
-    std::map<std::tuple<int, int, bool, int, bool>, winrt::com_ptr<IDWriteTextFormat>> formats_;
-    std::map<std::wstring, winrt::com_ptr<ID2D1Bitmap>> bitmaps_;
+    static constexpr size_t kMaxBitmapBytes = 24ULL * 1024 * 1024;
+    static constexpr size_t kMaxBitmapCount = 256;
+    static constexpr size_t kMaxFormatCount = 64;
+    struct CachedFormat {
+        winrt::com_ptr<IDWriteTextFormat> format;
+        uint64_t lastUsed = 0;
+    };
+    struct CachedBitmap {
+        winrt::com_ptr<ID2D1Bitmap> bitmap;
+        size_t bytes = 0;
+        uint64_t lastUsed = 0;
+    };
+    std::map<std::tuple<int, int, bool, int, bool>, CachedFormat> formats_;
+    uint64_t formatUseSeq_ = 0;
+    std::map<std::wstring, CachedBitmap> bitmaps_;
+    size_t bitmapBytes_ = 0;
+    uint64_t bitmapUseSeq_ = 0;
     ImeGlyphCache imeGlyphs_;
+    WifiGlyphCache wifiGlyphs_;
+    RoundStrokeCache roundStroke_;
 };
 
 } // namespace atrium

@@ -151,6 +151,12 @@ public sealed partial class SegmentTrack : Grid
         _pill.RenderTransform = _move;
         Children.Add(_pill); // before the XAML children: it sits behind them
         Loaded += (_, _) => Setup();
+        Unloaded += (_, _) =>
+        {
+            if (!_ticking) return;
+            CompositionTarget.Rendering -= Tick;
+            _ticking = false;
+        };
         // A choice made while the track was hidden (not laid out) could not be measured: the outline
         // goes to it once the track is laid out or comes into view.
         SizeChanged += (_, _) => Sync();

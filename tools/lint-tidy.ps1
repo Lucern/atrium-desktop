@@ -51,6 +51,7 @@ function Get-TouchedShaderHeaders([string]$Build, [System.Collections.Generic.Ha
 
 function Get-StaticHeaders([string]$StartFile, [string]$Root, [hashtable]$DirectCache, [string[]]$ExtraIncludeDirs = @()) {
     $coreDir = Join-Path $Root 'native/core'
+    $indexerDir = Join-Path $Root 'native/indexer'
     $testsDir = Join-Path $Root 'native/tests'
     $extraPrefixes = @($ExtraIncludeDirs | Where-Object { $_ } | ForEach-Object {
         [IO.Path]::GetFullPath($_).TrimEnd('\', '/') + [IO.Path]::DirectorySeparatorChar
@@ -72,6 +73,9 @@ function Get-StaticHeaders([string]$StartFile, [string]$Root, [hashtable]$Direct
                             $cand = [IO.Path]::GetFullPath((Join-Path $coreDir $incName))
                         }
                         if (-not (Test-Path -LiteralPath $cand -PathType Leaf)) {
+                            $cand = [IO.Path]::GetFullPath((Join-Path $indexerDir $incName))
+                        }
+                        if (-not (Test-Path -LiteralPath $cand -PathType Leaf)) {
                             $cand = [IO.Path]::GetFullPath((Join-Path $testsDir $incName))
                         }
                         if (-not (Test-Path -LiteralPath $cand -PathType Leaf)) {
@@ -85,7 +89,7 @@ function Get-StaticHeaders([string]$StartFile, [string]$Root, [hashtable]$Direct
                             $isKnownExtra = [bool]($extraPrefixes | Where-Object {
                                 $cand.StartsWith($_, [StringComparison]::OrdinalIgnoreCase)
                             } | Select-Object -First 1)
-                            if ($isKnownExtra -or (Rel $cand) -match '^native/(?:core|tests)/.*\.h$') { $incs.Add($cand) }
+                            if ($isKnownExtra -or (Rel $cand) -match '^native/(?:core|indexer|tests)/.*\.h$') { $incs.Add($cand) }
                         }
                     }
                 }
@@ -386,7 +390,7 @@ function Invoke-TidyCheck(
             $hadLauncher = $true
         }
         $f = [string]$entry.file
-        if ($f -notmatch '[\\/]native[\\/](core|tests)[\\/].*\.cpp$') { continue }
+        if ($f -notmatch '[\\/]native[\\/](core|indexer|tests)[\\/].*\.cpp$') { continue }
         $u = [IO.Path]::GetFullPath($f)
         [void]$unitSet.Add($u)
         if ($entry.output) { $objToUnit[(([string]$entry.output).Replace('\', '/') -replace '^\./', '')] = $u }
@@ -419,7 +423,7 @@ function Invoke-TidyCheck(
             if (-not $line.StartsWith(' ') -or -not $curUnit) { if (-not $line.StartsWith(' ')) { $curUnit = $null }; continue }
             $dep = $line.Trim(); if (-not $dep) { continue }
             $depAbs = Resolve-BuildPath $build $dep; $depRel = Rel $depAbs
-            $isRepoHdr = $depRel -match '^native/(?:core|tests)/.*\.h$'
+            $isRepoHdr = $depRel -match '^native/(?:core|indexer|tests)/.*\.h$'
             $isGenHdr = $depAbs.StartsWith($shaderIncPrefix, [StringComparison]::OrdinalIgnoreCase)
             if ($isRepoHdr) {
                 if (-not $unitHeaders.ContainsKey($curUnit)) {
@@ -467,7 +471,10 @@ function Invoke-TidyCheck(
     foreach ($u in $units) {
         $r = Rel $u; if ($r.StartsWith('native/')) { [void]$Analysed.Add($r.Substring(7)) }
         if ($unitHeaders.ContainsKey($u)) {
-            foreach ($h in $unitHeaders[$u]) { $hr = Rel $h; if ($hr -match '^native/(?:core|tests)/.*\.h$') { [void]$Analysed.Add($hr.Substring(7)) } }
+            foreach ($h in $unitHeaders[$u]) {
+                $hr = Rel $h
+                if ($hr -match '^native/(?:core|indexer|tests)/.*\.h$') { [void]$Analysed.Add($hr.Substring(7)) }
+            }
         }
     }
     $clangTidy = Llvm 'clang-tidy.exe'
@@ -560,7 +567,8 @@ function Invoke-TidyCheck(
                 $file, $row, $col, $text, $check = $Matches[1..5]; $rel = Rel $file
                 . $flushPendingSize
                 if ($check -like 'clang-diagnostic-*' -and $line -match ': error: ') { continue }
-                if (-not $rel.StartsWith('native/core/') -and -not $rel.StartsWith('native/tests/')) { continue }
+                if (-not $rel.StartsWith('native/core/') -and -not $rel.StartsWith('native/indexer/') -and
+                    -not $rel.StartsWith('native/tests/')) { continue }
                 $where = "${rel}:$row"
                 $isRatchet = $check -in @('readability-function-cognitive-complexity', 'readability-function-size')
                 if (($isRatchet -and -not $r.RecordRatchets) -or $seen.ContainsKey("$where|$col|$check")) { continue }

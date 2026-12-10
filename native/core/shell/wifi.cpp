@@ -651,6 +651,8 @@ std::wstring WifiProfileXml(const WifiNetwork& n, const std::wstring& name, cons
 
 WifiJoinResult JoinWifi(const WifiNetwork& n, const std::wstring& key, bool autoConnect, HANDLE stopEvent)
 {
+    // Declared before `Wlan` so callback state outlives WlanCloseHandle even if unregister fails.
+    JoinWait wait;
     Wlan w;
     const GUID* itf = !IsEqualGUID(n.interfaceGuid, GUID{}) ? &n.interfaceGuid : w.Interface();
     if (!itf)
@@ -666,7 +668,6 @@ WifiJoinResult JoinWifi(const WifiNetwork& n, const std::wstring& key, bool auto
             return WifiJoinResult::Failed;
         }
     }
-    JoinWait wait;
     wait.done = CreateEventW(nullptr, TRUE, FALSE, nullptr);
     wait.profile = profile;
     const std::optional<AuthSpec> spec = AuthOf(n);

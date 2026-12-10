@@ -64,16 +64,18 @@ std::wstring ExplorerSearch(const std::wstring& query)
 // profile left out, the middle of a deep path folded away: "文档 › Codex › … › refs".
 std::wstring FriendlyFolder(const std::wstring& folder)
 {
+    static constexpr size_t kMaxFriendlyFolders = 256;
     static std::map<std::wstring, std::wstring> shown; // the shell's name for each folder asked (UI thread)
     auto name = [](const std::wstring& path) {
-        auto [it, fresh] = shown.try_emplace(path);
-        if (fresh) {
-            SHFILEINFOW info{};
-            it->second = SHGetFileInfoW(path.c_str(), 0, &info, sizeof(info), SHGFI_DISPLAYNAME) && *info.szDisplayName ?
-                             info.szDisplayName :
-                             path.substr(path.find_last_of(L'\\') + 1);
-        }
-        return it->second;
+        if (const auto it = shown.find(path); it != shown.end())
+            return it->second;
+        if (shown.size() >= kMaxFriendlyFolders)
+            shown.clear();
+        SHFILEINFOW info{};
+        std::wstring label = SHGetFileInfoW(path.c_str(), 0, &info, sizeof(info), SHGFI_DISPLAYNAME) && *info.szDisplayName ?
+                                 info.szDisplayName :
+                                 path.substr(path.find_last_of(L'\\') + 1);
+        return shown.emplace(path, std::move(label)).first->second;
     };
     wchar_t profile[MAX_PATH] = {};
     DWORD n = MAX_PATH;
@@ -134,6 +136,9 @@ Spotlight::~Spotlight()
     {
         std::lock_guard g(iconMu_);
         iconStop_ = true;
+        iconJobs_.clear();
+        iconResults_.clear();
+        revealJobs_.clear();
     }
     iconCv_.notify_all();
     if (iconThread_.joinable())
@@ -415,7 +420,7 @@ void Spotlight::OpenRow(int row, bool reveal)
     case Kind::App:
     case Kind::Setting:
         if (const std::wstring where = LocationOf(r); reveal && !where.empty())
-            Reveal(where);
+            QueueReveal(where);
         else if (!AppCatalog::Launch(r.app))
             Log(L"spotlight: could not open %s", r.app.name.c_str());
         break;
@@ -424,14 +429,13 @@ void Spotlight::OpenRow(int row, bool reveal)
         if (fileSearch_)
             fileSearch_->NoteOpened(r.path); // what is opened often comes first next time
         if (reveal) {
-            Reveal(r.path);
+            QueueReveal(r.path);
         } else {
             LaunchRequest req;
             req.target = r.path;
             req.verb = L"open";
             req.kind = r.kind == Kind::Folder ? LaunchTargetKind::Folder : LaunchTargetKind::Document;
-            if (ShellLaunch(req).outcome == LaunchOutcome::Failed)
-                Log(L"spotlight: could not open a file");
+            ShellLaunchAsync(std::move(req));
         }
         break;
     case Kind::Enhance:
@@ -446,7 +450,7 @@ void Spotlight::OpenRow(int row, bool reveal)
         req.verb = L"open";
         req.kind = LaunchTargetKind::Uri;
         req.privilege = LaunchPrivilege::ShellDefault;
-        ShellLaunch(req);
+        ShellLaunchAsync(std::move(req));
         break;
     }
     }
@@ -756,14 +760,23 @@ void Spotlight::PaintIcon(Canvas& c, const Theme& t, const Result& r, D2D1_RECT_
             c.Fill(at, 6, Alpha(t.hover, 1.4f));
         return;
     }
-    const std::wstring key = L"spf|" + r.path + L"|" + std::to_wstring(iconPx_);
+    const int px = std::max(16, iconPx_);
+    const std::wstring key = L"spf|" + r.path + L"|" + std::to_wstring(px);
     if (c.Cached(key)) {
         c.Image(key, IconImage{}, at);
         return;
     }
-    if (auto it = fileIcons_.find(r.path); it != fileIcons_.end() && !it->second.Empty()) {
-        c.Image(key, it->second, at);
-        return;
+    if (auto it = fileIcons_.find(r.path); it != fileIcons_.end()) {
+        if (it->second.px == px) {
+            if (!it->second.image.Empty()) {
+                c.Image(key, it->second.image, at);
+                return;
+            }
+            c.Glyph(r.kind == Kind::Folder ? L"\uE8B7" : L"\uE8A5", at, 17, t.subtext);
+            return;
+        }
+        surface_.ForgetImage(L"spf|" + r.path + L"|" + std::to_wstring(it->second.px));
+        fileIcons_.erase(it);
     }
     WantIcon(r.path);
     c.Glyph(r.kind == Kind::Folder ? L"\uE8B7" : L"\uE8A5", at, 17, t.subtext); // Folder, Document
@@ -773,36 +786,92 @@ void Spotlight::PaintIcon(Canvas& c, const Theme& t, const Result& r, D2D1_RECT_
 
 void Spotlight::WantIcon(const std::wstring& path)
 {
-    if (fileIcons_.contains(path))
+    const int px = std::max(16, iconPx_);
+    if (const auto it = fileIcons_.find(path); it != fileIcons_.end() && it->second.px == px)
         return;
-    fileIcons_[path] = {}; // asked once
-    if (fileIcons_.size() > 400) // a long session's: start again
+    if (fileIcons_.size() >= 400) { // a long session's: start again (evict before sentinel insert)
+        for (const auto& [oldPath, entry] : fileIcons_)
+            surface_.ForgetImage(L"spf|" + oldPath + L"|" + std::to_wstring(entry.px));
         fileIcons_.clear();
+    }
+    fileIcons_[path] = {{}, px}; // asked once
     {
         std::lock_guard g(iconMu_);
-        iconJobs_.push_back(path);
+        iconJobs_.push_back({path, px});
     }
     iconCv_.notify_one();
+}
+
+void Spotlight::QueueReveal(std::wstring path)
+{
+    if (path.empty())
+        return;
+    {
+        std::lock_guard g(iconMu_);
+        if (iconStop_)
+            return;
+        revealJobs_.push_back(std::move(path));
+    }
+    iconCv_.notify_one();
+}
+
+void Spotlight::OnIconsReady()
+{
+    std::deque<IconRead> ready;
+    {
+        std::lock_guard g(iconMu_);
+        ready.swap(iconResults_);
+    }
+    bool updated = false;
+    for (IconRead& read : ready) {
+        if (read.image.Empty())
+            continue;
+        if (const auto it = fileIcons_.find(read.path); it != fileIcons_.end() && it->second.px == read.px) {
+            it->second.image = std::move(read.image);
+            updated = true;
+        }
+    }
+    if (updated)
+        surface_.Invalidate();
 }
 
 void Spotlight::IconWorker()
 {
     const HRESULT com = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
     for (;;) {
-        std::wstring path;
+        std::wstring revealPath;
+        IconJob job;
+        bool hasReveal = false;
         {
             std::unique_lock lock(iconMu_);
-            iconCv_.wait(lock, [&] { return iconStop_ || !iconJobs_.empty(); });
+            iconCv_.wait(lock, [this] { return iconStop_ || !revealJobs_.empty() || !iconJobs_.empty(); });
             if (iconStop_)
                 break;
-            path = std::move(iconJobs_.front());
-            iconJobs_.pop_front();
+            if (!revealJobs_.empty()) {
+                revealPath = std::move(revealJobs_.front());
+                revealJobs_.pop_front();
+                hasReveal = true;
+            } else {
+                job = std::move(iconJobs_.front());
+                iconJobs_.pop_front();
+            }
         }
-        auto read = std::make_unique<IconRead>();
-        read->path = path;
-        LoadShellImage(path, std::max(16, iconPx_), read->image);
-        if (PostMessageW(surface_.Hwnd(), kIconMsg, 0, reinterpret_cast<LPARAM>(read.get())))
-            read.release(); // NOLINT(bugprone-unused-return-value): taken back by the window
+        if (hasReveal) {
+            Reveal(revealPath);
+            continue;
+        }
+        IconRead read{std::move(job.path), job.px, {}};
+        LoadShellImage(read.path, std::max(16, read.px), read.image);
+        bool postWake = false;
+        {
+            std::lock_guard lock(iconMu_);
+            if (iconStop_)
+                break;
+            postWake = iconResults_.empty();
+            iconResults_.push_back(std::move(read));
+        }
+        if (postWake)
+            PostMessageW(surface_.Hwnd(), kIconMsg, 0, 0);
     }
     if (SUCCEEDED(com))
         CoUninitialize();
@@ -818,15 +887,10 @@ bool Spotlight::Message(UINT m, WPARAM w, LPARAM l, LRESULT& result)
         OutsideMouseDown(pt);
         result = 0;
         return true;
-    case kIconMsg: {
-        std::unique_ptr<IconRead> read(reinterpret_cast<IconRead*>(l));
-        if (read && !read->image.Empty()) {
-            fileIcons_[read->path] = std::move(read->image);
-            surface_.Invalidate();
-        }
+    case kIconMsg:
+        OnIconsReady();
         result = 0;
         return true;
-    }
     case kFilesMsg:
         if (Visible() && !closing_)
             OnFiles(uint32_t(w));

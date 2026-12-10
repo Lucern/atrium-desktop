@@ -133,6 +133,7 @@ private:
     void Press(POINT pt);
     void Drag(POINT pt);
     void Release(POINT pt);
+    void AbortActiveDrag();
     void AppMenu(POINT pt); // a right click
     void OpenFolderMenu(const std::wstring& folderId, POINT screen);
     void OpenBackgroundMenu(POINT screen);
@@ -189,6 +190,7 @@ private:
     void UpdateDragEdge(double now);
     void DragTick();
     void DropLifted();
+    void CancelDrag();
     void DropIntoCategory(int catTarget, const std::wstring& movedId);
     void MergeDroppedTile(int mergeIdx, bool fromFolder, const std::wstring& folderId, const std::wstring& movedId);
     void DropIntoActiveFolder(const std::vector<int>& order, const std::wstring& folderId, const std::wstring& movedId, D2D1_POINT_2F dropAt);

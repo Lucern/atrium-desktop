@@ -6,6 +6,7 @@
 #include "shell/process_integrity.h"
 #include "shell/logon_task.h"
 #include "ui/desktop_widgets.h"
+#include "utf8_util.h"
 
 #include <winrt/Windows.Data.Json.h>
 #include <winrt/Windows.Foundation.Collections.h>
@@ -19,24 +20,9 @@ namespace {
 
 constexpr int kProtocol = 1;
 constexpr DWORD kBuffer = 64 * 1024;
+constexpr DWORD kWriteTimeoutMs = 5000;
 constexpr size_t kMaxRequestBytes = 1024 * 1024;
 constexpr size_t kMaxReplyBytes = 4 * 1024 * 1024;
-
-std::wstring Widen(const std::string& s)
-{
-    int n = MultiByteToWideChar(CP_UTF8, 0, s.data(), int(s.size()), nullptr, 0);
-    std::wstring w(size_t(n), L'\0');
-    MultiByteToWideChar(CP_UTF8, 0, s.data(), int(s.size()), w.data(), n);
-    return w;
-}
-
-std::string Narrow(const std::wstring& w)
-{
-    int n = WideCharToMultiByte(CP_UTF8, 0, w.data(), int(w.size()), nullptr, 0, nullptr, nullptr);
-    std::string s(size_t(n), '\0');
-    WideCharToMultiByte(CP_UTF8, 0, w.data(), int(w.size()), s.data(), n, nullptr, nullptr);
-    return s;
-}
 
 std::string Reply(const wchar_t* op, const wchar_t* message = nullptr)
 {
@@ -44,7 +30,7 @@ std::string Reply(const wchar_t* op, const wchar_t* message = nullptr)
     o.SetNamedValue(L"op", json::JsonValue::CreateStringValue(op));
     if (message)
         o.SetNamedValue(L"message", json::JsonValue::CreateStringValue(message));
-    return Narrow(std::wstring(o.Stringify()));
+    return WideToUtf8(std::wstring(o.Stringify()));
 }
 
 std::wstring MakeInstanceId()
@@ -78,7 +64,7 @@ std::string ConflictReply(const std::wstring& instanceId, uint64_t revision, con
     r.SetNamedValue(L"saved", json::JsonObject::Parse(saved.ToJson()));
     r.SetNamedValue(L"current", json::JsonObject::Parse(current.ToJson()));
     r.SetNamedValue(L"message", json::JsonValue::CreateStringValue(L"settings changed since last read"));
-    return Narrow(std::wstring(r.Stringify()));
+    return WideToUtf8(std::wstring(r.Stringify()));
 }
 
 struct ScopedEvent {
@@ -279,7 +265,7 @@ void SettingsServer::Serve(HANDLE pipe)
         }
 
         const std::string reply = Handle(message);
-        if (!WritePipeMessageOverlappedTimed(pipe, ov, quit_, INFINITE, kMaxReplyBytes, reply))
+        if (!WritePipeMessageOverlappedTimed(pipe, ov, quit_, kWriteTimeoutMs, kMaxReplyBytes, reply))
             return;
     }
 }
@@ -312,7 +298,7 @@ std::optional<std::string> SettingsServer::HandlePick(const std::wstring& op, co
         json::JsonObject r;
         r.SetNamedValue(L"op", json::JsonValue::CreateStringValue(L"ok"));
         r.SetNamedValue(L"id", json::JsonValue::CreateNumberValue(double(id)));
-        return Narrow(std::wstring(r.Stringify()));
+        return WideToUtf8(std::wstring(r.Stringify()));
     }
     if (op == L"pick-result") {
         const auto id = uint64_t(o.GetNamedNumber(L"id", 0));
@@ -332,7 +318,7 @@ std::optional<std::string> SettingsServer::HandlePick(const std::wstring& op, co
 std::string SettingsServer::Handle(const std::string& request)
 {
     json::JsonObject o{nullptr};
-    if (!json::JsonObject::TryParse(Widen(request), o) || !o.HasKey(L"op"))
+    if (!json::JsonObject::TryParse(Utf8ToWide(request), o) || !o.HasKey(L"op"))
         return Reply(L"error", L"malformed request");
     std::wstring op(o.GetNamedString(L"op", L""));
 
@@ -374,7 +360,7 @@ std::string SettingsServer::Handle(const std::string& request)
         r.SetNamedValue(L"saved", json::JsonObject::Parse(saved.ToJson()));
         r.SetNamedValue(L"current", json::JsonObject::Parse(current.ToJson()));
         r.SetNamedValue(L"path", json::JsonValue::CreateStringValue(EffectiveSettingsPath()));
-        return Narrow(std::wstring(r.Stringify()));
+        return WideToUtf8(std::wstring(r.Stringify()));
     }
     if (op == L"quit") {
         if (!host_)
@@ -419,7 +405,7 @@ std::string SettingsServer::Handle(const std::string& request)
             reply.SetNamedValue(L"revision", json::JsonValue::CreateNumberValue(double(nextRevision)));
             if (!warning.empty())
                 reply.SetNamedValue(L"warning", json::JsonValue::CreateStringValue(warning));
-            return Narrow(std::wstring(reply.Stringify()));
+            return WideToUtf8(std::wstring(reply.Stringify()));
         } // lock released before SetCurrent takes it again
         SetCurrent(next);
         return Reply(L"ok");

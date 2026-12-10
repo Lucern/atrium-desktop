@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <cstddef>
 #include <cstring>
+#include <limits>
 #include <utility>
 #include <vector>
 
@@ -23,6 +24,70 @@ struct GenieParamsCb {
 static_assert(sizeof(GenieParamsCb) == 80);
 
 bool IsDeviceRemovedHr(HRESULT hr) { return hr == DXGI_ERROR_DEVICE_REMOVED || hr == DXGI_ERROR_DEVICE_RESET || hr == DXGI_ERROR_DEVICE_HUNG; }
+
+bool HasValidImageBytes(const IconImage& image)
+{
+    if (image.Empty() || image.width <= 0 || image.height <= 0)
+        return false;
+    const size_t rowBytes = static_cast<size_t>(image.width) * 4;
+    if (static_cast<size_t>(image.height) > (std::numeric_limits<size_t>::max)() / rowBytes)
+        return false;
+    return image.ByteSize() >= rowBytes * static_cast<size_t>(image.height);
+}
+
+bool BuildGenieVertices(const GenieMeshInput& in, std::vector<GenieVertex>& vertices)
+{
+    vertices.clear();
+    const int64_t surfW = static_cast<int64_t>(in.surfaceBounds.right) - in.surfaceBounds.left;
+    const int64_t surfH = static_cast<int64_t>(in.surfaceBounds.bottom) - in.surfaceBounds.top;
+    if (!std::isfinite(in.t) || in.texWidth <= 0 || in.texHeight <= 0 || in.picWidth <= 0 || in.picHeight <= 0 || in.padPx < 0 || surfW <= 0 || surfH <= 0 ||
+        in.fromRect.right <= in.fromRect.left || in.fromRect.bottom <= in.fromRect.top)
+        return false;
+
+    const float t = std::clamp(in.t, 0.0f, 1.0f);
+    const int cols = std::clamp(in.cols, 1, 128);
+    const int rows = std::clamp(in.rows, 1, 256);
+    const detail::GenieRowSlices slices = detail::ComputeGenieRows(in, t, rows);
+    if (!slices.valid)
+        return false;
+
+    const float uMin = std::clamp(static_cast<float>(in.padPx) / static_cast<float>(in.texWidth), 0.0f, 1.0f);
+    const float uMax = std::clamp(static_cast<float>(in.padPx + in.picWidth) / static_cast<float>(in.texWidth), uMin, 1.0f);
+    const float vMin = std::clamp(static_cast<float>(in.padPx) / static_cast<float>(in.texHeight), 0.0f, 1.0f);
+    const float vMax = std::clamp(static_cast<float>(in.padPx + in.picHeight) / static_cast<float>(in.texHeight), vMin, 1.0f);
+    const float surfLeft = static_cast<float>(in.surfaceBounds.left);
+    const float surfTop = static_cast<float>(in.surfaceBounds.top);
+    const float invSurfW = 1.0f / static_cast<float>(surfW);
+    const float invSurfH = 1.0f / static_cast<float>(surfH);
+
+    const size_t stride = static_cast<size_t>(cols) + 1;
+    vertices.reserve((static_cast<size_t>(rows) + 1) * stride);
+    for (int r = 0; r <= rows; ++r) {
+        const float v = static_cast<float>(r) / static_cast<float>(rows);
+        const float a = slices.a[static_cast<size_t>(r)];
+        const float lo = slices.lo[static_cast<size_t>(r)];
+        const float hi = slices.hi[static_cast<size_t>(r)];
+        const float clipSignedPx = slices.aEnd - a;
+        for (int c = 0; c <= cols; ++c) {
+            const float w = static_cast<float>(c) / static_cast<float>(cols);
+            const float b = GenieLerp(lo, hi, w);
+            const float sx = slices.vertical ? b : slices.sign * a;
+            const float sy = slices.vertical ? slices.sign * a : b;
+            const float edgeU = slices.vertical ? w : (slices.sign > 0.0f ? v : 1.0f - v);
+            const float edgeV = slices.vertical ? (slices.sign > 0.0f ? v : 1.0f - v) : w;
+            GenieVertex vtx;
+            vtx.x = 2.0f * (sx - surfLeft) * invSurfW - 1.0f;
+            vtx.y = 1.0f - 2.0f * (sy - surfTop) * invSurfH;
+            vtx.u = GenieLerp(uMin, uMax, edgeU);
+            vtx.v = GenieLerp(vMin, vMax, edgeV);
+            vtx.edgeU = edgeU;
+            vtx.edgeV = edgeV;
+            vtx.clipSignedPx = clipSignedPx;
+            vertices.push_back(vtx);
+        }
+    }
+    return !vertices.empty();
+}
 
 } // namespace
 
@@ -262,11 +327,11 @@ bool GenieRenderer::EnsureSurface(HWND overlayHwnd, int width, int height, bool&
 
 ID3D11ShaderResourceView* GenieRenderer::LookupOrUploadTexture(uint64_t pictureId, const IconImage& image)
 {
-    if (pictureId != 0) {
-        if (const auto it = textures_.find(pictureId); it != textures_.end())
-            return it->second.srv.get();
-    }
-    if (image.Empty() || image.width <= 0 || image.height <= 0)
+    if (pictureId == 0)
+        return nullptr;
+    if (const auto it = textures_.find(pictureId); it != textures_.end())
+        return it->second.srv.get();
+    if (!HasValidImageBytes(image))
         return nullptr;
 
     auto* dev = gpu_.device.get();
@@ -305,8 +370,7 @@ ID3D11ShaderResourceView* GenieRenderer::LookupOrUploadTexture(uint64_t pictureI
             return nullptr;
     }
     auto* srv = entry.srv.get();
-    if (pictureId != 0)
-        textures_.emplace(pictureId, std::move(entry));
+    textures_.emplace(pictureId, std::move(entry));
     return srv;
 }
 
@@ -360,7 +424,11 @@ GenieRenderer::RenderResult GenieRenderer::RenderPrime(const GenieSceneSnapshot&
     idleSinceMs_ = 0.0;
     const int width = static_cast<int>(scene.overlayBounds.right - scene.overlayBounds.left);
     const int height = static_cast<int>(scene.overlayBounds.bottom - scene.overlayBounds.top);
-    if (scene.seq == presentedSeq_ || !scene.overlayHwnd || !IsWindow(scene.overlayHwnd) || width <= 0 || height <= 0)
+    if (!scene.overlayHwnd || !IsWindow(scene.overlayHwnd)) {
+        ReleaseSurfaceResources();
+        return {RenderStatus::Ok, false};
+    }
+    if (scene.seq == presentedSeq_ || width <= 0 || height <= 0)
         return {RenderStatus::Ok, false};
     if (!EnsurePipeline())
         return {IsDeviceRemoved(S_OK) ? RenderStatus::DeviceLost : RenderStatus::Ok, false};
@@ -434,8 +502,8 @@ bool GenieRenderer::DrawFlight(const GenieFlightDraw& f, const GenieFlightEval& 
     in.direction = f.direction;
     in.inferDirection = f.inferDirection;
 
-    const GenieMeshOutput mesh = BuildGenieMesh(in);
-    if (mesh.degenerate || mesh.vertices.empty() || mesh.indices.empty())
+    thread_local std::vector<GenieVertex> vertices;
+    if (!BuildGenieVertices(in, vertices))
         return true;
 
     ID3D11ShaderResourceView* srv = LookupOrUploadTexture(f.pictureId, *f.image);
@@ -443,7 +511,7 @@ bool GenieRenderer::DrawFlight(const GenieFlightDraw& f, const GenieFlightEval& 
         deviceLost = IsDeviceRemoved(S_OK);
         return !deviceLost;
     }
-    if (!EnsureIndexBuffer(in.cols, in.rows) || !EnsureVertexBuffer(mesh.vertices.size())) {
+    if (!EnsureIndexBuffer(in.cols, in.rows) || !EnsureVertexBuffer(vertices.size())) {
         deviceLost = IsDeviceRemoved(S_OK);
         return false;
     }
@@ -455,7 +523,7 @@ bool GenieRenderer::DrawFlight(const GenieFlightDraw& f, const GenieFlightEval& 
         deviceLost = IsDeviceRemoved(mapHr);
         return !deviceLost;
     }
-    std::memcpy(mapped.pData, mesh.vertices.data(), mesh.vertices.size() * sizeof(GenieVertex));
+    std::memcpy(mapped.pData, vertices.data(), vertices.size() * sizeof(GenieVertex));
     ctx->Unmap(vb_.get(), 0);
 
     GenieParamsCb params{};
@@ -470,7 +538,7 @@ bool GenieRenderer::DrawFlight(const GenieFlightDraw& f, const GenieFlightEval& 
     ctx->IASetVertexBuffers(0, 1, &vb, &stride, &offset);
     ctx->IASetIndexBuffer(ib_.get(), DXGI_FORMAT_R16_UINT, 0);
     ctx->PSSetShaderResources(0, 1, &srv);
-    ctx->DrawIndexed(static_cast<UINT>(mesh.indices.size()), 0, 0);
+    ctx->DrawIndexed(ibIndexCount_, 0, 0);
     drewFlight = true;
     return true;
 }

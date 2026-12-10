@@ -389,6 +389,7 @@ void StageManager::SetMinimizeToStrip(bool on)
         return;
     minimizeToStrip_ = on;
     ReleaseUp();
+    SyncWatchTimer(GetTickCount64());
     Log(L"stage: minimized windows %s", on ? L"go to the strip" : L"stay minimized");
 }
 

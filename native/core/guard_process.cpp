@@ -124,14 +124,17 @@ private:
 
 void CheckGuardTrayHost(DWORD corePid, DWORD& activeTrayOwnerPid, int& traySilent, bool& trayBack)
 {
-    const DWORD rawAgentPid = ReadAgentPid();
-    const DWORD agentPid = (rawAgentPid != 0 && rawAgentPid != corePid) ? rawAgentPid : 0;
+    DWORD agentPid = 0;
     DWORD trayOwnerPid = corePid;
     HWND trayHost = FindProcessWindow(L"Shell_TrayWnd", corePid);
-    if (!trayHost && agentPid != 0) {
-        trayHost = FindProcessWindow(L"Shell_TrayWnd", agentPid);
-        if (trayHost)
-            trayOwnerPid = agentPid;
+    if (!trayHost) {
+        const DWORD rawAgentPid = ReadAgentPid();
+        agentPid = (rawAgentPid != 0 && rawAgentPid != corePid) ? rawAgentPid : 0;
+        if (agentPid != 0) {
+            trayHost = FindProcessWindow(L"Shell_TrayWnd", agentPid);
+            if (trayHost)
+                trayOwnerPid = agentPid;
+        }
     }
     if (trayHost)
         activeTrayOwnerPid = trayOwnerPid;
@@ -289,22 +292,26 @@ int RunGuard(DWORD pid, const wchar_t* hostClass, uint64_t generation)
     if (!guardLock.Held())
         return 1;
     HANDLE process = OpenProcess(SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
-    if (!process)
-        return 1;
-    HWND host = nullptr;
-    DWORD activeTrayOwnerPid = pid;
-    int silent = 0, traySilent = 0; // checks in a row without an answer (and Atrium's tray host)
-    bool shown = false, trayBack = false;
-    while (WaitForSingleObject(process, 2000) == WAIT_TIMEOUT) {
-        // Apps' tray calls go to the tray host first and wait for it. Not answering
-        // (Atrium hung, or its host thread), Explorer's taskbar goes in front of it so
-        // that they reach Explorer; the host moves back once it runs again.
-        CheckGuardTrayHost(pid, activeTrayOwnerPid, traySilent, trayBack);
-        CheckGuardHostWindow(pid, hostClass, host, silent, shown);
-    }
     DWORD code = 0;
-    GetExitCodeProcess(process, &code);
-    CloseHandle(process);
+    if (!process) {
+        if (GetLastError() != ERROR_INVALID_PARAMETER)
+            return 1;
+        Log(L"guard: Atrium (%lu) already exited before guard attached; checking chrome undo", pid);
+    } else {
+        HWND host = nullptr;
+        DWORD activeTrayOwnerPid = pid;
+        int silent = 0, traySilent = 0; // checks in a row without an answer (and Atrium's tray host)
+        bool shown = false, trayBack = false;
+        while (WaitForSingleObject(process, 2000) == WAIT_TIMEOUT) {
+            // Apps' tray calls go to the tray host first and wait for it. Not answering
+            // (Atrium hung, or its host thread), Explorer's taskbar goes in front of it so
+            // that they reach Explorer; the host moves back once it runs again.
+            CheckGuardTrayHost(pid, activeTrayOwnerPid, traySilent, trayBack);
+            CheckGuardHostWindow(pid, hostClass, host, silent, shown);
+        }
+        GetExitCodeProcess(process, &code);
+        CloseHandle(process);
+    }
     const ScopedMutexLock chromeLock(kChromeStateMutex, L"chrome state");
     if (!chromeLock.Held()) {
         Log(L"guard: could not acquire chrome state mutex; skipping chrome undo");

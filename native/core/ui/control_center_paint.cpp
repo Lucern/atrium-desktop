@@ -10,6 +10,7 @@
 #include <cmath>
 #include <cstddef>
 #include <numbers>
+#include <unordered_map>
 #include <utility>
 
 namespace atrium {
@@ -53,6 +54,43 @@ void ModePicture(Canvas& c, ProjectionMode m, float cx, float cy, D2D1_COLOR_F i
         c.Fill(D2D1::RectF(a.left - 3, a.top, b.right + 3, b.bottom), 2.5f, ink);
         break;
     }
+}
+
+struct AudioIconCache {
+    HWND hwnd = nullptr;
+    std::unordered_set<std::wstring> keys;
+};
+
+std::unordered_map<const ControlCenter*, AudioIconCache>& AudioCaches()
+{
+    static std::unordered_map<const ControlCenter*, AudioIconCache> map;
+    return map;
+}
+
+std::wstring AudioAppCacheKey(const AudioApp& a, int iconPx)
+{
+    return L"audio:" + a.key + L"|" + std::to_wstring(iconPx) + L"|" + std::to_wstring(a.icon.width) + L"x" + std::to_wstring(a.icon.height);
+}
+
+void PruneAudioIconCache(const ControlCenter* owner, Surface& surface, const std::vector<AudioApp>& apps, float scale)
+{
+    auto& caches = AudioCaches();
+    if (caches.size() > 32)
+        std::erase_if(caches, [](const auto& kv) { return !kv.second.hwnd || !IsWindow(kv.second.hwnd); });
+    auto& entry = caches[owner];
+    if (entry.hwnd != surface.Hwnd()) {
+        entry.hwnd = surface.Hwnd();
+        entry.keys.clear();
+    }
+    const int iconPx = int(std::lround(26.f * scale));
+    std::unordered_set<std::wstring> live;
+    for (const AudioApp& a : apps)
+        if (!a.icon.Empty())
+            live.insert(AudioAppCacheKey(a, iconPx));
+    for (const std::wstring& k : entry.keys)
+        if (!live.contains(k))
+            surface.ForgetImage(k);
+    entry.keys = std::move(live);
 }
 
 } // namespace
@@ -115,6 +153,7 @@ std::vector<ShapeDip> ControlCenter::BuildMorphShapes(D2D1_RECT_F card, float e)
 // into one (or come out of it) while one page fades into the other.
 void ControlCenter::Paint(Canvas& c)
 {
+    PruneAudioIconCache(this, surface_, apps_, c.scale);
     const Theme& t = c.theme;
     const float winH = winH_ = WinH(c.scale);
     const float target = HeightOf(page_);
@@ -633,7 +672,7 @@ void ControlCenter::PaintSoundAppRow(Canvas& c, const Theme& t, const AudioApp& 
     if (ih > 0.001f || pressed_ == mid)
         c.Fill(D2D1::RectF(icon.left - 4, icon.top - 4, icon.right + 4, icon.bottom + 4), 9, pressed_ == mid ? t.press : Alpha(t.hover, ih));
     if (!a.icon.Empty())
-        c.Image(L"audio:" + a.key, a.icon, icon, a.muted ? 0.4f : 1.f);
+        c.Image(AudioAppCacheKey(a, int(std::lround(26.f * c.scale))), a.icon, icon, a.muted ? 0.4f : 1.f);
     else
         c.Glyph(a.key == L"#system" ? L"\uE767" : L"\uE71D", icon, 14, a.muted ? t.faint : t.text);
     if (a.muted) {

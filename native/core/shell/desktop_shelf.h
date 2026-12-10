@@ -8,8 +8,8 @@
 
 #include <windows.h>
 
-#include <condition_variable>
 #include <cstdint>
+#include <functional>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -39,9 +39,20 @@ struct ShelfItem {
 // The kind of a desktop entry, by what it is and its extension (pure).
 ShelfKind ShelfKindOf(const std::wstring& name, bool folder);
 
+// Testable directory-watch helpers backing DesktopShelf::Run().
+struct ShelfWatchOps {
+    std::function<BOOL(HANDLE)> rearm;
+    std::function<BOOL(HANDLE)> close;
+};
+bool SyncShelfDirWatches(std::map<std::wstring, HANDLE>& dirWatches, const std::vector<std::wstring>& targets, bool anyEmpty = false,
+                         const ShelfWatchOps& ops = {});
+void DrainShelfDirWatches(std::map<std::wstring, HANDLE>& dirWatches, const std::function<bool()>& shouldStop, const ShelfWatchOps& ops = {});
+void CloseShelfDirWatches(std::map<std::wstring, HANDLE>& dirWatches, const ShelfWatchOps& ops = {});
+DWORD ShelfWaitTimeoutMs(bool allWatched, bool hasPins, size_t watchCount);
+
 class DesktopShelf {
 public:
-    DesktopShelf(HWND notify, UINT msg);
+    DesktopShelf(HWND notify, UINT msg, std::function<std::vector<std::wstring>()> dirsProvider = {});
     ~DesktopShelf();
     DesktopShelf(const DesktopShelf&) = delete;
     DesktopShelf& operator=(const DesktopShelf&) = delete;
@@ -59,8 +70,8 @@ private:
 
     HWND notify_;
     UINT msg_;
+    std::function<std::vector<std::wstring>()> dirsProvider_;
     mutable std::mutex mu_;
-    std::condition_variable cv_;
     std::vector<ShelfItem> items_;
     std::vector<ShelfPin> pins_;
     bool read_ = false, active_ = false, stop_ = false, pinsChanged_ = false;

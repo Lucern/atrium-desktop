@@ -13,6 +13,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <limits>
 #include <numbers>
 #include <set>
 
@@ -48,7 +49,7 @@ D2D1_COLOR_F FadeColor(D2D1_COLOR_F c, float a)
 }
 
 void DrawConnectionSymbol(ID2D1DeviceContext2* d2d, IDWriteTextFormat* glyphFmt, ID2D1SolidColorBrush* brush, const SystemStatus& st, float cx, float cy,
-                          float fanRadius, D2D1_COLOR_F ink, D2D1_RECT_F textBox)
+                          float fanRadius, D2D1_COLOR_F ink, D2D1_RECT_F textBox, WifiGlyphCache* wifiCache)
 {
     const wchar_t* glyph = st.airplane && !st.connected ? L"\uE709" : st.connected && !st.wifi ? L"\uE839" : nullptr;
     if (glyph) {
@@ -59,7 +60,7 @@ void DrawConnectionSymbol(ID2D1DeviceContext2* d2d, IDWriteTextFormat* glyphFmt,
         return;
     }
     const int lit = !st.connected ? -1 : WifiSteps(st.signal);
-    DrawWifiFan(d2d, brush, cx, cy, fanRadius, lit, ink, FadeColor(ink, lit < 0 ? 0.32f : 0.24f));
+    DrawWifiFan(d2d, brush, cx, cy, fanRadius, lit, ink, FadeColor(ink, lit < 0 ? 0.32f : 0.24f), wifiCache);
 }
 
 void DrawStatusGlyph(ID2D1DeviceContext2* d2d, IDWriteTextFormat* fmt, ID2D1SolidColorBrush* brush, const wchar_t* glyph, D2D1_RECT_F box, D2D1_COLOR_F ink)
@@ -317,34 +318,53 @@ BarPainter::BarPainter(ID2D1DeviceContext2* d2d, IDWriteFactory3* dwrite)
 
 IDWriteTextFormat* BarPainter::Format(float px, DWRITE_FONT_WEIGHT weight, const wchar_t* family)
 {
-    auto key = std::make_tuple(int(std::lround(px * 4)), int(weight), std::wstring(family ? family : L""));
-    auto& f = formats_[key];
-    if (!f) {
-        if (family)
-            dwrite_->CreateTextFormat(family, nullptr, weight, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, px, L"", f.put());
-        else
-            UiTextFormat(dwrite_.get(), px, weight, f.put());
-        if (f) {
-            f->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
-            f->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
-            f->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
-        }
+    if (!dwrite_)
+        return nullptr;
+    const auto key = std::make_tuple(int(std::lround(px * 4)), int(weight), std::wstring(family ? family : L""));
+    if (const auto it = formats_.find(key); it != formats_.end() && it->second.format) {
+        it->second.lastUsed = ++formatUseSeq_;
+        return it->second.format.get();
     }
-    return f.get();
+    winrt::com_ptr<IDWriteTextFormat> f;
+    if (family)
+        dwrite_->CreateTextFormat(family, nullptr, weight, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, px, L"", f.put());
+    else
+        UiTextFormat(dwrite_.get(), px, weight, f.put());
+    if (!f)
+        return nullptr;
+    f->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
+    f->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+    f->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
+    if (formats_.size() >= kMaxFormatCount) {
+        const auto victim = std::ranges::min_element(formats_, [](const auto& a, const auto& b) { return a.second.lastUsed < b.second.lastUsed; });
+        if (victim != formats_.end())
+            formats_.erase(victim);
+    }
+    auto* raw = f.get();
+    formats_.emplace(key, CachedFormat{std::move(f), ++formatUseSeq_});
+    return raw;
 }
 
 ID2D1Bitmap1* BarPainter::BitmapFor(ID2D1DeviceContext2* d2d, const SceneItem& item)
 {
     if (!item.image || item.image->Empty())
         return nullptr;
-    auto& b = bitmaps_[item.imageId];
-    if (!b) {
-        const IconImage& img = *item.image;
-        D2D1_BITMAP_PROPERTIES1 bp =
-            D2D1::BitmapProperties1(D2D1_BITMAP_OPTIONS_NONE, D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED));
-        d2d->CreateBitmap(D2D1::SizeU(UINT32(img.width), UINT32(img.height)), img.Data(), UINT32(img.width * 4), &bp, b.put());
-    }
-    return b.get();
+    const IconImage& img = *item.image;
+    if (img.width <= 0 || img.height <= 0)
+        return nullptr;
+    const size_t rowBytes = static_cast<size_t>(img.width) * 4;
+    if (static_cast<size_t>(img.height) > (std::numeric_limits<size_t>::max)() / rowBytes || img.ByteSize() < rowBytes * static_cast<size_t>(img.height))
+        return nullptr;
+    if (const auto it = bitmaps_.find(item.imageId); it != bitmaps_.end() && it->second)
+        return it->second.get();
+    winrt::com_ptr<ID2D1Bitmap1> bmp;
+    D2D1_BITMAP_PROPERTIES1 bp =
+        D2D1::BitmapProperties1(D2D1_BITMAP_OPTIONS_NONE, D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED));
+    if (FAILED(d2d->CreateBitmap(D2D1::SizeU(UINT32(img.width), UINT32(img.height)), img.Data(), UINT32(rowBytes), &bp, bmp.put())) || !bmp)
+        return nullptr;
+    auto* raw = bmp.get();
+    bitmaps_.emplace(item.imageId, std::move(bmp));
+    return raw;
 }
 
 float BarPainter::MapX(float u) const { return wave_.MapX(u); }
@@ -424,7 +444,7 @@ bool BarPainter::StepItemMotions(const BarScene& scene, double nowMs, double dt,
     return moving;
 }
 
-bool BarPainter::PruneLeavingItems(const BarScene& scene, double dt, bool snap)
+bool BarPainter::PruneLeavingItems(const BarScene& scene, double dt, bool snap, bool rebuildLastApps)
 {
     bool moving = false;
     for (auto it = motion_.begin(); it != motion_.end();) {
@@ -452,8 +472,10 @@ bool BarPainter::PruneLeavingItems(const BarScene& scene, double dt, bool snap)
             ++it;
         }
     }
-    for (const auto& it : scene.items)
-        lastApps_[it.key] = it;
+    if (rebuildLastApps) {
+        for (const auto& it : scene.items)
+            lastApps_[it.key] = it;
+    }
     return moving;
 }
 
@@ -474,7 +496,7 @@ bool BarPainter::StepRipple(const BarScene& scene, double nowMs)
     return true;
 }
 
-BarAnimation BarPainter::Animate(const BarScene& scene, double nowMs)
+BarAnimation BarPainter::Animate(const BarScene& scene, double nowMs, uint64_t sceneGen)
 {
     const double dt = lastMs_ == 0 ? 16 : std::clamp(nowMs - lastMs_, 0.0, 100.0);
     lastMs_ = nowMs;
@@ -483,6 +505,11 @@ BarAnimation BarPainter::Animate(const BarScene& scene, double nowMs)
     // across from coordinates of the old window. (The window keeps its width
     // when apps come and go; then the bar's edges and the items slide.)
     const bool snap = scene.edge != lastEdge_ || scene.windowW != lastWindowW_ || scene.bar.top != lastTop_ || scene.bar.bottom != lastBottom_;
+    if (!snap && sceneGen != 0 && sceneGen == lastSceneGen_ && !lastAnimActive_) {
+        anim.music = AnimateMusic(scene, dt);
+        return anim;
+    }
+    const bool rebuildLastApps = (sceneGen == 0 || sceneGen != lastSceneGen_);
     lastEdge_ = scene.edge;
     lastWindowW_ = scene.windowW;
     lastTop_ = scene.bar.top;
@@ -510,7 +537,7 @@ BarAnimation BarPainter::Animate(const BarScene& scene, double nowMs)
     StepWave(scene, dt, anim);
 
     anim.body |= StepItemMotions(scene, nowMs, dt, snap);
-    anim.body |= PruneLeavingItems(scene, dt, snap);
+    anim.body |= PruneLeavingItems(scene, dt, snap, rebuildLastApps);
     anim.body |= StepStatusRing(statusMotion_, scene.status, nowMs, dt);
 
     constexpr double kImeFadeMs = 180;
@@ -527,6 +554,8 @@ BarAnimation BarPainter::Animate(const BarScene& scene, double nowMs)
     frame_.waveWidth = wave_.Width();
     frame_.waveHeight = wave_.Height(scene.magnifyLift);
     anim.glass |= StepRipple(scene, nowMs);
+    lastSceneGen_ = sceneGen;
+    lastAnimActive_ = anim.glass || anim.body;
     return anim;
 }
 
@@ -876,7 +905,7 @@ void BarPainter::DrawStatus(ID2D1DeviceContext2* d2d, const SystemStatus& st, D2
     auto connection = [&](float size, float alpha) {
         if (alpha > 0.003f)
             DrawConnectionSymbol(d2d, Format(size * 0.62f, DWRITE_FONT_WEIGHT_NORMAL, IconFontFamily()), brush, st, cx, cy, size * 0.62f, FadeColor(ink, alpha),
-                                 D2D1::RectF(cx - size, cy - size / 2, cx + size, cy + size / 2));
+                                 D2D1::RectF(cx - size, cy - size / 2, cx + size, cy + size / 2), &wifiGlyphs_);
     };
 
     const bool ring = st.battery || st.audio || sm.brightMix > 0.003f;
@@ -889,7 +918,7 @@ void BarPainter::DrawStatus(ID2D1DeviceContext2* d2d, const SystemStatus& st, D2
     if (!factory)
         return;
     statusGeo_.SyncFactory(factory.get());
-    ID2D1StrokeStyle* round = RoundStroke(d2d);
+    ID2D1StrokeStyle* round = RoundStroke(d2d, &roundStroke_);
     constexpr float kGap = 64, kStart = 90 + kGap / 2, kSweep = 360 - kGap;
     const float rad = h * 0.44f, stroke = std::max(1.5f, h * 0.07f);
     const float shown = std::min(1.f, sm.volumeMix + sm.brightMix);
@@ -998,7 +1027,7 @@ void BarPainter::DrawStatusIcons(ID2D1DeviceContext2* d2d, const SystemStatus& s
     if (!factory)
         return;
     statusGeo_.SyncFactory(factory.get());
-    ID2D1StrokeStyle* round = RoundStroke(d2d);
+    ID2D1StrokeStyle* round = RoundStroke(d2d, &roundStroke_);
     const float stroke = std::max(1.f, h * 0.075f);
     const int slots = 1 + int(st.audio) + int(st.battery);
     int slot = 0;
@@ -1008,7 +1037,7 @@ void BarPainter::DrawStatusIcons(ID2D1DeviceContext2* d2d, const SystemStatus& s
     };
     const D2D1_POINT_2F net = centre();
     DrawConnectionSymbol(d2d, Format(h * 0.62f, DWRITE_FONT_WEIGHT_NORMAL, IconFontFamily()), brush, st, net.x, net.y, h * 0.46f, ink,
-                         D2D1::RectF(net.x - h, net.y - h / 2, net.x + h, net.y + h / 2));
+                         D2D1::RectF(net.x - h, net.y - h / 2, net.x + h, net.y + h / 2), &wifiGlyphs_);
     if (st.audio) {
         const D2D1_POINT_2F p = centre();
         DrawStatusSpeakerIcon(d2d, factory.get(), round, brush, ink, p.x - 0.3f * h, p.y, h, stroke, st);

@@ -248,10 +248,7 @@ void StartMenu::RunContextCommand(int cmd, const CatalogApp& app, const std::wst
         break;
     case kLocation:
         Close(true);
-        if (PIDLIST_ABSOLUTE item = ILCreateFromPathW(AppCatalog::FileLocation(app).c_str())) {
-            SHOpenFolderAndSelectItems(item, 0, nullptr, 0);
-            ILFree(item);
-        }
+        QueueLocation(app);
         break;
     case kPinBar:
         if (onPin)

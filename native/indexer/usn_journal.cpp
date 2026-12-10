@@ -190,7 +190,7 @@ UsnReadStatus ReadUsnJournalBatch(HANDLE overlappedVolumeHandle, OVERLAPPED& ov,
     ResetOverlapped(ov);
     DWORD bytesReturned = 0;
     if (!DeviceIoControl(overlappedVolumeHandle, FSCTL_READ_USN_JOURNAL, &req, sizeof(req), out.backingBuffer.data(),
-                         static_cast<DWORD>(out.backingBuffer.size()), &bytesReturned, &ov)) {
+                         static_cast<DWORD>(out.backingBuffer.size()), nullptr, &ov)) {
         const DWORD err = GetLastError();
         if (err != ERROR_IO_PENDING) {
             out.win32Error = err;
@@ -199,6 +199,11 @@ UsnReadStatus ReadUsnJournalBatch(HANDLE overlappedVolumeHandle, OVERLAPPED& ov,
         }
         if (!WaitOverlappedIoctl(overlappedVolumeHandle, ov, stopEvent, waitTimeoutMs, bytesReturned, out.status, out.win32Error))
             return out.status;
+    } else if (!GetOverlappedResult(overlappedVolumeHandle, &ov, &bytesReturned, FALSE)) {
+        const DWORD err = GetLastError();
+        out.win32Error = err;
+        out.status = IsJournalResetError(err) ? UsnReadStatus::JournalInvalid : UsnReadStatus::Error;
+        return out.status;
     }
 
     ParseUsnBatchBuffer(out.backingBuffer, bytesReturned, out);
@@ -217,9 +222,11 @@ UsnReadStatus ReplayUsnJournalToPresent(HANDLE overlappedVolumeHandle, OVERLAPPE
         *errorOut = ERROR_SUCCESS;
     UsnJournalInfo live{};
     DWORD err = ERROR_SUCCESS;
-    if (!QueryUsnJournal(overlappedVolumeHandle, live, &err)) {
+    if (!QueryUsnJournal(overlappedVolumeHandle, ov, stopEvent, live, &err)) {
         if (errorOut)
             *errorOut = err;
+        if (err == ERROR_OPERATION_ABORTED || (stopEvent != nullptr && WaitForSingleObject(stopEvent, 0) != WAIT_TIMEOUT))
+            return UsnReadStatus::Cancelled;
         return IsJournalResetError(err) ? UsnReadStatus::JournalInvalid : UsnReadStatus::Error;
     }
     if (live.journalId != journalId || nextUsnInOut < live.firstUsn || nextUsnInOut > live.nextUsn) {

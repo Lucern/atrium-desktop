@@ -58,6 +58,23 @@ public:
         EnsureWorkersStarted(threads - 1);
 
         auto trampoline = [](void* raw, size_t threadIdx) { (*static_cast<Fn*>(raw))(threadIdx); };
+        struct ActiveRunGuard {
+            explicit ActiveRunGuard(QueryWorkerPool& p) : pool_(p) {}
+            ActiveRunGuard(const ActiveRunGuard&) = delete;
+            ActiveRunGuard& operator=(const ActiveRunGuard&) = delete;
+            ~ActiveRunGuard()
+            {
+                std::unique_lock lock(pool_.mutex_);
+                pool_.doneCv_.wait(lock, [this] { return pool_.remaining_.load(std::memory_order_acquire) == 0; });
+                pool_.activeTask_ = nullptr;
+                pool_.activeCtx_ = nullptr;
+                pool_.activeCount_ = 0;
+            }
+
+        private:
+            QueryWorkerPool& pool_;
+        };
+
         {
             std::lock_guard lock(mutex_);
             activeTask_ = trampoline;
@@ -66,14 +83,10 @@ public:
             remaining_.store(threads - 1, std::memory_order_release);
             ++generation_;
         }
+        ActiveRunGuard runGuard(*this);
         workCv_.notify_all();
 
         fn(0);
-
-        std::unique_lock lock(mutex_);
-        doneCv_.wait(lock, [this] { return remaining_.load(std::memory_order_acquire) == 0; });
-        activeTask_ = nullptr;
-        activeCtx_ = nullptr;
     }
 
 private:
@@ -119,11 +132,22 @@ private:
             }
 
             if (workerIndex < activeCount && task != nullptr) {
+                struct WorkerTaskGuard {
+                    explicit WorkerTaskGuard(QueryWorkerPool& p) : pool_(p) {}
+                    WorkerTaskGuard(const WorkerTaskGuard&) = delete;
+                    WorkerTaskGuard& operator=(const WorkerTaskGuard&) = delete;
+                    ~WorkerTaskGuard()
+                    {
+                        if (pool_.remaining_.fetch_sub(1, std::memory_order_acq_rel) == 1) {
+                            std::lock_guard lock(pool_.mutex_);
+                            pool_.doneCv_.notify_one();
+                        }
+                    }
+
+                private:
+                    QueryWorkerPool& pool_;
+                } taskGuard(*this);
                 task(ctx, workerIndex);
-                if (remaining_.fetch_sub(1, std::memory_order_acq_rel) == 1) {
-                    std::lock_guard lock(mutex_);
-                    doneCv_.notify_one();
-                }
             }
         }
     }

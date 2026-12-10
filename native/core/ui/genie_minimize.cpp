@@ -805,14 +805,8 @@ void GenieMinimize::PublishHardwareFlights()
     hardwareHost_->SubmitGenieFlights(std::move(scene));
 }
 
-void GenieMinimize::TickHardwareFlights(double nowMs)
+void GenieMinimize::ObserveRestoredHardwareWindows(const std::vector<GenieFlightFrame>& before, double nowMs)
 {
-    if (!hardwareHost_ || hwFlights_.empty()) {
-        if (hwOverlay_)
-            KillTimer(hwOverlay_, kStateTimer);
-        return;
-    }
-    const std::vector<GenieFlightFrame> before = stateMachine_.ActiveFrames();
     for (const GenieFlightFrame& fr : before) {
         if (fr.phase != GenieFlightPhase::RestoreHolding || fr.restoreObserved)
             continue;
@@ -826,47 +820,58 @@ void GenieMinimize::TickHardwareFlights(double nowMs)
         if (!IsWindow(it->window) || (IsWindowVisible(it->window) && !IsIconic(it->window) && !IsWindowCloaked(it->window)))
             stateMachine_.NotifyRestoreContentObserved(fr.id, nowMs);
     }
+}
 
-    const std::vector<std::function<void()>> due = stateMachine_.Tick(nowMs);
-    const std::vector<GenieFlightFrame> after = stateMachine_.ActiveFrames();
+bool GenieMinimize::ReconcileHardwareFlights(const std::vector<GenieFlightFrame>& before, const std::vector<GenieFlightFrame>& after, double nowMs)
+{
     bool needRepublish = false;
-    for (HardwareFlight& hf : hwFlights_) {
-        const auto prevIt = std::ranges::find_if(before, [&](const GenieFlightFrame& fr) { return fr.id == hf.id; });
-        const auto nextIt = std::ranges::find_if(after, [&](const GenieFlightFrame& fr) { return fr.id == hf.id; });
+    for (auto it = hwFlights_.begin(); it != hwFlights_.end();) {
+        const auto prevIt = std::ranges::find_if(before, [&](const GenieFlightFrame& fr) { return fr.id == it->id; });
+        const auto nextIt = std::ranges::find_if(after, [&](const GenieFlightFrame& fr) { return fr.id == it->id; });
         if (nextIt == after.end()) {
+            if ((!it->isRestore || it->turned) && it->window == held_)
+                Release(it->window);
+            if (it->restoreTransitions) {
+                it->restoreTransitions = false;
+                ReleaseTransitions(it->window, !(skip_ && skip_(it->window)));
+            }
+            it = hwFlights_.erase(it);
             needRepublish = true;
             continue;
         }
         if (prevIt == before.end() || prevIt->phase != nextIt->phase) {
             needRepublish = true;
-            hf.phaseStartMs = nowMs;
-            if (nextIt->phase == GenieFlightPhase::RestoreHolding && hf.window && IsWindow(hf.window) && !hf.restoreTransitions) {
-                AcquireTransitions(hf.window);
-                hf.restoreTransitions = true;
+            it->phaseStartMs = nowMs;
+            if (nextIt->phase == GenieFlightPhase::RestoreHolding && it->window && IsWindow(it->window) && !it->restoreTransitions) {
+                AcquireTransitions(it->window);
+                it->restoreTransitions = true;
             }
         }
+        ++it;
     }
-    for (const auto& cb : due)
-        cb();
+    return needRepublish;
+}
 
-    for (auto it = hwFlights_.begin(); it != hwFlights_.end();) {
-        if (std::ranges::any_of(after, [&](const GenieFlightFrame& fr) { return fr.id == it->id; })) {
-            ++it;
-            continue;
-        }
-        if ((!it->isRestore || it->turned) && it->window == held_)
-            Release(it->window);
-        if (it->restoreTransitions) {
-            it->restoreTransitions = false;
-            ReleaseTransitions(it->window, !(skip_ && skip_(it->window)));
-        }
-        it = hwFlights_.erase(it);
-        needRepublish = true;
+void GenieMinimize::TickHardwareFlights(double nowMs)
+{
+    if (!hardwareHost_ || hwFlights_.empty()) {
+        if (hwOverlay_)
+            KillTimer(hwOverlay_, kStateTimer);
+        return;
     }
+    const std::vector<GenieFlightFrame> before = stateMachine_.ActiveFrames();
+    ObserveRestoredHardwareWindows(before, nowMs);
+    const std::vector<std::function<void()>> due = stateMachine_.Tick(nowMs);
+    const std::vector<GenieFlightFrame> after = stateMachine_.ActiveFrames();
+    const bool needRepublish = ReconcileHardwareFlights(before, after, nowMs);
     if (hwFlights_.empty() && hwOverlay_)
         KillTimer(hwOverlay_, kStateTimer);
     if (needRepublish)
         PublishHardwareFlights();
+    for (const auto& cb : due)
+        cb();
+    if (hwFlights_.empty() && hwOverlay_)
+        KillTimer(hwOverlay_, kStateTimer);
 }
 
 void GenieMinimize::OnHardwareFramePresented(uint64_t flightId, uint64_t epoch, bool pourFinished)

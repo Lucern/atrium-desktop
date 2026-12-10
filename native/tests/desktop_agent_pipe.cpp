@@ -389,10 +389,12 @@ TEST(DesktopAgentPipeTest, LargeLifecycleAndSettingsPayloads)
         cb.onOpenSettings = [&](const std::wstring& page) { receivedPage = page; };
         LifecycleServer lcServer(nullptr, lcPipe, cb);
         ASSERT_TRUE(WaitUntil([&] { return lcServer.Ready(); })) << "LifecycleServer ready for >20 KB payload test";
-        const std::wstring largePage(22 * 1024, L'L');
-        LifecycleReply lcReply;
-        EXPECT_TRUE(SendLifecycleCommand(L"open-settings", largePage, &lcReply, lcPipe, 3000, GetCurrentProcessId(), ModulePath()) && lcReply.ok &&
-                    lcReply.status == L"accepted" && receivedPage == largePage)
+        const std::string utf8Req = R"({"cmd":"open-settings","page":"about","pad":")" + std::string(22 * 1024, 'L') + R"("})";
+        const winrt::handle cli{ConnectSameUserPipeClient(lcPipe, 3000)};
+        ASSERT_TRUE(cli.get() != INVALID_HANDLE_VALUE && cli) << "connected to LifecycleServer for >20 KB test";
+        std::string replyRaw;
+        EXPECT_TRUE(SendPipeRequestOverlapped(cli.get(), utf8Req, replyRaw, 3000) && replyRaw.find("\"accepted\"") != std::string::npos &&
+                    receivedPage == L"about")
             << "LifecycleServer accepts >20 KB JSON payload across 16 KB chunks";
     }
 

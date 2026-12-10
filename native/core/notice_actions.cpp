@@ -310,33 +310,35 @@ bool IsMessengerTopWindowStyle(HWND h, Messenger m, bool requireVisibleNonIconic
 
 bool IsMessengerMainWindow(HWND h, Messenger m) { return IsMessengerTopWindowStyle(h, m, true); }
 
-bool HasOtherMessengerMainPid(Messenger m, DWORD pid, const TrayModel* tray, const TaskModel* tasks, const WeChatSource* wechat)
+namespace {
+
+bool HasOtherTrayMessengerPid(Messenger m, DWORD pid, const TrayModel& tray)
 {
-    if (m == Messenger::None || pid == 0)
-        return false;
-    if (m == Messenger::WeChat && wechat && wechat->HasOtherPid(pid))
-        return true;
-    if (tray) {
-        for (const TrayIcon& icon : tray->Icons()) {
-            const DWORD iconPid = icon.pid ? icon.pid : tray::RecordPid(icon.recordId);
-            if (iconPid == 0 || iconPid == pid)
-                continue;
-            const Messenger im = MessengerOfProgram(icon.exe);
-            if (im == m || (im == Messenger::None && MessengerOfNotice(L"windows", TrayModel::Title(icon.tip), icon.packageFamily) == m))
+    return std::ranges::any_of(tray.Icons(), [&](const TrayIcon& icon) {
+        const DWORD iconPid = icon.pid ? icon.pid : tray::RecordPid(icon.recordId);
+        if (iconPid == 0 || iconPid == pid)
+            return false;
+        const Messenger im = MessengerOfProgram(icon.exe);
+        return im == m || (im == Messenger::None && MessengerOfNotice(L"windows", TrayModel::Title(icon.tip), icon.packageFamily) == m);
+    });
+}
+
+bool HasOtherTaskMessengerPid(Messenger m, DWORD pid, const TaskModel& tasks)
+{
+    for (const TaskItem& t : tasks.Snapshot(true)) {
+        if (!SameAppItem(t, tasks.PinFor(t.key), {}, m, &tasks))
+            continue;
+        for (HWND h : t.windows) {
+            DWORD winPid = 0;
+            if (GetWindowThreadProcessId(h, &winPid) && winPid != 0 && winPid != pid)
                 return true;
         }
     }
-    if (tasks) {
-        for (const TaskItem& t : tasks->Snapshot(true)) {
-            if (!SameAppItem(t, tasks->PinFor(t.key), {}, m, tasks))
-                continue;
-            for (HWND h : t.windows) {
-                DWORD winPid = 0;
-                if (GetWindowThreadProcessId(h, &winPid) && winPid != 0 && winPid != pid)
-                    return true;
-            }
-        }
-    }
+    return false;
+}
+
+bool HasOtherWindowMessengerPid(Messenger m, DWORD pid)
+{
     struct Ctx {
         Messenger messenger;
         DWORD pid;
@@ -356,6 +358,23 @@ bool HasOtherMessengerMainPid(Messenger m, DWORD pid, const TrayModel* tray, con
         },
         reinterpret_cast<LPARAM>(&ctx));
     return ctx.found;
+}
+
+} // namespace
+
+bool HasOtherMessengerMainPid(Messenger m, DWORD pid, const TrayModel* tray, const TaskModel* tasks, const WeChatSource* wechat)
+{
+    if (m == Messenger::None || pid == 0)
+        return false;
+    if (m == Messenger::WeChat && wechat && wechat->HasOtherPid(pid))
+        return true;
+    if (tray && HasOtherTrayMessengerPid(m, pid, *tray))
+        return true;
+    if (tasks && HasOtherTaskMessengerPid(m, pid, *tasks))
+        return true;
+    if (tasks || tray || (m == Messenger::WeChat && wechat))
+        return false;
+    return HasOtherWindowMessengerPid(m, pid);
 }
 
 bool WithdrawForegroundMessenger(MessengerAlerts& alerts, Notifications* notes, MessengerBadgeTracker* badges, WeChatSource* wechat, const TrayModel* tray,

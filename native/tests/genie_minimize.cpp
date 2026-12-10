@@ -1,9 +1,34 @@
 #include "ui/genie_minimize.h"
 
+#include "clock.h"
+#include "render/genie_renderer.h"
 #include "shell/process_integrity.h"
 
 #include <dwmapi.h>
 #include <gtest/gtest.h>
+
+#include <algorithm>
+#include <memory>
+#include <vector>
+
+namespace atrium {
+
+struct GenieMinimizeTestAccess {
+    static size_t HardwareFlightCount(const GenieMinimize& g) { return g.hwFlights_.size(); }
+    static bool HasHardwareFlightFor(const GenieMinimize& g, HWND h)
+    {
+        return std::ranges::any_of(g.hwFlights_, [h](const GenieMinimize::HardwareFlight& f) { return f.window == h; });
+    }
+    static void LaunchFlight(GenieMinimize& g, HWND window, const std::shared_ptr<const WindowPicture>& pic, uint64_t pictureId, RECT from, RECT to,
+                             std::function<void()> cb, bool isRestore, bool waitForCover)
+    {
+        GenieMinimize::CachedPictureHit hit{pic, from, pictureId};
+        g.LaunchHardwareFlight(window, hit, to, std::move(cb), isRestore, waitForCover);
+    }
+    static void Tick(GenieMinimize& g, double nowMs) { g.TickHardwareFlights(nowMs); }
+};
+
+} // namespace atrium
 
 using namespace atrium;
 
@@ -193,6 +218,117 @@ TEST(GenieMinimizeTest, SameProcessWindowNotHigherIntegrity)
     ScopedHwnd sameProc{CreateWindowExW(0, L"STATIC", L"SameProc", WS_POPUP, -30000, -30000, 200, 200, nullptr, nullptr, inst, nullptr)};
     ASSERT_NE(sameProc.hwnd, nullptr);
     EXPECT_FALSE(WindowHasHigherIntegrity(sameProc.hwnd));
+}
+
+TEST(GenieMinimizeTest, RendererRejectsZeroPictureIdSafely)
+{
+    Gpu gpu = Gpu::ForWarp();
+    ASSERT_NE(gpu.device.get(), nullptr);
+
+    D3D11_TEXTURE2D_DESC td{};
+    td.Width = 128;
+    td.Height = 128;
+    td.MipLevels = 1;
+    td.ArraySize = 1;
+    td.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+    td.SampleDesc = {1, 0};
+    td.Usage = D3D11_USAGE_DEFAULT;
+    td.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
+    winrt::com_ptr<ID3D11Texture2D> targetTex;
+    winrt::com_ptr<ID3D11RenderTargetView> targetRtv;
+    ASSERT_HRESULT_SUCCEEDED(gpu.device->CreateTexture2D(&td, nullptr, targetTex.put()));
+    ASSERT_HRESULT_SUCCEEDED(gpu.device->CreateRenderTargetView(targetTex.get(), nullptr, targetRtv.put()));
+
+    GenieRenderer renderer(std::move(gpu));
+    auto img = std::make_shared<const IconImage>(IconImage::FromBgra(32, 32, std::vector<uint8_t>(32u * 32u * 4u, 0xFF)));
+
+    GenieSceneSnapshot scene;
+    scene.seq = 1;
+    scene.overlayBounds = {0, 0, 128, 128};
+    GenieFlightDraw flight;
+    flight.flightId = 1;
+    flight.pictureId = 0; // must be safely rejected without dangling SRV pointer
+    flight.image = img;
+    flight.picWidth = 32;
+    flight.picHeight = 32;
+    flight.padPx = 0;
+    flight.fromRect = {10, 10, 90, 90};
+    flight.toRect = {48, 110, 80, 126};
+    flight.phase = GenieFlightPhase::Flying;
+    flight.phaseStartMs = 0.0;
+    flight.flightMs = 100.0;
+    scene.flights.push_back(flight);
+
+    bool deviceLost = true;
+    EXPECT_TRUE(renderer.DrawIntoTarget(scene, 20.0, targetRtv.get(), {0, 0, 128, 128}, deviceLost));
+    EXPECT_FALSE(deviceLost);
+
+    // Prime with an invalid overlay window must also cleanly release surface resources without crashing.
+    GenieSceneSnapshot primeScene;
+    primeScene.seq = 2;
+    primeScene.overlayHwnd = nullptr;
+    primeScene.overlayBounds = {0, 0, 128, 128};
+    primeScene.primes.push_back(flight);
+    const GenieRenderer::RenderResult primeRes = renderer.Render(primeScene, 30.0, nullptr);
+    EXPECT_EQ(primeRes.status, GenieRenderer::RenderStatus::Ok);
+}
+
+TEST(GenieMinimizeTest, TickHardwareFlightsPrunesBeforeReentrantCallback)
+{
+    struct FakeGenieHost : public GenieHost {
+        std::vector<GenieSceneSnapshot> scenes;
+        int clears = 0;
+        void SetGenieOverlay(HWND, uint64_t) override {}
+        void SubmitGenieFlights(GenieSceneSnapshot scene) override { scenes.push_back(std::move(scene)); }
+        void ClearGenieFlights() override { ++clears; }
+    };
+
+    const HINSTANCE inst = GetModuleHandleW(nullptr);
+    ScopedHwnd winA{CreateWindowExW(0, L"STATIC", L"WinA", WS_POPUP, -30000, -30000, 200, 200, nullptr, nullptr, inst, nullptr)};
+    ScopedHwnd winB{CreateWindowExW(0, L"STATIC", L"WinB", WS_POPUP, -30000, -30000, 200, 200, nullptr, nullptr, inst, nullptr)};
+    ScopedHwnd winC{CreateWindowExW(0, L"STATIC", L"WinC", WS_POPUP, -30000, -30000, 200, 200, nullptr, nullptr, inst, nullptr)};
+    ASSERT_TRUE(winA.hwnd && winB.hwnd && winC.hwnd);
+
+    FakeGenieHost host;
+    GenieMinimize genie(inst, [](HWND) -> std::optional<RECT> { return RECT{10, 700, 58, 748}; }, [](HWND) { return false; });
+    genie.SetHardwareHost(&host);
+    genie.SetEnabled(true);
+    genie.SetTiming(100.0, 50.0);
+
+    auto pic = std::make_shared<WindowPicture>();
+    pic->ok = true;
+    pic->width = 32;
+    pic->height = 32;
+    pic->image = IconImage::FromBgra(36, 36, std::vector<uint8_t>(36u * 36u * 4u, 0xFF));
+
+    const RECT from{100, 100, 300, 300};
+    const RECT to{10, 700, 58, 748};
+
+    // Launch winC without CoverWait so it completes once we advance well past ClockMs() + flightMs.
+    GenieMinimizeTestAccess::LaunchFlight(genie, winC.hwnd, pic, 1, from, to, nullptr, false, false);
+    // Launch winA with CoverWait; when coverTimeout expires, its callback re-entrantly launches winB.
+    bool reentrantRan = false;
+    GenieMinimizeTestAccess::LaunchFlight(
+        genie, winA.hwnd, pic, 2, from, to,
+        [&] {
+            reentrantRan = true;
+            GenieMinimizeTestAccess::LaunchFlight(genie, winB.hwnd, pic, 3, from, to, nullptr, false, false);
+        },
+        false, true);
+
+    ASSERT_EQ(GenieMinimizeTestAccess::HardwareFlightCount(genie), 2u);
+
+    // Advance past coverTimeoutMs (120 ms) and flightMs (100 ms): completed flights are pruned before
+    // due callbacks run, so winB launched inside winA's callback must survive.
+    GenieMinimizeTestAccess::Tick(genie, ClockMs() + 1000.0);
+
+    EXPECT_TRUE(reentrantRan);
+    EXPECT_FALSE(GenieMinimizeTestAccess::HasHardwareFlightFor(genie, winC.hwnd)) << "completed flight must be pruned";
+    EXPECT_TRUE(GenieMinimizeTestAccess::HasHardwareFlightFor(genie, winB.hwnd))
+        << "re-entrantly launched flight inside due callback must not be orphaned/erased";
+
+    genie.SetEnabled(false);
+    genie.SetHardwareHost(nullptr);
 }
 
 } // namespace

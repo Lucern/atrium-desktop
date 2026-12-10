@@ -14,6 +14,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cwctype>
+#include <mutex>
 #include <utility>
 
 namespace atrium {
@@ -23,6 +24,9 @@ namespace {
 constexpr BYTE kVcpLuminance = 0x10;
 constexpr int kDdcAttempts = 2;
 constexpr DWORD kDdcRetryDelayMs = 30;
+
+std::mutex g_brightnessCacheMutex;
+DisplayBrightnessCache g_brightnessCache;
 
 bool EqualOrdinalIgnoreCase(std::wstring_view a, std::wstring_view b)
 {
@@ -506,8 +510,47 @@ int AggregateBrightness(const std::vector<DisplayBrightness>& displays)
     return -1;
 }
 
+bool DisplayBrightnessCache::HasFreshTargets(uint64_t nowMs, uint64_t ttlMs) const
+{
+    return valid && nowMs >= populatedAtMs && (nowMs - populatedAtMs) < ttlMs;
+}
+
+void DisplayBrightnessCache::Store(std::vector<DisplayBrightness> next, uint64_t nowMs, uint64_t expectedGeneration)
+{
+    if (expectedGeneration != generation)
+        return;
+    targets = std::move(next);
+    populatedAtMs = nowMs;
+    valid = true;
+}
+
+void DisplayBrightnessCache::UpdateBrightness(int percent)
+{
+    if (!valid)
+        return;
+    const int clamped = std::clamp(percent, 0, 100);
+    for (DisplayBrightness& d : targets) {
+        if (d.brightness >= 0)
+            d.brightness = clamped;
+    }
+}
+
+void DisplayBrightnessCache::Invalidate()
+{
+    targets.clear();
+    populatedAtMs = 0;
+    valid = false;
+    ++generation;
+}
+
 std::vector<DisplayBrightness> QueryDisplayBrightnesses()
 {
+    uint64_t startGen = 0;
+    {
+        std::lock_guard lock(g_brightnessCacheMutex);
+        startGen = g_brightnessCache.generation;
+    }
+
     std::vector<CcdTarget> ccdTargets = CollectCcdTargets();
     std::vector<DisplayBrightness> out = QueryWmiDisplays(ccdTargets);
     const std::vector<MonitorEnumEntry> monitors = EnumerateActiveMonitors();
@@ -537,7 +580,34 @@ std::vector<DisplayBrightness> QueryDisplayBrightnesses()
         return a.physicalIndex < b.physicalIndex;
     });
     NumberSameNames(out);
+
+    {
+        std::lock_guard lock(g_brightnessCacheMutex);
+        g_brightnessCache.Store(out, GetTickCount64(), startGen);
+    }
     return out;
+}
+
+std::vector<DisplayBrightness> QueryCachedDisplayBrightnesses(bool forceRefresh)
+{
+    if (!forceRefresh) {
+        std::lock_guard lock(g_brightnessCacheMutex);
+        if (g_brightnessCache.HasFreshTargets(GetTickCount64()))
+            return g_brightnessCache.targets;
+    }
+    return QueryDisplayBrightnesses();
+}
+
+void InvalidateDisplayBrightnessCache()
+{
+    std::lock_guard lock(g_brightnessCacheMutex);
+    g_brightnessCache.Invalidate();
+}
+
+void UpdateCachedDisplayBrightness(int percent)
+{
+    std::lock_guard lock(g_brightnessCacheMutex);
+    g_brightnessCache.UpdateBrightness(percent);
 }
 
 bool SetDisplayBrightness(const DisplayBrightness& display, int percent)

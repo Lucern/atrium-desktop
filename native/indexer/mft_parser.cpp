@@ -164,32 +164,37 @@ void ParseDataAttr(const uint8_t* attr, size_t attrLen, bool nonResident, uint8_
         out.unnamedDataChunks.push_back(std::move(chunk));
 }
 
-void ParseAttrListAttr(const uint8_t* attr, size_t attrLen, bool nonResident, bool parseAttrList, uint64_t maxClusters, ParsedMftRecord& out)
+bool ParseAttrListAttr(const uint8_t* attr, size_t attrLen, bool nonResident, bool parseAttrList, uint64_t maxClusters, ParsedMftRecord& out)
 {
     out.hasAttrList = true;
     if (!parseAttrList)
-        return;
+        return true;
     if (!nonResident) {
         if (attrLen < kMinResidentAttrBytes)
-            return;
+            return false;
         const uint32_t valLen = ReadLe32(attr + 0x10);
         const uint16_t valOff = ReadLe16(attr + 0x14);
         if (valOff < kMinResidentAttrBytes || static_cast<size_t>(valOff) + valLen > attrLen)
-            return;
+            return false;
         out.attrListResident = true;
         out.residentAttrListBytes.assign(attr + valOff, attr + valOff + valLen);
-        return;
+        return true;
     }
 
     if (attrLen < kMinNonResidentAttrBytes)
-        return;
+        return false;
     const int64_t lowestVcn = ReadLeS64(attr + 0x10);
     const uint16_t runOff = ReadLe16(attr + 0x20);
     if (lowestVcn != 0 || runOff < kMinNonResidentAttrBytes || runOff > attrLen)
-        return;
+        return false;
     out.attrListResident = false;
     out.nonResidentAttrListSize = ReadLe64(attr + 0x30);
-    DecodeNtfsDataRuns(attr + runOff, attrLen - runOff, 0, maxClusters, out.nonResidentAttrListRuns);
+    if (!DecodeNtfsDataRuns(attr + runOff, attrLen - runOff, 0, maxClusters, out.nonResidentAttrListRuns)) {
+        out.nonResidentAttrListRuns.clear();
+        out.nonResidentAttrListSize = 0;
+        return false;
+    }
+    return true;
 }
 
 struct NtfsGeometry {
@@ -308,7 +313,7 @@ bool LoadRecord0AttrListBytes(HANDLE volumeHandle, const NtfsGeometry& geom, con
         return true;
     }
     if (rec0.nonResidentAttrListRuns.empty() || rec0.nonResidentAttrListSize == 0 || rec0.nonResidentAttrListSize > kMaxAttrListBytes)
-        return true;
+        return false;
 
     attrListOut.resize(static_cast<size_t>(rec0.nonResidentAttrListSize));
     size_t written = 0;
@@ -333,28 +338,45 @@ bool AppendMftExtensionDataChunks(HANDLE volumeHandle, const NtfsGeometry& geom,
 {
     std::vector<MftAttrListEntry> entries;
     if (attrListBytes.empty() || !ParseNtfsAttributeList(attrListBytes.data(), attrListBytes.size(), entries))
-        return true;
+        return false;
     std::ranges::sort(entries, [](const MftAttrListEntry& a, const MftAttrListEntry& b) { return a.startingVcn < b.startingVcn; });
 
     std::unordered_set<uint64_t> seenExtRecs;
     seenExtRecs.insert(0);
-    std::vector<uint8_t> extRecBuf(geom.bytesPerFileRecord);
+    std::vector<uint64_t> pendingExtRecs;
     for (const MftAttrListEntry& e : entries) {
         if (e.attrType != kAttrData || e.nameLength != 0)
             continue;
         const uint64_t extRecNum = e.mftReference & kMftIndexMask;
-        if (!seenExtRecs.insert(extRecNum).second)
-            continue;
-        uint64_t extDiskOff = 0;
-        if (!MapMftRecordToDiskOffset(FlattenChunks(allChunks), extRecNum, geom, extDiskOff))
-            continue;
-        if (!ReadVolumeAligned(volumeHandle, extDiskOff, geom.bytesPerFileRecord, geom.bytesPerSector, scratch, extRecBuf.data(), errOut))
+        if (seenExtRecs.insert(extRecNum).second)
+            pendingExtRecs.push_back(extRecNum);
+    }
+
+    std::vector<uint8_t> extRecBuf(geom.bytesPerFileRecord);
+    while (!pendingExtRecs.empty()) {
+        const std::vector<MftExtent> flatExtents = FlattenChunks(allChunks);
+        std::vector<uint64_t> nextPending;
+        bool madeProgress = false;
+
+        for (const uint64_t extRecNum : pendingExtRecs) {
+            uint64_t extDiskOff = 0;
+            if (!MapMftRecordToDiskOffset(flatExtents, extRecNum, geom, extDiskOff)) {
+                nextPending.push_back(extRecNum);
+                continue;
+            }
+            if (!ReadVolumeAligned(volumeHandle, extDiskOff, geom.bytesPerFileRecord, geom.bytesPerSector, scratch, extRecBuf.data(), errOut))
+                return false;
+            ParsedMftRecord extParsed;
+            if (!ParseMftRecord(extRecBuf.data(), extRecBuf.size(), extRecNum, true, false, geom.totalClusters, extParsed))
+                return false;
+            for (MftDataRunChunk& chunk : extParsed.unnamedDataChunks)
+                allChunks.push_back(std::move(chunk));
+            madeProgress = true;
+        }
+
+        if (!nextPending.empty() && !madeProgress)
             return false;
-        ParsedMftRecord extParsed;
-        if (!ParseMftRecord(extRecBuf.data(), extRecBuf.size(), extRecNum, true, false, geom.totalClusters, extParsed))
-            return false;
-        for (MftDataRunChunk& chunk : extParsed.unnamedDataChunks)
-            allChunks.push_back(std::move(chunk));
+        pendingExtRecs = std::move(nextPending);
     }
     return true;
 }
@@ -615,7 +637,7 @@ bool ApplyMftUsaFixups(uint8_t* recordBytes, size_t recordSize)
         return false;
 
     const size_t sectorCount = static_cast<size_t>(usaCount) - 1u;
-    if (sectorCount == 0 || sectorCount * kNtfsUsaSectorBytes > recordSize)
+    if (sectorCount == 0 || sectorCount * kNtfsUsaSectorBytes != recordSize)
         return false;
 
     const uint16_t expectedUsn = ReadLe16(recordBytes + usaOffset);
@@ -639,6 +661,7 @@ bool DecodeNtfsDataRuns(const uint8_t* runData, size_t runBytes, uint64_t startV
     if (!runData || runBytes == 0)
         return false;
 
+    std::vector<MftExtent> extents;
     size_t pos = 0;
     uint64_t curVcn = startVcn;
     int64_t curLcn = 0;
@@ -646,8 +669,10 @@ bool DecodeNtfsDataRuns(const uint8_t* runData, size_t runBytes, uint64_t startV
 
     while (pos < runBytes) {
         const uint8_t header = runData[pos++];
-        if (header == 0)
+        if (header == 0) {
+            extentsOut = std::move(extents);
             return true;
+        }
         if (++runCount > kMaxRunsPerAttribute)
             return false;
 
@@ -667,7 +692,7 @@ bool DecodeNtfsDataRuns(const uint8_t* runData, size_t runBytes, uint64_t startV
             return false;
 
         if (offSize == 0) {
-            extentsOut.push_back(MftExtent{curVcn, -1, clusterCount});
+            extents.push_back(MftExtent{curVcn, -1, clusterCount});
             curVcn += clusterCount;
             continue;
         }
@@ -689,7 +714,7 @@ bool DecodeNtfsDataRuns(const uint8_t* runData, size_t runBytes, uint64_t startV
         if (maxClusters > 0 && (uLcn >= maxClusters || clusterCount > maxClusters - uLcn))
             return false;
 
-        extentsOut.push_back(MftExtent{curVcn, curLcn, clusterCount});
+        extents.push_back(MftExtent{curVcn, curLcn, clusterCount});
         curVcn += clusterCount;
     }
 
@@ -786,7 +811,8 @@ bool ParseMftRecord(uint8_t* recordBytes, size_t recordSize, uint64_t recordNumb
         } else if (attrType == kAttrData) {
             ParseDataAttr(attr, attrLen, nonResident, nameLen, parseDataRuns, maxClusters, out);
         } else if (attrType == kAttrAttributeList) {
-            ParseAttrListAttr(attr, attrLen, nonResident, parseAttrList, maxClusters, out);
+            if (!ParseAttrListAttr(attr, attrLen, nonResident, parseAttrList, maxClusters, out))
+                return false;
         }
 
         pos += attrLen;

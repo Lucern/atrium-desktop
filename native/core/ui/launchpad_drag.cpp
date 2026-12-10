@@ -378,6 +378,31 @@ void Launchpad::DropIntoRootOrder(const std::vector<int>& order, bool fromFolder
     Log(L"launchpad: arranged (%zu root tiles)", ActiveOrder().size());
 }
 
+void Launchpad::CancelDrag()
+{
+    KillTimer(surface_.Hwnd(), kDragTimer);
+    if (lifted_ >= 0) {
+        lifted_ = -1;
+        liftedFromFolder_ = dragInFolder_ = false;
+        dragFolderId_.clear();
+        liftedId_.clear();
+        liftedApp_ = {};
+        mergeTarget_ = dragPendingSlot_ = -1;
+        dragEdge_ = 0;
+        catDragHover_ = -1;
+    }
+    hover_ = -1;
+    hoverHit_ = kGlass;
+    tipText_.clear();
+    tipRect_ = {};
+    if (stale_ && !closing_) {
+        stale_ = false;
+        Refresh();
+    } else {
+        surface_.Invalidate();
+    }
+}
+
 void Launchpad::DropLifted()
 {
     KillTimer(surface_.Hwnd(), kDragTimer);

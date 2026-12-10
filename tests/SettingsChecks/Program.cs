@@ -729,6 +729,9 @@ try
     }
     string goodDigest = "sha256:" + Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(goodZip)));
     ReleaseValidation.VerifyZipDigest(goodZip, goodDigest);
+    ExpectThrows<IOException>(() => ReleaseValidation.VerifyZipDigest(goodZip, null), "Null digest must throw.");
+    ExpectThrows<IOException>(() => ReleaseValidation.VerifyZipDigest(goodZip, ""), "Empty digest must throw.");
+    ExpectThrows<IOException>(() => ReleaseValidation.VerifyZipDigest(goodZip, "   "), "Whitespace digest must throw.");
     ExpectThrows<IOException>(() => ReleaseValidation.VerifyZipDigest(goodZip, "sha256:0000"), "Digest mismatch must throw.");
     string extractDir = Path.Combine(temp, "out");
     ReleaseValidation.ExtractZipSafely(goodZip, extractDir);
@@ -737,16 +740,36 @@ try
     using (var z = ZipFile.Open(slipZip, ZipArchiveMode.Create))
         z.CreateEntry("../escape.txt");
     ExpectThrows<InvalidDataException>(() => ReleaseValidation.ExtractZipSafely(slipZip, extractDir), "ZipSlip must be rejected.");
+    string manyEntriesZip = Path.Combine(temp, "many.zip");
+    using (var z = ZipFile.Open(manyEntriesZip, ZipArchiveMode.Create))
+        for (int i = 0; i < 5; i++) z.CreateEntry($"f{i}.txt");
+    ExpectThrows<InvalidDataException>(
+        () => ReleaseValidation.ExtractZipSafely(manyEntriesZip, Path.Combine(temp, "out-many"), maxEntries: 4),
+        "Zip exceeding entry cap must be rejected.");
+    string bigZip = Path.Combine(temp, "big.zip");
+    using (var z = ZipFile.Open(bigZip, ZipArchiveMode.Create))
+    {
+        var e = z.CreateEntry("payload.bin");
+        using var s = e.Open();
+        s.Write(new byte[256]);
+    }
+    ExpectThrows<InvalidDataException>(
+        () => ReleaseValidation.ExtractZipSafely(bigZip, Path.Combine(temp, "out-big"), maxTotalUncompressedBytes: 128),
+        "Zip exceeding uncompressed byte cap must be rejected.");
 
     string pkg = Path.Combine(temp, "pkg");
     string coreExe = Path.Combine(pkg, "Atrium.exe");
+    string indexerExe = Path.Combine(pkg, "AtriumIndexer.exe");
     string settingsExe = Path.Combine(pkg, "Settings", "Atrium.Settings.exe");
     string settingsDll = Path.Combine(pkg, "Settings", "Atrium.Settings.dll");
     Directory.CreateDirectory(Path.GetDirectoryName(settingsExe)!);
-    File.WriteAllText(coreExe, ""); File.WriteAllText(settingsExe, ""); File.WriteAllText(settingsDll, "");
+    File.WriteAllText(coreExe, ""); File.WriteAllText(indexerExe, ""); File.WriteAllText(settingsExe, ""); File.WriteAllText(settingsDll, "");
     Version v27 = new(2, 7, 0, 0), v26 = new(2, 6, 0, 0);
     ReleaseValidation.ValidatePackage(pkg, v27, _ => v27);
     ExpectThrows<IOException>(() => ReleaseValidation.ValidatePackage(pkg, v27, _ => v26), "Version mismatch must throw.");
+    File.Delete(indexerExe);
+    ExpectThrows<IOException>(() => ReleaseValidation.ValidatePackage(pkg, v27, _ => v27), "Missing AtriumIndexer.exe must throw.");
+    File.WriteAllText(indexerExe, "");
     File.Delete(settingsDll);
     ExpectThrows<IOException>(() => ReleaseValidation.ValidatePackage(pkg, v27, _ => v27), "Missing Atrium.Settings.dll must throw.");
     File.Delete(coreExe);
@@ -1555,12 +1578,17 @@ finally
 
         Directory.CreateDirectory(Path.Combine(stagedPkg, "Settings"));
         File.WriteAllText(Path.Combine(stagedPkg, "Atrium.exe"), "");
+        File.WriteAllText(Path.Combine(stagedPkg, "AtriumIndexer.exe"), "");
         File.WriteAllText(Path.Combine(stagedPkg, "Settings", "Atrium.Settings.exe"), "");
         File.WriteAllText(Path.Combine(stagedPkg, "Settings", "Atrium.Settings.dll"), "");
         ReleaseValidation.SaveJsonAtomic(updState, new ReleaseInstaller.Prepared("v2.8.0", "2.8.0.0", stagedPkg));
         var validPrepared = ReleaseInstaller.ReadPreparedRecovering(curVer, updCache, updState, updWork, null, _ => nextVer);
         Require(validPrepared != null && validPrepared.Version == "2.8.0.0" && File.Exists(updState),
             "ReadPreparedRecovering must return valid prepared package untouched.");
+        string expectedMutex = @"Local\Atrium.Update.Result." +
+            Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(updCache.ToUpperInvariant())))[..16];
+        Require(ReleaseInstaller.CacheResultMutexName(updCache + Path.DirectorySeparatorChar) == expectedMutex,
+            "CacheResultMutexName must match Update.ps1 SHA-256 prefix over uppercase cache path.");
     }
     finally
     {
@@ -1907,6 +1935,7 @@ finally
         }
     }
 }
+await CoreClientConcurrencyTests.RunAsync();
 Console.WriteLine("Hardening regression checks passed.");
 
 internal partial class Program

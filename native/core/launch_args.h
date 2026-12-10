@@ -132,6 +132,14 @@ inline CoreLaunchOptions ParseCoreLaunchOptions(const std::vector<std::wstring>&
     return options;
 }
 
+inline bool IsValidSettingsPageId(std::wstring_view page)
+{
+    if (page.empty() || page.size() > 32)
+        return false;
+    return std::ranges::all_of(
+        page, [](wchar_t ch) { return (ch >= L'a' && ch <= L'z') || (ch >= L'A' && ch <= L'Z') || (ch >= L'0' && ch <= L'9') || ch == L'_' || ch == L'-'; });
+}
+
 inline std::wstring FormatSettingsLaunchArgs(const wchar_t* page, const std::wstring& devDataDirArgs)
 {
     std::wstring_view extra(devDataDirArgs);
@@ -140,7 +148,7 @@ inline std::wstring FormatSettingsLaunchArgs(const wchar_t* page, const std::wst
     while (!extra.empty() && extra.back() == L' ')
         extra.remove_suffix(1);
     std::wstring result;
-    if (page && *page) {
+    if (page && IsValidSettingsPageId(page)) {
         result = L"--page ";
         result += page;
     }
