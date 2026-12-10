@@ -73,23 +73,18 @@ template<class Panel, class OpenFn> void TogglePopup(Panel& panel, OpenFn open)
 
 std::optional<RECT> GenieIconTarget(HWND window)
 {
-    std::optional<RECT> icon;
+    std::vector<GenieBarCandidate> bars;
     ForBars([&](Bar& bar) {
-        if (icon || !bar.Visible())
+        if (!bar.Visible())
             return;
         for (const TaskItem& item : bar.Items())
             if (std::ranges::find(item.windows, window) != item.windows.end()) {
-                if (bar.Seen()) {
-                    icon = bar.EntryRect(item.key);
-                } else {
-                    const RECT r = bar.BarRect();
-                    const LONG cx = (r.left + r.right) / 2, cy = (r.top + r.bottom) / 2;
-                    icon = RECT{cx - 1, cy - 1, cx + 1, cy + 1};
-                }
+                const bool seen = bar.Seen();
+                bars.push_back({bar.Monitor(), true, seen, true, seen ? bar.EntryRect(item.key) : RECT{}, seen ? RECT{} : bar.BarRect()});
                 return;
             }
     });
-    return icon;
+    return SelectGenieTarget(bars, WindowDisplayMonitor(window));
 }
 
 // Games seen running join Stage Manager's exclusions (stageExcluded), so the settings app lists them.

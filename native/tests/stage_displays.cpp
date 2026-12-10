@@ -1,5 +1,6 @@
 #include "settings.h"
 #include "ui/stage_displays.h"
+#include "ui/stage_manager.h"
 
 #include <gtest/gtest.h>
 
@@ -206,4 +207,52 @@ TEST(StageDisplaysTest, PlanStageResumePreservesGroupsAndPromotesForegroundGroup
     EXPECT_EQ(resumeRecycled.toPark[0].hwnd, 201u);
     ASSERT_EQ(resumeRecycled.recent.size(), 1u);
     EXPECT_EQ(resumeRecycled.recent[0], (std::vector<std::wstring>{L"appB|1"}));
+}
+
+TEST(StageDisplaysTest, SelectStageMinimizeOwnerIsolatesByDisplay)
+{
+    auto* m1 = reinterpret_cast<HMONITOR>(static_cast<uintptr_t>(1));
+    auto* m2 = reinterpret_cast<HMONITOR>(static_cast<uintptr_t>(2));
+    using C = atrium::StageMinimizeCandidate;
+
+    const std::vector<C> both = {{m1, true, false, false, true, true, true}, {m2, true, false, false, true, true, true}};
+    EXPECT_EQ(atrium::SelectStageMinimizeOwner(both, m2), 1);
+    EXPECT_EQ(atrium::SelectStageMinimizeOwner(both, m1), 0);
+
+    // Stale parked_ on m1 after cross-display move: m2 adopts when minimizeToStrip is on, never m1; off -> Genie (-1).
+    const std::vector<C> staleParked = {{m1, true, true, false, true, false, true}, {m2, true, false, false, true, false, true}};
+    EXPECT_EQ(atrium::SelectStageMinimizeOwner(staleParked, m2), 1);
+    EXPECT_EQ(atrium::SelectStageMinimizeOwner(staleParked, m1), 0);
+    const std::vector<C> stripOff = {{m1, true, true, false, false, false, true}, {m2, true, false, false, false, false, true}};
+    EXPECT_EQ(atrium::SelectStageMinimizeOwner(stripOff, m2), -1);
+    EXPECT_EQ(atrium::SelectStageMinimizeOwner(stripOff, m1), 0);
+
+    // Excluded window on m2 and dock-minimized window remembered by no stage return -1.
+    const std::vector<C> excluded = {{m1, true, false, false, true, true, true}, {m2, true, false, false, true, false, false}};
+    EXPECT_EQ(atrium::SelectStageMinimizeOwner(excluded, m2), -1);
+    const std::vector<C> dockMin = {{m1, true, false, false, true, false, true}, {m2, true, false, false, true, false, true}};
+    EXPECT_EQ(atrium::SelectStageMinimizeOwner(dockMin, m2), -1);
+
+    // Desktop-only mode: m1 owns m1 windows, never m2 windows even with stale state.
+    const std::vector<C> desktop = {{m1, true, true, false, true, true, true}};
+    EXPECT_EQ(atrium::SelectStageMinimizeOwner(desktop, m1), 0);
+    EXPECT_EQ(atrium::SelectStageMinimizeOwner(desktop, m2), -1);
+    EXPECT_EQ(atrium::SelectStageMinimizeOwner(desktop, nullptr), -1);
+}
+
+// StageHost defers replacing stages while any scope is open (a COM call inside one pumps messages).
+TEST(StageDisplaysTest, BusyScopeNests)
+{
+    using Busy = atrium::StageManager::BusyScope;
+    EXPECT_FALSE(Busy::Any());
+    {
+        const Busy outer;
+        EXPECT_TRUE(Busy::Any());
+        {
+            const Busy inner;
+            EXPECT_TRUE(Busy::Any());
+        }
+        EXPECT_TRUE(Busy::Any());
+    }
+    EXPECT_FALSE(Busy::Any());
 }

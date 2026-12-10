@@ -43,11 +43,13 @@ public:
 
     void OnMinimized(HWND window);
     void OnMoveSize(HWND window, bool start);
+    void RunDeferredSync(); // a SyncDisplays that came while a stage was busy (its thread timer)
 
     std::function<void(HMONITOR)> onCoverSoon;
 
 private:
     bool Active() const { return enabled_ && !suspended_; }
+    int OwnerStageForMinimize(HWND window, HMONITOR monitor) const;
     void SyncHooks();
     void LoadFromDisk();
     void SaveToDisk();
@@ -80,6 +82,12 @@ private:
     std::optional<StageDisplaySavedState> legacyState_;
     std::wstring savedJson_;
     bool suppressSave_ = false;
+    struct DeferredSync {
+        std::vector<DisplayInfo> displays;
+        bool refresh = false;
+    };
+    std::optional<DeferredSync> deferredSync_;
+    UINT_PTR deferredTimer_ = 0;
 };
 
 } // namespace atrium

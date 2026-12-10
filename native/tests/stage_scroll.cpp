@@ -237,14 +237,15 @@ TEST(StageScrollTest, ParkAndAdoptDecisions)
     // Adopt / wait / drop decisions for stage windows.
     EXPECT_EQ(DecideStageAdopt(false, true, false, true, false, false), StageAdoptAction::Up) << "visible non-iconic on monitor stays up";
     EXPECT_EQ(DecideStageAdopt(false, true, false, false, true, false), StageAdoptAction::Drop) << "non-iconic moved off monitor is dropped";
-    EXPECT_EQ(DecideStageAdopt(false, true, true, false, true, false), StageAdoptAction::Adopt) << "minimized in up_ at -32000 off-monitor is adopted";
-    EXPECT_EQ(DecideStageAdopt(false, true, true, false, false, false), StageAdoptAction::Adopt) << "minimized stage window that missed up_ is adopted";
-    EXPECT_EQ(DecideStageAdopt(false, true, true, false, false, true), StageAdoptAction::Wait) << "minimized window still restoring waits";
+    EXPECT_EQ(DecideStageAdopt(false, true, true, true, true, false), StageAdoptAction::Adopt) << "minimized on managed monitor in up_ is adopted";
+    EXPECT_EQ(DecideStageAdopt(false, true, true, true, false, false), StageAdoptAction::Adopt) << "minimized stage window on managed monitor is adopted";
+    EXPECT_EQ(DecideStageAdopt(false, true, true, false, true, false), StageAdoptAction::Drop) << "minimized on another display is dropped";
+    EXPECT_EQ(DecideStageAdopt(false, true, true, true, false, true), StageAdoptAction::Wait) << "minimized window still restoring waits";
     EXPECT_TRUE(ShouldWaitStageRestore(true, 5000, 2000, true)) << "outbound strip flight keeps waiting beyond settle timeout";
     EXPECT_TRUE(ShouldWaitStageRestore(false, 0, 2000, true)) << "outbound strip flight waits even without prior restoring entry";
-    EXPECT_EQ(DecideStageAdopt(false, true, true, false, false, ShouldWaitStageRestore(true, 100, 2000, false)), StageAdoptAction::Wait)
+    EXPECT_EQ(DecideStageAdopt(false, true, true, true, false, ShouldWaitStageRestore(true, 100, 2000, false)), StageAdoptAction::Wait)
         << "post-flight restoring window within settle window waits";
-    EXPECT_EQ(DecideStageAdopt(false, true, true, false, false, ShouldWaitStageRestore(true, 2001, 2000, false)), StageAdoptAction::Adopt)
+    EXPECT_EQ(DecideStageAdopt(false, true, true, true, false, ShouldWaitStageRestore(true, 2001, 2000, false)), StageAdoptAction::Adopt)
         << "restoring window exceeding settle window after flight ends is adopted";
     EXPECT_FALSE(ShouldWaitStageRestore(false, 0, 2000, false)) << "inbound flight does not suppress adoption when not restoring";
     EXPECT_EQ(DecideStageAdopt(true, true, true, true, true, false), StageAdoptAction::Drop) << "already parked window is skipped";

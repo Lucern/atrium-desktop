@@ -14,16 +14,16 @@ namespace atrium {
 enum class StageAdoptAction { Up, Adopt, Wait, Drop };
 
 // Pure decision for a stage window during AdoptMinimized:
-// - non-iconic windows stay up only on the managed monitor;
-// - iconic windows on the stage are adopted (even if Win32 moved them to -32000 off-monitor or
-//   they missed up_), unless still restoring from an unpark without a picture.
+// - windows off the managed monitor (including iconic ones whose normal placement is on another
+//   display) are dropped so a stage never adopts another display's minimize;
+// - iconic windows on the managed monitor are adopted unless still restoring from an unpark.
 inline StageAdoptAction DecideStageAdopt(bool parked, bool visible, bool iconic, bool onMonitor, bool inUp, bool restoring)
 {
     (void)inUp;
-    if (parked || !visible)
+    if (parked || !visible || !onMonitor)
         return StageAdoptAction::Drop;
     if (!iconic)
-        return onMonitor ? StageAdoptAction::Up : StageAdoptAction::Drop;
+        return StageAdoptAction::Up;
     if (restoring)
         return StageAdoptAction::Wait;
     return StageAdoptAction::Adopt;

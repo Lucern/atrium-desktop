@@ -26,12 +26,34 @@
 #include <functional>
 #include <memory>
 #include <optional>
+#include <span>
 #include <string_view>
 #include <unordered_map>
 #include <utility>
 #include <vector>
 
 namespace atrium {
+
+struct GenieBarCandidate {
+    HMONITOR monitor = nullptr;
+    bool visible = false, seen = false, hasWindow = false;
+    RECT entryRect{}, barRect{};
+};
+
+// First visible bar on `windowMonitor` listing the window, else first visible bar listing it; hidden bars use their centre.
+inline std::optional<RECT> SelectGenieTarget(std::span<const GenieBarCandidate> bars, HMONITOR windowMonitor)
+{
+    auto ok = [](const GenieBarCandidate& b) { return b.visible && b.hasWindow; };
+    auto it = windowMonitor ? std::ranges::find_if(bars, [&](const GenieBarCandidate& b) { return ok(b) && b.monitor == windowMonitor; }) : bars.end();
+    if (it == bars.end())
+        it = std::ranges::find_if(bars, ok);
+    if (it == bars.end())
+        return std::nullopt;
+    if (it->seen)
+        return it->entryRect;
+    const LONG cx = (it->barRect.left + it->barRect.right) / 2, cy = (it->barRect.top + it->barRect.bottom) / 2;
+    return RECT{cx - 1, cy - 1, cx + 1, cy + 1};
+}
 
 // Rejects shell Chrome, tooltip, and helper window classes that must never be genie-minimized.
 inline bool IsProtectedGenieWindowClass(std::wstring_view className)

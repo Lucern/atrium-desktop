@@ -459,6 +459,8 @@ void StageManager::ReleaseMovedOffWindows()
     };
     for (const auto& [h, frame] : up_)
         collect(h);
+    for (const auto& [h, p] : parked_)
+        collect(h);
     for (const TaskItem& t : items_)
         if (HasKey(stage_, t.key))
             for (HWND h : t.windows)
@@ -470,7 +472,8 @@ void StageManager::ReleaseMovedOffWindows()
 void StageManager::ProcessOpenIntent()
 {
     Set opened, openedApps;
-    for (const TaskItem& t : items_) {
+    const std::vector<TaskItem> items = items_; // the virtual desktop check may let an Update replace items_
+    for (const TaskItem& t : items) {
         if (!openIntent_.Matches(AppKeyOf(t.key), GetTickCount64()))
             continue;
         for (HWND h : t.windows) {
@@ -553,6 +556,8 @@ void StageManager::Update(const std::vector<TaskItem>& items)
                 // it; the app's other windows stay up.
                 const std::wstring app = AppKeyOf(active->key);
                 const bool sameApp = std::ranges::any_of(stage_, [&](const std::wstring& k) { return AppKeyOf(k) == app; });
+                if (onWindowClaimed)
+                    onWindowClaimed(root);
                 Stage(sameApp ? Set{active->key} : SetOf(active->key), sameApp, root, false);
                 MoveBeside(root); // a window taking the stage over the strip moves beside it
             }
@@ -588,7 +593,8 @@ void StageManager::OpenInCurrentGroup(const std::wstring& app, const std::functi
     Update(tasks_.Snapshot(true)); // the menu's snapshot may already be out of date
     Set keys;
     HWND front = nullptr;
-    for (const TaskItem& t : items_)
+    const std::vector<TaskItem> items = items_; // the virtual desktop check may let an Update replace items_
+    for (const TaskItem& t : items)
         if (AppKeyOf(t.key) == app)
             for (HWND h : t.windows) {
                 BOOL here = TRUE;
@@ -612,7 +618,15 @@ void StageManager::OpenInCurrentGroup(const std::wstring& app, const std::functi
 // (a pick there brings it back, where it was).
 void StageManager::Minimized(HWND window)
 {
-    if (minimizeToStrip_ && Active() && (up_.contains(window) || InStage(window)) && AdoptMinimized())
+    if (!minimizeToStrip_ || !Active() || !OnMonitor(window, monitor_))
+        return;
+    if (!InStage(window)) {
+        auto it = std::ranges::find_if(items_, [window](const TaskItem& t) { return std::ranges::find(t.windows, window) != t.windows.end(); });
+        if (it == items_.end())
+            return;
+        stage_.push_back(it->key);
+    }
+    if (AdoptMinimized())
         Rebuild();
 }
 
@@ -727,6 +741,7 @@ bool StageManager::OnTimerMessage(WPARAM w)
 bool StageManager::Message(UINT m, WPARAM w, LPARAM l, LRESULT& result)
 {
     (void)result;
+    const BusyScope busy;
     POINT pt{GET_X_LPARAM(l), GET_Y_LPARAM(l)};
     switch (m) {
     case WM_STAGE_PICTURE: PictureTaken(); return true;
@@ -851,10 +866,10 @@ void StageManager::StepDrag(POINT screen)
     surface_.Invalidate();
 }
 
-void StageManager::FinishDrag(HWND window)
+bool StageManager::FinishDrag(HWND window)
 {
     if (window != dragWindow_)
-        return;
+        return false;
     const std::wstring key = dragKey_;
     const RECT startRect = dragStart_;
     CancelDrag();
@@ -862,16 +877,16 @@ void StageManager::FinishDrag(HWND window)
     POINT pt{};
     if (!Active() || !dragMerge_ || !IsWindow(window) || !IsWindowVisible(window) || IsIconic(window) || !GetWindowRect(window, &nowRect) ||
         EqualRect(&nowRect, &startRect) || (GetAsyncKeyState(VK_ESCAPE) & 0x8000) || !shown_ || !surface_.Visible() || !GetCursorPos(&pt))
-        return;
+        return false;
     const int hit = EntryAt(surface_.ScreenToContent(pt));
     if (hit < 0 || size_t(hit) >= entries_.size())
-        return;
+        return false;
     parked_.erase(window);
     Prune();
     Set nextStage = stage_;
     std::vector<Set> nextRecent = recent_;
     if (!StageMergeGroups(nextStage, nextRecent, excluded_, key, entries_[size_t(hit)].keys))
-        return;
+        return false;
     std::unordered_map<HWND, Pose> from;
     for (HWND w : entries_[size_t(hit)].windows)
         if (Pose pose; StripPose(w, pose))
@@ -891,6 +906,7 @@ void StageManager::FinishDrag(HWND window)
     }
     AdoptMinimized();
     Rebuild();
+    return true;
 }
 
 void StageManager::CancelDrag()

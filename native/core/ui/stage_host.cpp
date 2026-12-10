@@ -27,44 +27,81 @@ void CALLBACK OnStageWinEvent(HWINEVENTHOOK, DWORD event, HWND h, LONG object, L
         g_stageHost->OnMoveSize(h, event == EVENT_SYSTEM_MOVESIZESTART);
 }
 
+void CALLBACK OnDeferredSyncTimer(HWND, UINT, UINT_PTR id, DWORD)
+{
+    KillTimer(nullptr, id);
+    if (g_stageHost)
+        g_stageHost->RunDeferredSync();
+}
+
 } // namespace
 
-StageHost::StageHost(HINSTANCE instance, TaskModel& tasks) : instance_(instance), tasks_(tasks) { LoadFromDisk(); }
+StageHost::StageHost(HINSTANCE instance, TaskModel& tasks) : instance_(instance), tasks_(tasks)
+{
+    g_stageHost = this;
+    LoadFromDisk();
+}
 
 StageHost::~StageHost()
 {
     if (g_stageHost == this)
         g_stageHost = nullptr;
+    if (deferredTimer_)
+        KillTimer(nullptr, deferredTimer_);
     if (minimizeHook_)
         UnhookWinEvent(minimizeHook_);
     if (moveHook_)
         UnhookWinEvent(moveHook_);
 }
 
+int StageHost::OwnerStageForMinimize(HWND window, HMONITOR monitor) const
+{
+    if (!Active() || !window)
+        return -1;
+    std::vector<StageMinimizeCandidate> candidates;
+    candidates.reserve(stages_.size());
+    for (const auto& stage : stages_)
+        candidates.push_back(stage->MinimizeCandidate(window));
+    return SelectStageMinimizeOwner(candidates, monitor);
+}
+
 void StageHost::OnMinimized(HWND window)
 {
     if (!Active())
         return;
-    for (const auto& stage : stages_) {
-        if (stage->OwnsMinimize(window)) {
-            stage->Minimized(window);
-            return;
-        }
-    }
+    const StageManager::BusyScope busy;
+    const HMONITOR mon = WindowDisplayMonitor(window);
+    const int owner = OwnerStageForMinimize(window, mon);
+    for (const auto& stage : stages_)
+        if (mon && stage->Monitor() != mon)
+            stage->ReleaseWindow(window);
+    if (owner >= 0)
+        stages_[static_cast<size_t>(owner)]->Minimized(window);
 }
 
 void StageHost::OnMoveSize(HWND window, bool start)
 {
     if (!Active())
         return;
+    const StageManager::BusyScope busy;
+    bool merged = false;
     for (const auto& stage : stages_)
-        stage->MoveSize(window, start);
+        merged |= stage->MoveSize(window, start);
+    if (start || merged || stages_.size() <= 1 || !IsWindow(window) || !IsWindowVisible(window) || IsIconic(window))
+        return;
+    if (const HMONITOR mon = WindowDisplayMonitor(window)) {
+        for (const auto& stage : stages_)
+            if (stage->Monitor() != mon)
+                stage->ReleaseWindow(window);
+        if (auto it = std::ranges::find_if(stages_, [mon](const auto& s) { return s->Monitor() == mon; }); it != stages_.end())
+            (*it)->Update(tasks_.Snapshot(true));
+    }
 }
 
 void StageHost::SyncHooks()
 {
     const bool wantMin = Active() && minimizeToStrip_;
-    const bool wantMove = Active() && dragMerge_;
+    const bool wantMove = Active() && (dragMerge_ || stages_.size() > 1);
     if (wantMin && !minimizeHook_) {
         g_stageHost = this;
         minimizeHook_ = SetWinEventHook(EVENT_SYSTEM_MINIMIZESTART, EVENT_SYSTEM_MINIMIZESTART, nullptr, OnStageWinEvent, 0, 0,
@@ -191,6 +228,7 @@ void StageHost::ApplySettings(const Settings& s, const std::vector<DisplayInfo>&
     suspended_ = suspended;
     SyncHooks();
     if (suspended_) {
+        const StageManager::BusyScope busy;
         for (const auto& stage : stages_) {
             ApplyParamsToStage(*stage, stage->OnRight());
             stage->SetSuspended(true);
@@ -215,6 +253,13 @@ void StageHost::SyncDisplays(const std::vector<DisplayInfo>& displays, bool refr
 {
     if (suspended_)
         return;
+    if (StageManager::BusyScope::Any()) { // a stage's call is on the stack: its stage must outlive it
+        deferredSync_ = DeferredSync{displays, refresh || (deferredSync_ && deferredSync_->refresh)};
+        if (!deferredTimer_)
+            deferredTimer_ = SetTimer(nullptr, 0, 0, OnDeferredSyncTimer);
+        return;
+    }
+    const StageManager::BusyScope busy;
     const std::vector<StageDisplayTarget> targets = ResolveStageDisplayTargets(displays, displayMode_, desktopDisplay_, onRight_, outerEdge_);
     const HMONITOR legacyMonitor = ResolveDisplay(displays, desktopDisplay_);
     // stages_ stays whole until the swap below: SetMonitor and a new stage's setup pump messages, and a
@@ -259,26 +304,36 @@ void StageHost::SyncDisplays(const std::vector<DisplayInfo>& displays, bool refr
     }
     stages_ = std::move(next);
     RetireStages(retired);
+    SyncHooks();
     if (topologyChanged && enabled_)
         Log(L"stage: managing %zu display(s) (%s)", stages_.size(), displayMode_.c_str());
+}
+
+void StageHost::RunDeferredSync()
+{
+    deferredTimer_ = 0;
+    if (!deferredSync_)
+        return;
+    const DeferredSync sync = std::move(*deferredSync_);
+    deferredSync_.reset();
+    SyncDisplays(sync.displays, sync.refresh);
 }
 
 void StageHost::SetBarEdge(BarEdge edge)
 {
     barEdge_ = edge;
+    const StageManager::BusyScope busy;
     for (const auto& stage : stages_)
         stage->SetBarEdge(edge);
 }
 
-bool StageHost::OwnsMinimize(HWND window) const
-{
-    return std::ranges::any_of(stages_, [window](const auto& s) { return s->OwnsMinimize(window); });
-}
+bool StageHost::OwnsMinimize(HWND window) const { return OwnerStageForMinimize(window, WindowDisplayMonitor(window)) >= 0; }
 
 void StageHost::Update(const std::vector<TaskItem>& items)
 {
     if (!Active())
         return;
+    const StageManager::BusyScope busy;
     for (const auto& stage : stages_)
         stage->Update(items);
 }
@@ -287,6 +342,7 @@ void StageHost::OpenInCurrentGroup(const std::wstring& app, const std::function<
 {
     if (!Active() || app.empty() || Excluded(app))
         return;
+    const StageManager::BusyScope busy;
     StageManager* picked = nullptr;
     if (targetMonitor) {
         for (const auto& stage : stages_) {
@@ -318,6 +374,7 @@ int StageHost::StageSideOnMonitor(HMONITOR monitor) const
 
 void StageHost::RestoreAll()
 {
+    const StageManager::BusyScope busy;
     suppressSave_ = true;
     for (const auto& stage : stages_)
         stage->RestoreAll();

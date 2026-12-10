@@ -10,6 +10,7 @@
 #include <algorithm>
 #include <cstdint>
 #include <optional>
+#include <span>
 #include <string>
 #include <unordered_map>
 #include <unordered_set>
@@ -97,6 +98,56 @@ inline std::vector<StageDisplayTarget> ResolveStageDisplayTargets(const std::vec
 inline bool IsDesktopStowOnMonitor(HMONITOR stageMonitor, HMONITOR activeDesktopMonitor)
 {
     return stageMonitor != nullptr && stageMonitor == activeDesktopMonitor;
+}
+
+// Resolves a window's display even while minimized at (-32000, -32000) via rcNormalPosition.
+inline HMONITOR WindowDisplayMonitor(HWND window)
+{
+    if (!window)
+        return nullptr;
+    if (!IsIconic(window))
+        if (HMONITOR m = MonitorFromWindow(window, MONITOR_DEFAULTTONULL))
+            return m;
+    WINDOWPLACEMENT wp{sizeof(wp)};
+    if (GetWindowPlacement(window, &wp)) {
+        RECT r = wp.rcNormalPosition;
+        if (!(GetWindowLongPtrW(window, GWL_EXSTYLE) & WS_EX_TOOLWINDOW)) {
+            MONITORINFO mi{sizeof(mi)};
+            if (GetMonitorInfoW(MonitorFromPoint(POINT{0, 0}, MONITOR_DEFAULTTOPRIMARY), &mi))
+                OffsetRect(&r, mi.rcWork.left - mi.rcMonitor.left, mi.rcWork.top - mi.rcMonitor.top);
+        }
+        if (r.right > r.left && r.bottom > r.top)
+            return MonitorFromRect(&r, MONITOR_DEFAULTTONEAREST);
+    }
+    return MonitorFromWindow(window, MONITOR_DEFAULTTONEAREST);
+}
+
+struct StageMinimizeCandidate {
+    HMONITOR monitor = nullptr;
+    bool active = false, parked = false, flying = false, minimizeToStrip = false, inStageOrUp = false, manageable = false;
+};
+
+// Picks the stage on `windowMonitor` owning a minimize, or -1 if none (never another display's stage).
+inline int SelectStageMinimizeOwner(std::span<const StageMinimizeCandidate> stages, HMONITOR windowMonitor)
+{
+    if (!windowMonitor)
+        return -1;
+    bool elsewhere = false;
+    int fallback = -1;
+    for (size_t i = 0; i < stages.size(); ++i) {
+        const StageMinimizeCandidate& s = stages[i];
+        if (!s.active || !s.monitor)
+            continue;
+        if (s.monitor == windowMonitor) {
+            if (s.parked || s.flying || (s.minimizeToStrip && s.inStageOrUp))
+                return static_cast<int>(i);
+            if (fallback < 0 && s.minimizeToStrip && s.manageable)
+                fallback = static_cast<int>(i);
+        } else if (s.inStageOrUp || s.parked) {
+            elsewhere = true;
+        }
+    }
+    return elsewhere ? fallback : -1;
 }
 
 inline StageDisplaySavedState ParseSingleStageState(const winrt::Windows::Data::Json::JsonObject& root)

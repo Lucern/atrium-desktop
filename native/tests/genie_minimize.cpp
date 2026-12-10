@@ -331,4 +331,29 @@ TEST(GenieMinimizeTest, TickHardwareFlightsPrunesBeforeReentrantCallback)
     genie.SetHardwareHost(nullptr);
 }
 
+TEST(GenieMinimizeTest, SelectGenieTargetPrefersWindowDisplayAndKeepsHiddenCenter)
+{
+    auto* m1 = reinterpret_cast<HMONITOR>(static_cast<uintptr_t>(1));
+    auto* m2 = reinterpret_cast<HMONITOR>(static_cast<uintptr_t>(2));
+    auto* m3 = reinterpret_cast<HMONITOR>(static_cast<uintptr_t>(3));
+    const RECT icon1{100, 1020, 148, 1068}, bar1{20, 1012, 620, 1076}, center1{319, 1043, 321, 1045};
+    const RECT icon2{2020, 1020, 2068, 1068}, bar2{1940, 1012, 2540, 1076}, center2{2239, 1043, 2241, 1045};
+    auto eq = [](const std::optional<RECT>& got, const RECT& want) { return got.has_value() && EqualRect(&*got, &want) != FALSE; };
+
+    const std::array bothSeen{GenieBarCandidate{m1, true, true, true, icon1, bar1}, GenieBarCandidate{m2, true, true, true, icon2, bar2}};
+    EXPECT_TRUE(eq(SelectGenieTarget(bothSeen, m2), icon2));
+    EXPECT_TRUE(eq(SelectGenieTarget(bothSeen, m3), icon1));
+    EXPECT_TRUE(eq(SelectGenieTarget(bothSeen, nullptr), icon1));
+
+    const std::array hiddenOnM2{GenieBarCandidate{m1, true, true, true, icon1, bar1}, GenieBarCandidate{m2, true, false, true, icon2, bar2}};
+    EXPECT_TRUE(eq(SelectGenieTarget(hiddenOnM2, m2), center2));
+
+    const std::array m2NotListing{GenieBarCandidate{m1, true, false, true, icon1, bar1}, GenieBarCandidate{m2, true, true, false, icon2, bar2},
+                                  GenieBarCandidate{m2, false, true, true, icon2, bar2}};
+    EXPECT_TRUE(eq(SelectGenieTarget(m2NotListing, m2), center1));
+
+    const std::array none{GenieBarCandidate{m1, false, true, true, icon1, bar1}, GenieBarCandidate{m2, true, true, false, icon2, bar2}};
+    EXPECT_FALSE(SelectGenieTarget(none, m2).has_value());
+}
+
 } // namespace

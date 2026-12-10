@@ -92,16 +92,27 @@ std::vector<StageManager::Entry> StageManager::BuildStripEntries() const
     std::vector<Entry> next;
     if (!Active())
         return next;
-    for (const Set& set : recent_) {
-        std::vector<std::pair<uint64_t, HWND>> mine;
-        for (const auto& [h, p] : parked_) {
-            if (!HasKey(set, p.key) || !IsWindow(h))
-                continue;
-            BOOL here = TRUE; // windows put away on another virtual desktop wait there
-            if (desktops_ && SUCCEEDED(desktops_->IsWindowOnCurrentVirtualDesktop(h, &here)) && !here)
-                continue;
-            mine.emplace_back(p.seq, h);
-        }
+    // Copied first: the virtual desktop check is a cross-process COM call, and the messages it lets in
+    // may change parked_ and recent_.
+    struct ParkedWindow {
+        HWND h;
+        std::wstring key;
+        uint64_t seq;
+    };
+    std::vector<ParkedWindow> parked;
+    for (const auto& [h, p] : parked_)
+        if (IsWindow(h))
+            parked.push_back({h, p.key, p.seq});
+    std::erase_if(parked, [&](const ParkedWindow& w) {
+        BOOL here = TRUE; // windows put away on another virtual desktop wait there
+        return desktops_ && SUCCEEDED(desktops_->IsWindowOnCurrentVirtualDesktop(w.h, &here)) && !here;
+    });
+    const std::vector<Set> recent = recent_;
+    for (const Set& set : recent) {
+        std::vector<std::pair<uint64_t, const ParkedWindow*>> mine;
+        for (const ParkedWindow& w : parked)
+            if (HasKey(set, w.key))
+                mine.emplace_back(w.seq, &w);
         if (mine.empty())
             continue;
         std::ranges::sort(std::ranges::reverse_view(mine)); // most recent first
@@ -110,15 +121,15 @@ std::vector<StageManager::Entry> StageManager::BuildStripEntries() const
         std::ranges::stable_sort(e.keys, [&](const std::wstring& a, const std::wstring& b) {
             auto newest = [&](const std::wstring& k) {
                 uint64_t n = 0;
-                for (const auto& [seq, h] : mine)
-                    if (parked_.at(h).key == k)
+                for (const auto& [seq, w] : mine)
+                    if (w->key == k)
                         n = std::max(n, seq);
                 return n;
             };
             return newest(a) > newest(b);
         });
         for (size_t i = 0; i < mine.size() && i < kStack; ++i)
-            e.windows.push_back(mine[i].second);
+            e.windows.push_back(mine[i].second->h);
         next.push_back(std::move(e));
     }
     return next;
@@ -350,7 +361,9 @@ bool StageManager::NeedsAdopt(ULONGLONG now) const
 {
     if (!minimizeToStrip_)
         return false;
-    if (std::ranges::any_of(up_, [this, now](const auto& u) { return !parked_.contains(u.first) && IsIconic(u.first) && !IsRestoring(u.first, now); }))
+    if (std::ranges::any_of(up_, [this, now](const auto& u) {
+            return !parked_.contains(u.first) && IsIconic(u.first) && OnMonitor(u.first, monitor_) && !IsRestoring(u.first, now);
+        }))
         return true;
     for (const TaskItem& t : items_) {
         if (!HasKey(stage_, t.key))
@@ -359,7 +372,7 @@ bool StageManager::NeedsAdopt(ULONGLONG now) const
             if (parked_.contains(h) || !IsWindowVisible(h))
                 continue;
             if (IsIconic(h)) {
-                if (!IsRestoring(h, now))
+                if (OnMonitor(h, monitor_) && !IsRestoring(h, now))
                     return true;
             } else if (!up_.contains(h) && OnMonitor(h, monitor_)) {
                 return true;
