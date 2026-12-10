@@ -492,4 +492,111 @@ void MenuBar::UpdateHoverTip()
     ShowHoverTip();
 }
 
+void MenuBar::SetStatus(const SystemStatus& status)
+{
+    if (status == status_)
+        return;
+    status_ = status;
+    if (on_) {
+        Layout();
+        surface_.Invalidate();
+    }
+}
+
+void MenuBar::SetIme(const std::wstring& glyph)
+{
+    if (glyph == ime_)
+        return;
+    ime_ = glyph;
+    if (on_) {
+        Layout();
+        surface_.Invalidate();
+    }
+}
+
+void MenuBar::SetMusic(std::shared_ptr<MusicFeed> feed, bool shown, std::wstring tip)
+{
+    const bool relayout = shown != musicShown_;
+    musicFeed_ = std::move(feed);
+    musicShown_ = shown;
+    musicTip_ = std::move(tip);
+    if (!on_)
+        return;
+    if (relayout)
+        Layout();
+    UpdateHoverTip();
+    surface_.Invalidate();
+}
+
+void MenuBar::WakeMusic()
+{
+    if (on_ && musicShown_ && Shows(L"nowplaying"))
+        surface_.Invalidate();
+}
+
+bool MenuBar::Shows(const wchar_t* id) const { return std::ranges::find(shownItems_, id) != shownItems_.end(); }
+
+void MenuBar::SetWeather(const Weather& weather)
+{
+    weather_ = weather;
+    if (on_) {
+        Layout();
+        surface_.Invalidate();
+    }
+}
+
+void MenuBar::SetRadio(bool btPresent, bool btOn)
+{
+    if (btPresent_ == btPresent && btOn_ == btOn)
+        return;
+    btPresent_ = btPresent;
+    btOn_ = btOn;
+    if (on_) {
+        Layout();
+        surface_.Invalidate();
+    }
+}
+
+// A right-hand entry: its panel opens below it.
+void MenuBar::Press(int index)
+{
+    if (index < 0 || size_t(index) >= items_.size())
+        return;
+    const std::wstring key = items_[size_t(index)].key;
+    const RECT anchor = EntryRect(key);
+    if (key.starts_with(L"#app:")) { // its tray icon's click when it has one, as in the tray; else the app
+        const size_t slot = std::stoul(key.substr(5));
+        if (const auto tray = TrayForSlot(slot); tray && onTrayClick) {
+            onTrayClick(*tray, anchor, false);
+            return;
+        }
+        const size_t appIdx = slot < appSlots_.size() ? appSlots_[slot].appIndex : slot;
+        if (appIdx < apps_.size() && onApp)
+            onApp(apps_[appIdx]);
+    } else if (key == L"#atrium" && onAtrium)
+        onAtrium();
+    else if (key == L"#settings" && onSettings)
+        onSettings();
+    else if (key == L"#files" && onFiles)
+        onFiles();
+    else if (key == L"#clock" && onClock)
+        onClock(anchor, rect_);
+    else if (key == L"#network" && onWifi)
+        onWifi(anchor, rect_);
+    else if (key == L"#bluetooth" && onBluetooth)
+        onBluetooth(anchor, rect_);
+    else if (key == L"#control" && onControl)
+        onControl(anchor, rect_);
+    else if (key == L"#tray" && onTray)
+        onTray(anchor, rect_);
+    else if (key == L"#nowplaying" && onNowPlaying)
+        onNowPlaying(anchor, rect_);
+    else if (key == L"#spotlight" && onSpotlight)
+        onSpotlight();
+    else if (key == L"#weather" && onWeather)
+        onWeather(anchor, rect_);
+    else if (key == L"#ime" && onIme)
+        onIme();
+}
+
 } // namespace atrium

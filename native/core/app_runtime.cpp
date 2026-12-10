@@ -125,8 +125,7 @@ void OnTasksChanged()
         g_app.stage->Update(all);
     if (g_app.trayPanel)
         g_app.trayPanel->SetAttention(all);
-    if (g_app.menuBar)
-        g_app.menuBar->TrayChanged(); // the kept apps' tray icons wait for attention as the tray's do
+    ForMenuBars([](MenuBar& bar) { bar.TrayChanged(); }); // the kept apps' tray icons wait for attention as the tray's do
     const double t1 = ClockMs();
     const auto items = BarItems(&all);
     const double t2 = ClockMs();
@@ -712,6 +711,8 @@ void ShutdownApp(HANDLE mutex, std::thread& startupThread)
     }
     g_app.winKey.reset(), g_app.imeWatcher.reset(), g_app.status.reset();
     g_app.preview->Close();
+    g_app.activeMenuBar = nullptr;
+    g_app.secondaryMenuBars.clear();
     g_app.menuBar.reset();
     std::vector<Bar*> stopBars;
     ForBars([&](Bar& bar) {

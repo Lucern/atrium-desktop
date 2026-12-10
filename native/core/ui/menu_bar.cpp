@@ -26,7 +26,8 @@ constexpr UINT kPointerMs = 50, kRemoveRetryMs = 1000, kStackMs = 1000;
 constexpr ULONGLONG kLeaveMs = 450;
 constexpr DWORD kRadioEveryMs = 20000; // Bluetooth turned on or off elsewhere shows within this
 
-MenuBar* g_menuBar = nullptr; // the WinEvent callback's
+std::vector<MenuBar*> g_menuBars; // all live menu bars (UI thread)
+HWINEVENTHOOK g_foregroundHooks[2]{}; // shared foreground/move-size hooks across every menu bar
 
 UINT AppBarNotice()
 {
@@ -56,9 +57,12 @@ bool AllowRaise(std::map<HWND, std::pair<int, ULONGLONG>>& raises, HWND target)
 
 } // namespace
 
-MenuBar::MenuBar(HINSTANCE instance) : surface_(instance, L"Atrium Menu Bar", false, 0)
+MenuBar::MenuBar(HINSTANCE instance, std::wstring display, bool ownsSources)
+    : surface_(instance, L"Atrium Menu Bar", false, 0),
+      displayOverride_(std::move(display)),
+      ownsSources_(ownsSources)
 {
-    g_menuBar = this;
+    g_menuBars.push_back(this);
     DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED, __uuidof(IDWriteFactory), reinterpret_cast<IUnknown**>(dwrite_.put()));
     surface_.SetGlassless(true);
     surface_.SetRadius(0);
@@ -85,6 +89,9 @@ MenuBar::MenuBar(HINSTANCE instance) : surface_(instance, L"Atrium Menu Bar", fa
 
 MenuBar::~MenuBar()
 {
+    on_ = false;
+    std::erase(g_menuBars, this);
+    SyncForegroundHooks();
     if (surface_.Hwnd() && GetCapture() == surface_.Hwnd())
         ReleaseCapture();
     HideHoverTip();
@@ -92,20 +99,34 @@ MenuBar::~MenuBar()
     StopRadios();
     StopIconThread();
     weatherSource_.reset();
-    UnhookEvents();
     UpdateAppBar(false);
-    if (g_menuBar == this)
-        g_menuBar = nullptr;
 }
 
-void MenuBar::UnhookEvents()
+void MenuBar::SyncForegroundHooks()
 {
-    for (HWINEVENTHOOK& h : hooks_) {
+    const bool anyOn = std::ranges::any_of(g_menuBars, [](const MenuBar* bar) { return bar->on_; });
+    if (anyOn) {
+        const DWORD evs[] = {EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_MOVESIZEEND};
+        for (int i = 0; i < 2; ++i)
+            if (!g_foregroundHooks[i])
+                g_foregroundHooks[i] =
+                    SetWinEventHook(evs[i], evs[i], nullptr, &MenuBar::ForegroundEvent, 0, 0, WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS);
+        return;
+    }
+    for (HWINEVENTHOOK& h : g_foregroundHooks) {
         if (h) {
             UnhookWinEvent(h);
             h = nullptr;
         }
     }
+}
+
+bool MenuBar::SetDisplayOverride(std::wstring display)
+{
+    if (display == displayOverride_)
+        return false;
+    displayOverride_ = std::move(display);
+    return true;
 }
 
 void MenuBar::Apply(bool on, MenuBarStyle style, const std::vector<std::wstring>& items, const std::vector<PinnedApp>& apps)
@@ -144,9 +165,7 @@ void MenuBar::Apply(bool on, MenuBarStyle style, const std::vector<std::wstring>
         appBarRemovePending_ = false;
         appBarRemoveRetries_ = 0;
         // A full-screen app coming to the front: the bar steps aside (UpdateShown).
-        const DWORD evs[] = {EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_MOVESIZEEND};
-        for (int i = 0; i < 2; ++i)
-            hooks_[i] = SetWinEventHook(evs[i], evs[i], nullptr, &MenuBar::ForegroundEvent, 0, 0, WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS);
+        SyncForegroundHooks();
         clock_ = Clock();
         UpdateSources();
         Place();
@@ -158,7 +177,7 @@ void MenuBar::Apply(bool on, MenuBarStyle style, const std::vector<std::wstring>
                                                   L"light");
         return;
     }
-    UnhookEvents();
+    SyncForegroundHooks();
     KillTimer(surface_.Hwnd(), kClockTimer);
     KillTimer(surface_.Hwnd(), kStackTimer);
     KillTimer(surface_.Hwnd(), kPointerTimer);
@@ -180,36 +199,18 @@ void MenuBar::Apply(bool on, MenuBarStyle style, const std::vector<std::wstring>
     Log(L"menubar: off");
 }
 
-void MenuBar::SetMusic(std::shared_ptr<MusicFeed> feed, bool shown, std::wstring tip)
-{
-    const bool relayout = shown != musicShown_;
-    musicFeed_ = std::move(feed);
-    musicShown_ = shown;
-    musicTip_ = std::move(tip);
-    if (!on_)
-        return;
-    if (relayout)
-        Layout();
-    UpdateHoverTip();
-    surface_.Invalidate();
-}
-
-void MenuBar::WakeMusic()
-{
-    if (on_ && musicShown_ && Shows(L"nowplaying"))
-        surface_.Invalidate();
-}
-
-bool MenuBar::Shows(const wchar_t* id) const { return std::ranges::find(shownItems_, id) != shownItems_.end(); }
-
-// The forecast is fetched, and the radios read, only while the bar shows their entries.
+// The forecast is fetched, and the radios read, only while the owning bar shows their entries.
 void MenuBar::UpdateSources()
 {
+    if (!ownsSources_)
+        return;
     const bool weather = on_ && Shows(L"weather");
     if (weather && !weatherSource_) {
         weatherSource_ = std::make_unique<WeatherSource>(surface_.Hwnd(), kMsgWeather);
         weatherSource_->SetLocation(weatherLocation_);
         weather_ = weatherSource_->Latest(); // the last one kept, until the first fetch
+        if (onWeatherChanged)
+            onWeatherChanged(weather_);
         weatherSource_->SetActive(true);
     } else if (!weather && weatherSource_) {
         weatherSource_.reset();
@@ -335,28 +336,6 @@ void MenuBar::OnTaskbarCreated()
     Place(true);
 }
 
-void MenuBar::SetStatus(const SystemStatus& status)
-{
-    if (status == status_)
-        return;
-    status_ = status;
-    if (on_) {
-        Layout();
-        surface_.Invalidate();
-    }
-}
-
-void MenuBar::SetIme(const std::wstring& glyph)
-{
-    if (glyph == ime_)
-        return;
-    ime_ = glyph;
-    if (on_) {
-        Layout();
-        surface_.Invalidate();
-    }
-}
-
 void MenuBar::WeatherChanged()
 {
     if (weatherSource_)
@@ -377,6 +356,8 @@ void MenuBar::SetWeatherLocation(const WeatherLocationOverride& location)
     if (weatherSource_) {
         weatherSource_->SetLocation(weatherLocation_);
         weather_ = weatherSource_->Latest();
+        if (onWeatherChanged)
+            onWeatherChanged(weather_);
         if (on_) {
             Layout();
             surface_.Invalidate();
@@ -398,20 +379,49 @@ void MenuBar::ReloadLanguage()
 
 void CALLBACK MenuBar::ForegroundEvent(HWINEVENTHOOK, DWORD, HWND, LONG idObject, LONG, DWORD, DWORD)
 {
-    if (g_menuBar && idObject == OBJID_WINDOW && g_menuBar->on_) {
-        g_menuBar->UpdateShown();
-        g_menuBar->GuardStacking();
+    if (idObject != OBJID_WINDOW)
+        return;
+    const std::vector<MenuBar*> bars = g_menuBars;
+    for (MenuBar* bar : bars) {
+        if (std::ranges::find(g_menuBars, bar) != g_menuBars.end() && bar->on_) {
+            bar->UpdateShown();
+            bar->GuardStacking();
+        }
     }
+}
+
+HMONITOR MenuBar::ResolveMonitor(MONITORINFO& mi) const
+{
+    auto valid = [&](HMONITOR m) {
+        mi = {sizeof(mi)};
+        return m && GetMonitorInfoW(m, &mi) && !IsRectEmpty(&mi.rcMonitor);
+    };
+    if (!displayOverride_.empty()) {
+        const auto displays = ConnectedDisplays();
+        const auto it = std::ranges::find_if(displays, [&](const DisplayInfo& d) { return d.id == displayOverride_; });
+        if (it != displays.end() && valid(it->monitor))
+            return it->monitor;
+        if (!ownsSources_)
+            return nullptr;
+    }
+    HMONITOR primary = MonitorFromPoint(POINT{0, 0}, MONITOR_DEFAULTTOPRIMARY);
+    return valid(primary) ? primary : nullptr;
 }
 
 void MenuBar::Place(bool reRegister)
 {
     if (!on_)
         return;
-    HMONITOR monitor = MonitorFromPoint(POINT{0, 0}, MONITOR_DEFAULTTOPRIMARY);
     MONITORINFO mi{sizeof(mi)};
-    if (!GetMonitorInfoW(monitor, &mi))
+    HMONITOR monitor = ResolveMonitor(mi);
+    if (!monitor) {
+        monitor_ = nullptr;
+        UpdateAppBar(false);
+        surface_.Hide(false);
+        shown_ = false;
         return;
+    }
+    const HMONITOR prevMonitor = monitor_;
     const float prevScale = scale_;
     monitor_ = monitor;
     scale_ = PopupScale(mi.rcMonitor);
@@ -422,7 +432,16 @@ void MenuBar::Place(bool reRegister)
         appIcons_.assign(apps_.size(), IconImage{});
         LoadAppIcons();
     }
-    UpdateAppBar(true, reRegister);
+    const bool monitorChanged = prevMonitor != nullptr && prevMonitor != monitor_;
+    if (monitorChanged) {
+        if (appBar_ || appBarEverAttempted_)
+            UpdateAppBar(false);
+        steppedAside_ = revealed_ = false;
+        edgeDwell_.Reset();
+        leftAt_ = 0;
+        KillTimer(surface_.Hwnd(), kPointerTimer);
+    }
+    UpdateAppBar(true, reRegister || monitorChanged);
     Layout();
     shown_ = false; // placed anew: UpdateShown shows it there
     UpdateShown();
@@ -785,6 +804,8 @@ bool MenuBar::HandleStateMessage(UINT m, WPARAM w, LPARAM l)
     }
     if (m == kMsgRadio && (btPresent_ != (w != 0) || btOn_ != (l != 0))) {
         btPresent_ = w != 0, btOn_ = l != 0;
+        if (onRadioChanged)
+            onRadioChanged(btPresent_, btOn_);
         if (on_) {
             Layout();
             surface_.Invalidate();
@@ -956,48 +977,6 @@ bool MenuBar::MouseMessage(UINT m, POINT pt)
     }
     default: return false;
     }
-}
-
-// A right-hand entry: its panel opens below it.
-void MenuBar::Press(int index)
-{
-    if (index < 0 || size_t(index) >= items_.size())
-        return;
-    const std::wstring key = items_[size_t(index)].key;
-    const RECT anchor = EntryRect(key);
-    if (key.starts_with(L"#app:")) { // its tray icon's click when it has one, as in the tray; else the app
-        const size_t slot = std::stoul(key.substr(5));
-        if (const auto tray = TrayForSlot(slot); tray && onTrayClick) {
-            onTrayClick(*tray, anchor, false);
-            return;
-        }
-        const size_t appIdx = slot < appSlots_.size() ? appSlots_[slot].appIndex : slot;
-        if (appIdx < apps_.size() && onApp)
-            onApp(apps_[appIdx]);
-    } else if (key == L"#atrium" && onAtrium)
-        onAtrium();
-    else if (key == L"#settings" && onSettings)
-        onSettings();
-    else if (key == L"#files" && onFiles)
-        onFiles();
-    else if (key == L"#clock" && onClock)
-        onClock(anchor, rect_);
-    else if (key == L"#network" && onWifi)
-        onWifi(anchor, rect_);
-    else if (key == L"#bluetooth" && onBluetooth)
-        onBluetooth(anchor, rect_);
-    else if (key == L"#control" && onControl)
-        onControl(anchor, rect_);
-    else if (key == L"#tray" && onTray)
-        onTray(anchor, rect_);
-    else if (key == L"#nowplaying" && onNowPlaying)
-        onNowPlaying(anchor, rect_);
-    else if (key == L"#spotlight" && onSpotlight)
-        onSpotlight();
-    else if (key == L"#weather" && onWeather)
-        onWeather(anchor, rect_);
-    else if (key == L"#ime" && onIme)
-        onIme();
 }
 
 } // namespace atrium

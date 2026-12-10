@@ -70,8 +70,7 @@ void ApplyImeSettings(const Settings& s)
         g_app.imeWatcher.reset();
         g_app.imeWatch.Reset();
         ForBars([](Bar& bar) { bar.SetIme(L""); });
-        if (g_app.menuBar)
-            g_app.menuBar->SetIme(L"");
+        ForMenuBars([](MenuBar& bar) { bar.SetIme(L""); });
         if (g_app.ime)
             g_app.ime->Cancel(); // a bubble already on screen goes with the setting, not when its life ends
     }
@@ -81,11 +80,11 @@ void ApplyImeSettings(const Settings& s)
         const std::wstring glyph = ImeGlyph(g_app.imeWatch.State());
         ForBars([&](Bar& bar) { bar.SetIme(glyph); });
     }
-    if (g_app.menuBar) {
-        if (!menuBarIme)
-            g_app.menuBar->SetIme(L"");
-        else if (!g_app.imeWatch.State().Empty())
-            g_app.menuBar->SetIme(ImeGlyph(g_app.imeWatch.State()));
+    if (!menuBarIme) {
+        ForMenuBars([](MenuBar& bar) { bar.SetIme(L""); });
+    } else if (!g_app.imeWatch.State().Empty()) {
+        const std::wstring glyph = ImeGlyph(g_app.imeWatch.State());
+        ForMenuBars([&](MenuBar& bar) { bar.SetIme(glyph); });
     }
 }
 
@@ -338,8 +337,7 @@ void ApplyEffectiveSettings(const Settings& s, bool refreshDisplays)
     if (SetLanguage(s.language)) {
         if (g_app.widgets)
             g_app.widgets->ReloadLanguage();
-        if (g_app.menuBar)
-            g_app.menuBar->ReloadLanguage();
+        ForMenuBars([](MenuBar& bar) { bar.ReloadLanguage(); });
     }
     ApplyImeSettings(s);
     const bool badgesChanged = g_app.displaySettings.barBadges != s.barBadges;
@@ -359,22 +357,6 @@ void ApplyEffectiveSettings(const Settings& s, bool refreshDisplays)
     g_app.tasks->SetShowRunning(s.showRunning);
     ApplyDesktopAndSystemSettings(s);
     SyncDisplayBars(s, refreshDisplays);
-    if (g_app.menuBar) {
-        WeatherLocationOverride weatherLoc;
-        weatherLoc.manual = s.widgetLocationMode == L"manual";
-        weatherLoc.country = s.widgetLocationCountry;
-        weatherLoc.region = s.widgetLocationRegion;
-        weatherLoc.city = s.widgetLocationCity;
-        double lat = 0, lon = 0;
-        if (ParseWeatherCoords(s.widgetLocationCoords, lat, lon)) {
-            weatherLoc.lat = lat;
-            weatherLoc.lon = lon;
-        }
-        g_app.menuBar->SetWeatherLocation(weatherLoc);
-        if (refreshDisplays)
-            g_app.menuBar->RefreshDisplays();
-        g_app.menuBar->Apply(s.menuBar, ParseMenuBarStyle(s.menuBarStyle), s.menuBarItems, s.menuBarApps);
-    }
     if (g_app.barOn != s.bar) {
         g_app.barOn = s.bar;
         if (!s.bar)
@@ -852,6 +834,8 @@ void SyncDisplayBars(const Settings& settings, bool refresh, bool workAreaOnly)
         bar.SetItems(items);
         bar.SetVisible(settings.bar);
     });
+    if (!workAreaOnly)
+        SyncMenuBars(settings, refresh);
     SyncDesktopBackdropPause();
     const BarEdge edge = ParseBarEdge(settings.barEdge);
     g_app.widgets->SetBarEdge(edge);

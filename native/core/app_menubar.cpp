@@ -29,15 +29,18 @@ namespace atrium {
 
 namespace {
 
-// A click on an entry while its panel is open closes it; the press that closed it must not open it again.
-template<class Panel, class OpenFn> void TogglePanel(Panel& panel, OpenFn open)
+// A click on an entry while its panel is open closes it; the press that closed it must not open it again on the same bar.
+template<class Panel, class OpenFn> void TogglePanel(Panel& panel, MenuBar& bar, OpenFn open)
 {
+    const bool sameBar = g_app.activeMenuBar == &bar;
     if (panel.Visible()) {
         panel.Close();
+        if (sameBar)
+            return;
+    } else if (sameBar && GetTickCount64() - panel.LastClosed() < 400) {
         return;
     }
-    if (GetTickCount64() - panel.LastClosed() < 400)
-        return;
+    g_app.activeMenuBar = &bar;
     open();
     g_app.notes->PanelsChanged();
 }
@@ -188,37 +191,26 @@ void PickAppsForSettings(uint64_t id, PickPurpose purpose)
 }
 
 // The menu bar (ui/menu_bar.h) wired to the host: Atrium opens the settings, and the entries open the
-// same panels as the bar's, below it.
-void InitializeMenuBar(HINSTANCE instance)
+// same panels as the bar's, below the clicked bar.
+void ConfigureMenuBar(MenuBar& bar)
 {
-    g_app.menuBar = std::make_unique<MenuBar>(instance);
-    MenuBar& bar = *g_app.menuBar;
-    auto control = [](ControlCenter::Panel panel) {
-        return [panel](RECT anchor, RECT strip) { TogglePanel(*g_app.control, [&] { g_app.control->Open(anchor, strip, panel); }); };
+    auto control = [&bar](ControlCenter::Panel panel) {
+        return [&bar, panel](RECT anchor, RECT strip) { TogglePanel(*g_app.control, bar, [&] { g_app.control->Open(anchor, strip, panel); }); };
     };
     bar.onControl = control(ControlCenter::Panel::All);
     bar.onWifi = control(ControlCenter::Panel::Wifi);
     bar.onBluetooth = control(ControlCenter::Panel::Bluetooth);
-    bar.onClock = [](RECT anchor, RECT strip) { TogglePanel(*g_app.calendar, [&] { g_app.calendar->Open(anchor, strip); }); };
-    // The bar's tray and now-playing entries: the same panel and card, below the menu bar.
-    bar.onTray = [](RECT anchor, RECT strip) {
+    bar.onClock = [&bar](RECT anchor, RECT strip) { TogglePanel(*g_app.calendar, bar, [&] { g_app.calendar->Open(anchor, strip); }); };
+    // The bar's tray and now-playing entries: the same panel and card, below the clicked menu bar.
+    bar.onTray = [&bar](RECT anchor, RECT strip) {
         if (g_app.trayPanel)
-            TogglePanel(*g_app.trayPanel, [&] { g_app.trayPanel->Open(anchor, strip, GetForegroundWindow()); });
+            TogglePanel(*g_app.trayPanel, bar, [&] { g_app.trayPanel->Open(anchor, strip, GetForegroundWindow()); });
     };
-    bar.onNowPlaying = [](RECT anchor, RECT strip) {
+    bar.onNowPlaying = [&bar](RECT anchor, RECT strip) {
+        g_app.activeMenuBar = &bar;
         if (g_app.extras)
             g_app.extras->ToggleNowPlaying(anchor, strip);
     };
-    if (g_app.extras)
-        g_app.extras->SetMenuMusic(
-            [](const std::shared_ptr<MusicFeed>& feed, bool shown, const std::wstring& tip) {
-                if (g_app.menuBar)
-                    g_app.menuBar->SetMusic(feed, shown, tip);
-            },
-            [] {
-                if (g_app.menuBar)
-                    g_app.menuBar->WakeMusic();
-            });
     bar.onAtrium = [] { OpenSettings(); }; // as macOS's apple menu opens the system's settings
     bar.onApp = OpenKeptApp;
     bar.appIdentity = KeptAppIdentity;
@@ -240,12 +232,23 @@ void InitializeMenuBar(HINSTANCE instance)
         ShellLaunchAsync(std::move(req));
     };
     // The weather's own page (the centre's glass), which opens Windows' Weather (MSN Weather) at its foot.
-    bar.onWeather = [](RECT anchor, RECT strip) {
-        g_app.control->SetWeather(g_app.menuBar->CurrentWeather());
-        TogglePanel(*g_app.control, [&] { g_app.control->Open(anchor, strip, ControlCenter::Panel::Weather); });
+    bar.onWeather = [&bar](RECT anchor, RECT strip) {
+        g_app.control->SetWeather(bar.CurrentWeather());
+        TogglePanel(*g_app.control, bar, [&] { g_app.control->Open(anchor, strip, ControlCenter::Panel::Weather); });
     };
-    bar.onWeatherChanged = [](const Weather& weather) { g_app.control->SetWeather(weather); };
-    bar.onSpotlight = [] {
+    if (bar.OwnsSources()) {
+        bar.onWeatherChanged = [](const Weather& weather) {
+            g_app.control->SetWeather(weather);
+            for (const auto& secondary : g_app.secondaryMenuBars)
+                secondary->SetWeather(weather);
+        };
+        bar.onRadioChanged = [](bool btPresent, bool btOn) {
+            for (const auto& secondary : g_app.secondaryMenuBars)
+                secondary->SetRadio(btPresent, btOn);
+        };
+    }
+    bar.onSpotlight = [&bar] {
+        g_app.activeMenuBar = &bar;
         if (g_app.extras)
             g_app.extras->ToggleSpotlight();
     };
@@ -256,12 +259,100 @@ void InitializeMenuBar(HINSTANCE instance)
         ShellLaunchAsync(std::move(req));
     };
     bar.onIme = ToggleIme;
-    bar.keepShown = [] {
-        return g_app.control->Visible() || g_app.calendar->Visible() ||
-               (g_app.trayPanel && (g_app.trayPanel->Visible() || g_app.trayPanel->MenuSessionActive())) || g_app.menu->Visible() ||
-               (g_app.extras && g_app.extras->AnyPopupVisible());
+    bar.keepShown = [&bar] {
+        return g_app.activeMenuBar == &bar && (g_app.control->Visible() || g_app.calendar->Visible() ||
+                                               (g_app.trayPanel && (g_app.trayPanel->Visible() || g_app.trayPanel->MenuSessionActive())) ||
+                                               g_app.menu->Visible() || (g_app.extras && g_app.extras->AnyPopupVisible()));
     };
-    bar.SetStatus(g_app.lastStatus);
+}
+
+void InitializeMenuBar(HINSTANCE instance)
+{
+    g_app.menuBar = std::make_unique<MenuBar>(instance, std::wstring{}, true);
+    ConfigureMenuBar(*g_app.menuBar);
+    if (g_app.extras)
+        g_app.extras->SetMenuMusic(
+            [](const std::shared_ptr<MusicFeed>& feed, bool shown, const std::wstring& tip) {
+                g_app.menuMusicFeed = feed;
+                g_app.menuMusicShown = shown;
+                g_app.menuMusicTip = tip;
+                ForMenuBars([&](MenuBar& bar) { bar.SetMusic(feed, shown, tip); });
+            },
+            [] { ForMenuBars([](MenuBar& bar) { bar.WakeMusic(); }); });
+    g_app.menuBar->SetStatus(g_app.lastStatus);
+}
+
+void SyncMenuBars(const Settings& settings, bool refresh)
+{
+    if (!g_app.menuBar)
+        return;
+    const std::vector<std::wstring> targets = ResolveMenuBarDisplays(settings.menuBar, CachedDisplays(), settings.dockDisplayMode, settings.dockDisplay);
+    const MenuBarStyle style = ParseMenuBarStyle(settings.menuBarStyle);
+    const bool on = settings.menuBar && !targets.empty();
+
+    WeatherLocationOverride weatherLoc;
+    weatherLoc.manual = settings.widgetLocationMode == L"manual";
+    weatherLoc.country = settings.widgetLocationCountry;
+    weatherLoc.region = settings.widgetLocationRegion;
+    weatherLoc.city = settings.widgetLocationCity;
+    double lat = 0, lon = 0;
+    if (ParseWeatherCoords(settings.widgetLocationCoords, lat, lon)) {
+        weatherLoc.lat = lat;
+        weatherLoc.lon = lon;
+    }
+
+    auto wantSecondary = [&](const std::wstring& id) {
+        return targets.size() > 1 && std::ranges::find(targets.begin() + 1, targets.end(), id) != targets.end();
+    };
+    bool closeActive = false;
+    std::vector<std::unique_ptr<MenuBar>> retired;
+    std::erase_if(g_app.secondaryMenuBars, [&](auto& bar) {
+        if (on && wantSecondary(bar->DisplayOverride()))
+            return false;
+        if (g_app.activeMenuBar == bar.get())
+            g_app.activeMenuBar = nullptr, closeActive = true;
+        retired.push_back(std::move(bar));
+        return true;
+    });
+    for (const auto& bar : retired)
+        bar->Apply(false, style, settings.menuBarItems, settings.menuBarApps);
+    retired.clear();
+    if (closeActive)
+        CloseBarPopups();
+
+    // Update the primary owner before creating new secondaries so a display handoff never overlaps AppBars.
+    const bool primaryChanged = !targets.empty() && g_app.menuBar->SetDisplayOverride(targets.front());
+    g_app.menuBar->SetWeatherLocation(weatherLoc);
+    if (refresh || primaryChanged)
+        g_app.menuBar->RefreshDisplays();
+    g_app.menuBar->Apply(on, style, settings.menuBarItems, settings.menuBarApps);
+    if (!on && g_app.activeMenuBar == g_app.menuBar.get())
+        g_app.activeMenuBar = nullptr;
+
+    if (on && targets.size() > 1) {
+        const std::wstring imeGlyph =
+            (MenuBarShowsIme(settings.menuBar, settings.menuBarItems) && !g_app.imeWatch.State().Empty()) ? ImeGlyph(g_app.imeWatch.State()) : std::wstring{};
+        for (size_t i = 1; i < targets.size(); ++i) {
+            const std::wstring& id = targets[i];
+            if (std::ranges::any_of(g_app.secondaryMenuBars, [&](const auto& bar) { return bar->DisplayOverride() == id; }))
+                continue;
+            auto bar = std::make_unique<MenuBar>(g_app.instance, id, false);
+            ConfigureMenuBar(*bar);
+            bar->SetStatus(g_app.lastStatus);
+            bar->SetIme(imeGlyph);
+            bar->SetWeather(g_app.menuBar->CurrentWeather());
+            bar->SetRadio(g_app.menuBar->BtPresent(), g_app.menuBar->BtOn());
+            if (g_app.menuMusicFeed)
+                bar->SetMusic(g_app.menuMusicFeed, g_app.menuMusicShown, g_app.menuMusicTip);
+            g_app.secondaryMenuBars.push_back(std::move(bar));
+        }
+    }
+    for (const auto& bar : g_app.secondaryMenuBars) {
+        bar->SetWeatherLocation(weatherLoc);
+        if (refresh)
+            bar->RefreshDisplays();
+        bar->Apply(on, style, settings.menuBarItems, settings.menuBarApps);
+    }
 }
 
 } // namespace atrium

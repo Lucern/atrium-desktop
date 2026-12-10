@@ -84,8 +84,7 @@ void OnImeSample(ImeWatcher::Sample& sample)
         return;
     const std::wstring glyph = ImeGlyph(shown);
     ForBars([&](Bar& bar) { bar.SetIme(glyph); });
-    if (g_app.menuBar)
-        g_app.menuBar->SetIme(glyph);
+    ForMenuBars([&](MenuBar& bar) { bar.SetIme(glyph); });
     if (changed) {
         Log(L"ime: %s (layout %08lX)", glyph.c_str(), shown.layout);
         ShowImeBubble(sample.foreground, shown);
@@ -465,8 +464,7 @@ void HandleStatusMessage(LPARAM l)
         return;
     ForBars([&](Bar& bar) { bar.SetStatus(*status); });
     g_app.control->SetStatus(*status), g_app.start->SetStatus(*status), g_app.widgets->SetStatus(*status);
-    if (g_app.menuBar)
-        g_app.menuBar->SetStatus(*status);
+    ForMenuBars([&](MenuBar& bar) { bar.SetStatus(*status); });
 }
 
 LRESULT HandleAddWidgetMessage(WPARAM w, LPARAM l)
@@ -521,8 +519,7 @@ void HandleTrayIconsMessage(HWND h, WPARAM w)
     }
     if (g_app.trayPanel)
         g_app.trayPanel->Refresh();
-    if (g_app.menuBar)
-        g_app.menuBar->TrayChanged();
+    ForMenuBars([](MenuBar& bar) { bar.TrayChanged(); });
     struct FlashingKey {
         std::wstring hostKey;
         DWORD pid = 0;
@@ -705,8 +702,6 @@ void HandleDisplayOrDpiMessage(HWND h)
     if (g_app.chrome)
         g_app.chrome->Enforce();
     SyncDisplayBars(g_app.displaySettings, true);
-    if (g_app.menuBar)
-        g_app.menuBar->RefreshDisplays();
     SetTimer(h, kDisplaySettleTimer, 2000, nullptr);
     UpdateDesktopMonitor(true);
 }
@@ -849,8 +844,7 @@ void HandleTaskbarCreated()
     if (g_app.widgets)
         g_app.widgets->OnShellRestart();
     ForBars([](Bar& bar) { bar.OnTaskbarCreated(); });
-    if (g_app.menuBar)
-        g_app.menuBar->OnTaskbarCreated();
+    ForMenuBars([](MenuBar& bar) { bar.OnTaskbarCreated(); });
 }
 
 bool HandleUiAndStatusMessage(HWND h, UINT m, WPARAM w, LPARAM l, LRESULT& result)

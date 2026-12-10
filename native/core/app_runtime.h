@@ -41,6 +41,7 @@ class ImeBubble;
 class ImeWatcher;
 class LifecycleServer;
 class MenuBar;
+struct MusicFeed;
 class NotificationListener;
 class Notifications;
 class SettingsServer;
@@ -129,7 +130,12 @@ struct AppState {
     std::unique_ptr<DesktopIconAvoider> desktopIcons; // desktopIconsAvoid; made when first turned on
     std::unique_ptr<SystemChrome> chrome;
     std::unique_ptr<GlassMenu> menu;
-    std::unique_ptr<MenuBar> menuBar; // the menu bar at the top of the main display (menuBar)
+    std::unique_ptr<MenuBar> menuBar; // the primary (or fixed) display's menu bar, owning shared weather/radio sources
+    std::vector<std::unique_ptr<MenuBar>> secondaryMenuBars;
+    MenuBar* activeMenuBar = nullptr; // the last menu bar that opened a popup
+    std::shared_ptr<MusicFeed> menuMusicFeed;
+    bool menuMusicShown = false;
+    std::wstring menuMusicTip;
     std::unique_ptr<WindowPreview> preview;
     std::unique_ptr<StageHost> stage;
     std::unique_ptr<GenieMinimize> genie;
@@ -171,6 +177,14 @@ template<class Action> void ForBars(const Action& action)
 {
     action(*g_app.bar);
     for (const auto& bar : g_app.secondaryBars)
+        action(*bar);
+}
+
+template<class Action> void ForMenuBars(const Action& action)
+{
+    if (g_app.menuBar)
+        action(*g_app.menuBar);
+    for (const auto& bar : g_app.secondaryMenuBars)
         action(*bar);
 }
 
@@ -227,7 +241,9 @@ void HandleAgentDragLeaveMessage(WPARAM w);
 void HandleAgentDropFilesMessage(LPARAM l);
 
 void InitializeSubsystems(HINSTANCE instance, Settings& settings);
-void InitializeMenuBar(HINSTANCE instance); // app_bars.cpp
+void InitializeMenuBar(HINSTANCE instance); // app_menubar.cpp
+void ConfigureMenuBar(MenuBar& bar);
+void SyncMenuBars(const Settings& settings, bool refresh = false);
 // The settings app asked Launchpad to choose apps (WM_ATRIUM_PICK_APPS); the answer goes to the server.
 void PickAppsForSettings(uint64_t id, PickPurpose purpose);
 void ShutdownApp(HANDLE mutex, std::thread& startupThread);

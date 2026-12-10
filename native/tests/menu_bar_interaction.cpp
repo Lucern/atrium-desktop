@@ -56,6 +56,10 @@ struct MenuBarTestAccess {
         bar.shownItems_ = items;
         bar.Layout();
     }
+
+    static bool HasWeatherSource(const MenuBar& bar) { return bar.weatherSource_ != nullptr; }
+    static bool HasRadioThread(const MenuBar& bar) { return bar.radioThread_.joinable(); }
+    static void CallUpdateSources(MenuBar& bar) { bar.UpdateSources(); }
 };
 
 namespace {
@@ -182,6 +186,54 @@ TEST(MenuBarInteractionTest, DestructorReleasesActiveCapture)
         ASSERT_EQ(GetCapture(), hwnd);
     }
     EXPECT_EQ(GetCapture(), nullptr);
+}
+
+TEST(MenuBarInteractionTest, ResolveMenuBarDisplaysMatchesDockDisplayMode)
+{
+    auto* m1 = reinterpret_cast<HMONITOR>(uintptr_t(1));
+    auto* m2 = reinterpret_cast<HMONITOR>(uintptr_t(2));
+    auto* m3 = reinterpret_cast<HMONITOR>(uintptr_t(3));
+    const std::vector<DisplayInfo> displays = {
+        {m2, L"sec-left", RECT{-1920, 0, 0, 1080}, RECT{-1920, 0, 0, 1040}, false},
+        {m1, L"primary", RECT{0, 0, 1920, 1080}, RECT{0, 0, 1920, 1040}, true},
+        {m3, L"sec-right", RECT{1920, 0, 3840, 1080}, RECT{1920, 0, 3840, 1040}, false},
+    };
+
+    EXPECT_TRUE(ResolveMenuBarDisplays(false, displays, L"all", L"").empty());
+    EXPECT_TRUE(ResolveMenuBarDisplays(true, {}, L"all", L"").empty());
+    EXPECT_EQ(ResolveMenuBarDisplays(true, displays, L"primary", L"sec-left"), (std::vector<std::wstring>{L"primary"}));
+    EXPECT_EQ(ResolveMenuBarDisplays(true, displays, L"fixed", L"sec-left"), (std::vector<std::wstring>{L"sec-left"}));
+    EXPECT_EQ(ResolveMenuBarDisplays(true, displays, L"fixed", L"unplugged"), (std::vector<std::wstring>{L"primary"}));
+    EXPECT_EQ(ResolveMenuBarDisplays(true, displays, L"fixed", L""), (std::vector<std::wstring>{L"primary"}));
+    EXPECT_EQ(ResolveMenuBarDisplays(true, displays, L"all", L""), (std::vector<std::wstring>{L"primary", L"sec-left", L"sec-right"}));
+    EXPECT_EQ(ResolveMenuBarDisplays(true, displays, L"follow", L""), (std::vector<std::wstring>{L"primary", L"sec-left", L"sec-right"}));
+
+    const std::vector<DisplayInfo> single = {displays[1]};
+    EXPECT_EQ(ResolveMenuBarDisplays(true, single, L"all", L""), (std::vector<std::wstring>{L"primary"}));
+    EXPECT_EQ(ResolveMenuBarDisplays(true, single, L"follow", L""), (std::vector<std::wstring>{L"primary"}));
+}
+
+TEST(MenuBarInteractionTest, SecondaryMenuBarSkipsSourcesAndAcceptsPushedReadings)
+{
+    MenuBar secondary(GetModuleHandleW(nullptr), L"sec-display", false);
+    EXPECT_EQ(secondary.DisplayOverride(), L"sec-display");
+    EXPECT_FALSE(secondary.OwnsSources());
+    MenuBarTestAccess::ConfigureHiddenLayout(secondary, {L"weather", L"bluetooth", L"clock"});
+    MenuBarTestAccess::CallUpdateSources(secondary);
+    EXPECT_FALSE(MenuBarTestAccess::HasWeatherSource(secondary));
+    EXPECT_FALSE(MenuBarTestAccess::HasRadioThread(secondary));
+
+    Weather w;
+    w.ok = true;
+    w.temp = 23.5f;
+    w.code = 1;
+    secondary.SetWeather(w);
+    EXPECT_TRUE(secondary.CurrentWeather().ok);
+    EXPECT_FLOAT_EQ(secondary.CurrentWeather().temp, 23.5f);
+
+    secondary.SetRadio(true, true);
+    EXPECT_TRUE(secondary.BtPresent());
+    EXPECT_TRUE(secondary.BtOn());
 }
 
 } // namespace atrium

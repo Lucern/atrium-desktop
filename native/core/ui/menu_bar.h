@@ -76,9 +76,38 @@ inline bool ConfirmMenuBarAppBarRemoval(bool delivered, UINT_PTR out, HWND curre
     return currentTray != nullptr && currentPid != 0 && ((regTray != nullptr && currentTray != regTray) || (regPid != 0 && currentPid != regPid));
 }
 
+// Pure display selection for the menu bar (follows dockDisplayMode; primary first when multiple).
+inline std::vector<std::wstring> ResolveMenuBarDisplays(bool menuBarOn, const std::vector<DisplayInfo>& displays, std::wstring_view dockDisplayMode,
+                                                        const std::wstring& dockDisplay)
+{
+    std::vector<std::wstring> out;
+    if (!menuBarOn || displays.empty())
+        return out;
+    auto primaryIt = std::ranges::find_if(displays, [](const DisplayInfo& d) { return d.primary; });
+    if (primaryIt == displays.end())
+        primaryIt = displays.begin();
+    if (dockDisplayMode == L"primary") {
+        out.push_back(primaryIt->id);
+        return out;
+    }
+    if (dockDisplayMode == L"fixed") {
+        auto it = std::ranges::find_if(displays, [&](const DisplayInfo& d) { return !dockDisplay.empty() && d.id == dockDisplay; });
+        if (it == displays.end())
+            it = primaryIt;
+        out.push_back(it->id);
+        return out;
+    }
+    out.reserve(displays.size());
+    out.push_back(primaryIt->id);
+    for (auto it = displays.begin(); it != displays.end(); ++it)
+        if (it != primaryIt)
+            out.push_back(it->id);
+    return out;
+}
+
 class MenuBar {
 public:
-    explicit MenuBar(HINSTANCE instance);
+    explicit MenuBar(HINSTANCE instance, std::wstring display = {}, bool ownsSources = true);
     ~MenuBar();
     MenuBar(const MenuBar&) = delete;
     MenuBar& operator=(const MenuBar&) = delete;
@@ -86,12 +115,20 @@ public:
     // On or off, its look, its entries (kMenuBarItems ids) and the apps kept on it. UI thread.
     void Apply(bool on, MenuBarStyle style, const std::vector<std::wstring>& items, const std::vector<PinnedApp>& apps);
     bool On() const { return on_; }
+    const std::wstring& DisplayOverride() const { return displayOverride_; }
+    bool SetDisplayOverride(std::wstring display);
+    HMONITOR Monitor() const { return monitor_; }
+    bool OwnsSources() const { return ownsSources_; }
     // Displays, scaling or the work area changed: placed again.
     void RefreshDisplays();
     void OnTaskbarCreated();
     void SetStatus(const SystemStatus& status);
     void SetIme(const std::wstring& glyph);
     void SetWeatherLocation(const WeatherLocationOverride& location);
+    void SetWeather(const Weather& weather);
+    void SetRadio(bool btPresent, bool btOn);
+    bool BtPresent() const { return btPresent_; }
+    bool BtOn() const { return btOn_; }
     // Now playing (ExtrasHost): whether a player's session shows the entry, its level, and the track.
     void SetMusic(std::shared_ptr<MusicFeed> feed, bool shown, std::wstring tip);
     void WakeMusic(); // the music started again: its bars move
@@ -106,6 +143,7 @@ public:
     // The weather the entry shows, and when it changes (the weather page follows it).
     const Weather& CurrentWeather() const { return weather_; }
     std::function<void(const Weather& weather)> onWeatherChanged;
+    std::function<void(bool btPresent, bool btOn)> onRadioChanged;
     std::function<void(const PinnedApp& app)> onApp; // a kept app: to its window, or started
     // A kept app's program (lower case; empty for a packaged app) and package family (lower case).
     std::function<std::pair<std::wstring, std::wstring>(const PinnedApp& app)> appIdentity;
@@ -143,6 +181,7 @@ private:
     static constexpr float kTipFontPx = 12, kTipPadX = 10, kTipPadY = 5, kTipMinH = 24, kTipRadius = 7;
 
     static void CALLBACK ForegroundEvent(HWINEVENTHOOK, DWORD, HWND, LONG idObject, LONG, DWORD, DWORD);
+    static void SyncForegroundHooks();
     bool Message(UINT m, WPARAM w, LPARAM l, LRESULT& result);
     bool HandleAppBarNotice(WPARAM w);
     bool HandleStateMessage(UINT m, WPARAM w, LPARAM l);
@@ -152,6 +191,7 @@ private:
     void Paint(Canvas& c);
     void PaintEntry(Canvas& c, const Item& it, D2D1_COLOR_F ink);
     void Layout();
+    HMONITOR ResolveMonitor(MONITORINFO& mi) const;
     void Place(bool reRegister = false);
     void UpdateShown();
     void UpdateFullscreenStepping();
@@ -164,7 +204,6 @@ private:
     };
     CoverScan ScanCoverAbove(bool scanAll = false) const;
     void GuardStacking();
-    void UnhookEvents();
     void UpdateAppBar(bool on, bool reRegister = false);
     void ApplyBackdrop();
     void UpdateSources(); // the weather and the radios are read while their entries show
@@ -190,6 +229,8 @@ private:
     bool Shows(const wchar_t* id) const;
 
     Surface surface_;
+    std::wstring displayOverride_;
+    bool ownsSources_ = true;
     bool on_ = false;
     bool shown_ = false; // on screen (not stepped aside for a full-screen app)
     bool steppedAside_ = false;
@@ -224,7 +265,6 @@ private:
     MusicBars musicBars_;
     double musicMs_ = 0; // the bars' last step (ClockMs)
     std::wstring clock_;
-    HWINEVENTHOOK hooks_[2]{};
     winrt::com_ptr<IDWriteFactory> dwrite_; // measuring the titles
     std::unique_ptr<WeatherSource> weatherSource_;
     Weather weather_;
