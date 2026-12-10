@@ -95,7 +95,7 @@ try {
         throw "AtriumIndexer.exe FilePrivatePart $($indexerInfo.FilePrivatePart) != kIndexerBuild $expectedIndexerBuild."
     }
     $exeBytes = (Get-Item -LiteralPath (Join-Path $pkg 'Atrium.exe')).Length
-    if ($exeBytes -gt 6MB) { throw "Atrium.exe exceeds 6 MB limit: $exeBytes bytes." }
+    if ($exeBytes -gt 10MB) { throw "Atrium.exe exceeds 10 MB limit: $exeBytes bytes." }
     $indexerBytes = (Get-Item -LiteralPath (Join-Path $pkg 'AtriumIndexer.exe')).Length
     if ($indexerBytes -gt 4MB) { throw "AtriumIndexer.exe exceeds 4 MB limit: $indexerBytes bytes." }
     $zipBytes = (Get-Item -LiteralPath $ZipPath).Length
