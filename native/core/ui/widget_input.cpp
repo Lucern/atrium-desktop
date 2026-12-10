@@ -1,5 +1,6 @@
 #include "ui/widget_internal.h"
 
+#include "clock.h"
 #include "localization.h"
 #include "log.h"
 #include "shell/media_session.h"
@@ -307,11 +308,10 @@ bool DesktopWidgets::OnMouseMove(Widget& w)
             w.shelfDragging = true;
         if (w.shelfDragging) {
             const POINT c = w.surface->ScreenToContent(p);
-            const D2D1_POINT_2F pt = D2D1::Point2F(float(c.x) / Scale(), float(c.y) / Scale());
-            const auto shown = world_.shelf ? ShelfVisibleItems(w.kind, w.content, *world_.shelf) : std::vector<size_t>{};
             w.content.dragPath = w.shelfDragPath;
-            w.content.dragAt = pt;
-            w.content.dragTarget = ShelfSlotAt(w.kind, w.size, w.content, shown.size(), pt);
+            w.content.dragAt = D2D1::Point2F(float(c.x) / Scale(), float(c.y) / Scale());
+            UpdateShelfTarget(w, ClockMs());
+            SetTimer(host_, kShelfDragTimer, 30, nullptr);
             w.surface->Invalidate();
         }
         return true;
@@ -365,10 +365,77 @@ void DesktopWidgets::FinishDrag(Widget& w)
     Log(L"widgets: %s moved to %d,%d", NameOf(w.kind), w.col, w.row);
 }
 
+// The gap a dragged icon would fill: the cell under the pointer, taken once the pointer rests there
+// (kShelfRestMs) as Launchpad does, so passing over icons does not shuffle them. Resting on the
+// grid's top or bottom rim turns a page (ShelfDragTick).
+void DesktopWidgets::UpdateShelfTarget(Widget& w, double now)
+{
+    if (!w.content.dragAt || !world_.shelf)
+        return;
+    const auto shown = ShelfVisibleItems(w.kind, w.content, *world_.shelf);
+    if (w.content.dragTarget < 0) { // lifted: the gap is where it was
+        w.shelfPending = -1;
+        w.shelfEdge = 0;
+        for (size_t i = 0; i < shown.size(); ++i)
+            if (ShelfPathEqual((*world_.shelf)[shown[i]].path, w.shelfDragPath))
+                w.content.dragTarget = int(i);
+    }
+    const D2D1_POINT_2F pt = *w.content.dragAt;
+    const int slot = ShelfSlotAt(w.kind, w.size, w.content, shown.size(), pt);
+    if (slot < 0 || slot == w.content.dragTarget) {
+        w.shelfPending = -1;
+    } else if (slot != w.shelfPending) {
+        w.shelfPending = slot;
+        w.shelfPendingMs = now;
+    }
+    if (const int edge = ShelfDragEdge(w.kind, w.size, w.content, pt); edge != w.shelfEdge) {
+        w.shelfEdge = edge;
+        w.shelfEdgeMs = now;
+    }
+}
+
+void DesktopWidgets::ShelfDragTick()
+{
+    const double now = ClockMs();
+    bool any = false;
+    for (auto& wd : widgets_) {
+        Widget& w = *wd;
+        if (!w.shelfDragging || !w.content.dragAt)
+            continue;
+        any = true;
+        bool changed = false;
+        if (w.shelfEdge != 0 && now - w.shelfEdgeMs >= kShelfEdgeMs) {
+            w.shelfEdgeMs = now;
+            const float row = ShelfRowHeight(w.kind, w.size, w.content.hideNames);
+            const float page = ShelfPageHeight(w.kind, w.size, w.content.hideNames);
+            const float to =
+                std::clamp(std::round((w.content.scroll + float(w.shelfEdge) * page) / row) * row, 0.f, ShelfScrollMax(w.kind, w.size, w.content, world_));
+            if (to != w.content.scroll) {
+                w.content.scroll = to;
+                UpdateShelfTarget(w, now);
+                changed = true;
+            }
+        }
+        if (w.shelfPending >= 0 && now - w.shelfPendingMs >= kShelfRestMs) {
+            w.content.dragTarget = std::exchange(w.shelfPending, -1);
+            changed = true;
+        }
+        if (changed)
+            w.surface->Invalidate();
+    }
+    if (!any)
+        KillTimer(host_, kShelfDragTimer);
+}
+
 void DesktopWidgets::FinishShelfDrag(Widget& w)
 {
     const std::wstring dragPath = std::move(w.shelfDragPath);
-    const int targetIdx = w.content.dragTarget;
+    // Let go over a cell: there, even before the neighbours made room.
+    const int targetIdx = w.shelfPending >= 0 ? w.shelfPending : w.content.dragTarget;
+    w.content.dropPath = dragPath;
+    w.content.dropFrom = w.content.dragAt;
+    w.shelfPending = -1;
+    w.shelfEdge = 0;
     w.shelfDragPath.clear();
     w.content.dragPath.clear();
     w.content.dragAt.reset();
@@ -412,7 +479,11 @@ bool DesktopWidgets::OnLButtonUpOrCapture(Widget& w, UINT m, LPARAM lp)
         if (m == WM_LBUTTONUP)
             FinishShelfDrag(w);
         else {
+            w.content.dropPath = w.shelfDragPath; // cancelled: it glides back
+            w.content.dropFrom = w.content.dragAt;
             w.shelfDragPath.clear();
+            w.shelfPending = -1;
+            w.shelfEdge = 0;
             w.content.dragPath.clear();
             w.content.dragAt.reset();
             w.content.dragTarget = -1;

@@ -220,7 +220,68 @@ void PaintShelfHeader(Canvas& c, WidgetSize size, const WidgetContent& content, 
     }
 }
 
-void PaintShelfFace(Canvas& c, WidgetKind kind, WidgetSize size, const WidgetContent& content, const WidgetWorld& world, const Pal& p, float fw, float fh,
+namespace {
+
+// Where an icon is drawn: its cell's place (unscrolled), followed frame by frame (about 60 ms to cover
+// two thirds of the way) so neighbours slide aside for a dragged icon as Launchpad's tiles do.
+D2D1_POINT_2F SlideTo(WidgetContent& content, const std::wstring& path, D2D1_POINT_2F goal, float k, bool& moving)
+{
+    auto [it, added] = content.slide.try_emplace(path, goal);
+    D2D1_POINT_2F& at = it->second;
+    if (added || (std::abs(at.x - goal.x) < 0.4f && std::abs(at.y - goal.y) < 0.4f)) {
+        at = goal;
+        return at;
+    }
+    at.x += (goal.x - at.x) * k;
+    at.y += (goal.y - at.y) * k;
+    moving = true;
+    return at;
+}
+
+// Another frame while icons are still on their way.
+void KeepSliding(Canvas& c, WidgetContent& content, bool moving)
+{
+    content.slideMs = moving ? c.now : 0;
+    if (moving)
+        c.Continue();
+}
+
+// Let go: the icon glides home from where it was dropped.
+void TakeShelfDrop(WidgetContent& content, const ShelfGrid& g)
+{
+    if (!content.dropPath.empty() && content.dropFrom) {
+        content.slide[content.dropPath] = D2D1::Point2F(content.dropFrom->x - g.cellW / 2, content.dropFrom->y + content.scroll - g.cellH / 2);
+        content.slideMs = 0;
+    }
+    content.dropPath.clear();
+    content.dropFrom.reset();
+}
+
+// Lifted as Launchpad lifts a tile: a little larger, a little clear, riding the pointer with its name.
+void PaintLiftedShelfIcon(Canvas& c, const Pal& p, const ShelfGrid& g, const ShelfItem& it, D2D1_POINT_2F at)
+{
+    const float half = g.icon / 2;
+    const D2D1_RECT_F iconRect = D2D1::RectF(at.x - half, at.y - half, at.x + half, at.y + half);
+    c.BeginGroup(0.92f, 1.12f, at.x, at.y);
+    PaintShelfIcon(c, p, it, iconRect);
+    if (g.names)
+        c.Text(it.name, D2D1::RectF(at.x - g.cellW / 2 + 2, iconRect.bottom + 3, at.x + g.cellW / 2 - 2, iconRect.bottom + kNameH), 11, p.text,
+               DWRITE_FONT_WEIGHT_NORMAL, 1);
+    c.EndGroup();
+}
+
+// The cell an item shows in while one is dragged: the dragged one's left out, a gap at the target.
+size_t ShelfDisplayIndex(size_t k, size_t fromIdx, int target)
+{
+    if (fromIdx == SIZE_MAX || target < 0)
+        return k;
+    const size_t rest = k < fromIdx ? k : k - 1;
+    return rest >= size_t(target) ? rest + 1 : rest;
+}
+
+} // namespace
+
+void PaintShelfFace(Canvas& c, WidgetKind kind, WidgetSize size, WidgetContent& content, const WidgetWorld& world, const Pal& p, float fw, float fh,
                     std::vector<WidgetHit>& hits)
 {
     const std::vector<size_t> shown = ShelfShown(kind, content, world);
@@ -243,10 +304,20 @@ void PaintShelfFace(Canvas& c, WidgetKind kind, WidgetSize size, const WidgetCon
             }
         }
     }
+    const int gap = draggedItem ? (content.dragTarget >= 0 ? content.dragTarget : int(fromIdx)) : -1;
+    TakeShelfDrop(content, g);
+    const double dt = content.slideMs > 0 ? std::min(c.now - content.slideMs, 50.0) : 16.0;
+    const float follow = 1.f - std::exp(-float(dt) / 60.f);
+    bool moving = false;
     c.Clip(D2D1::RectF(0, g.top, fw, bottom));
     for (size_t k = 0; k <= shown.size(); ++k) { // the last: the cell that adds
-        const int col = int(k % size_t(g.cols)), row = int(k / size_t(g.cols));
-        const float x = kPad + float(col) * g.cellW, y = g.top + float(row) * g.cellH - content.scroll;
+        const size_t place = k == shown.size() ? k : ShelfDisplayIndex(k, fromIdx, gap);
+        const int col = int(place % size_t(g.cols)), row = int(place / size_t(g.cols));
+        float x = kPad + float(col) * g.cellW, y = g.top + float(row) * g.cellH - content.scroll;
+        if (k < shown.size() && (!draggedItem || k != fromIdx)) {
+            const D2D1_POINT_2F at = SlideTo(content, (*world.shelf)[shown[k]].path, D2D1::Point2F(x, y + content.scroll), follow, moving);
+            x = at.x, y = at.y - content.scroll;
+        }
         if (y + g.cellH < g.top || y > bottom)
             continue;
         // The icon and its name centred together in the cell; under the pointer, a soft plate (Finder's).
@@ -262,33 +333,23 @@ void PaintShelfFace(Canvas& c, WidgetKind kind, WidgetSize size, const WidgetCon
             break;
         }
         const ShelfItem& it = (*world.shelf)[shown[k]];
-        const bool beingDragged = draggedItem && k == fromIdx;
+        if (draggedItem && k == fromIdx) { // lifted: it rides the pointer, its cell left as the gap
+            hits.push_back({hit, L"shelf:" + it.path});
+            continue;
+        }
         if (lit)
             c.Fill(cell, 12, WidgetAlpha(p.text, 0.10f));
-        if (beingDragged)
-            c.BeginGroup(0.35f, 1, cx, iy + g.icon / 2);
         PaintShelfIcon(c, p, it, icon);
         if (g.names)
             c.Text(it.name, D2D1::RectF(x + 2, icon.bottom + 3, x + g.cellW - 2, icon.bottom + kNameH), 11, p.text, DWRITE_FONT_WEIGHT_NORMAL, 1);
         else if (lit)
             tip = &it.name, tipCell = cell;
-        if (beingDragged)
-            c.EndGroup();
-        if (draggedItem && content.dragTarget >= 0 && k == size_t(content.dragTarget) && k != fromIdx) {
-            const float barX = (fromIdx != SIZE_MAX && k > fromIdx) ? cell.right : cell.left;
-            c.Fill(D2D1::RectF(barX - 1.5f, cell.top + 6, barX + 1.5f, cell.bottom - 6), 1.5f, p.blue);
-        }
         hits.push_back({hit, L"shelf:" + it.path});
     }
     c.Unclip();
-    if (draggedItem && content.dragAt) {
-        const D2D1_POINT_2F at = *content.dragAt;
-        const float half = g.icon / 2;
-        const D2D1_RECT_F iconRect = D2D1::RectF(at.x - half, at.y - half, at.x + half, at.y + half);
-        c.BeginGroup(0.88f, 1.08f, at.x, at.y);
-        PaintShelfIcon(c, p, *draggedItem, iconRect);
-        c.EndGroup();
-    }
+    KeepSliding(c, content, moving);
+    if (draggedItem && content.dragAt)
+        PaintLiftedShelfIcon(c, p, g, *draggedItem, *content.dragAt);
     if (content.dropHover)
         c.Stroke(D2D1::RectF(2, 2, fw - 2, fh - 2), kWidgetRadius - 2, WidgetAlpha(p.blue, 0.78f), 2.5f);
     if (tip)
@@ -333,6 +394,19 @@ int ShelfSlotAt(WidgetKind kind, WidgetSize size, const WidgetContent& content, 
     const int col = std::clamp(int(std::floor((pt.x - kPad) / g.cellW)), 0, g.cols - 1);
     const int row = std::max(0, int(std::floor((pt.y + content.scroll - g.top) / g.cellH)));
     return std::clamp(row * g.cols + col, 0, int(shownCount) - 1);
+}
+
+int ShelfDragEdge(WidgetKind kind, WidgetSize size, const WidgetContent& content, D2D1_POINT_2F pt)
+{
+    const ShelfGrid g = GridOf(kind, size, content.hideNames, WidgetWidth(size), WidgetHeight(size));
+    const float rim = std::min(18.f, g.cellH * 0.3f);
+    return pt.y < g.top + rim ? -1 : pt.y > g.Bottom() - rim ? 1 : 0;
+}
+
+float ShelfPageHeight(WidgetKind kind, WidgetSize size, bool hideNames)
+{
+    const ShelfGrid g = GridOf(kind, size, hideNames, WidgetWidth(size), WidgetHeight(size));
+    return float(g.rows) * g.cellH;
 }
 
 void ShelfReorder(std::vector<std::wstring>& order, const std::vector<std::wstring>& visiblePaths, size_t fromIdx, size_t toIdx, size_t maxEntries)

@@ -17,6 +17,7 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 namespace atrium {
@@ -182,7 +183,13 @@ struct WidgetContent {
     bool dropHover = false;               // the organizers: external files hovering over the widget
     std::wstring dragPath;                // the organizers: path of the icon being reordered
     std::optional<D2D1_POINT_2F> dragAt;  // the organizers: floating drag position (content DIP)
-    int dragTarget = -1;                  // the organizers: target slot index while dragging an icon
+    int dragTarget = -1;                  // the organizers: the gap the dragged icon would fill (in the list without it)
+    // The organizers: where each icon is drawn (its cell's top left, unscrolled), gliding to its cell as
+    // Launchpad's tiles do; a dropped icon glides home from where it was let go (dropFrom, content DIP).
+    std::unordered_map<std::wstring, D2D1_POINT_2F> slide;
+    double slideMs = 0;
+    std::wstring dropPath;
+    std::optional<D2D1_POINT_2F> dropFrom;
 };
 
 // What every widget may show.
@@ -222,6 +229,9 @@ float ShelfRowHeight(WidgetKind kind, WidgetSize size, bool hideNames); // a whe
 bool ShelfPathEqual(std::wstring_view a, std::wstring_view b);
 std::vector<size_t> ShelfVisibleItems(WidgetKind kind, const WidgetContent& content, const std::vector<ShelfItem>& shelf);
 int ShelfSlotAt(WidgetKind kind, WidgetSize size, const WidgetContent& content, size_t shownCount, D2D1_POINT_2F pt);
+// A dragged icon at the grid's top (-1) or bottom (1) rim: resting there turns the page; 0 elsewhere.
+int ShelfDragEdge(WidgetKind kind, WidgetSize size, const WidgetContent& content, D2D1_POINT_2F pt);
+float ShelfPageHeight(WidgetKind kind, WidgetSize size, bool hideNames); // the rows the box shows at once
 void ShelfReorder(std::vector<std::wstring>& order, const std::vector<std::wstring>& visiblePaths, size_t fromIdx, size_t toIdx, size_t maxEntries);
 void ShelfRemoveItem(WidgetContent& content, std::wstring_view path, bool isDesktopItem, size_t maxEntries);
 bool ShelfAddPaths(WidgetKind kind, WidgetContent& content, const std::vector<std::wstring>& paths, size_t maxEntries);

@@ -783,6 +783,7 @@ void DesktopWidgets::OnHostTimer(WPARAM timerId)
         Restack();
         break;
     case kGlideTimer: Glide(); break;
+    case kShelfDragTimer: ShelfDragTick(); break;
     case kSaveTimer:
         KillTimer(host_, kSaveTimer);
         Save();

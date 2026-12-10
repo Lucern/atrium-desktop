@@ -140,6 +140,8 @@ private:
     void FinishResize(Widget& w);
     void FinishDrag(Widget& w);
     void FinishShelfDrag(Widget& w);
+    void UpdateShelfTarget(Widget& w, double now);
+    void ShelfDragTick();
     void AttachDropTarget(Widget& w);
     void DetachDropTarget(Widget& w);
     void OnShelfDropHover(Widget* w, bool hovering);

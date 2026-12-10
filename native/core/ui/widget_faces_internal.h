@@ -24,7 +24,7 @@ inline D2D1_COLOR_F WidgetAlpha(D2D1_COLOR_F c, float a) { return D2D1::ColorF(c
 
 void PaintWeatherFace(Canvas& c, WidgetSize size, const WidgetWorld& world, const WidgetPal& p, float fw, float fh);
 void PaintMusicFace(Canvas& c, WidgetSize size, const WidgetWorld& world, const WidgetPal& p, float fw, float fh, std::vector<WidgetHit>& hits);
-void PaintShelfFace(Canvas& c, WidgetKind kind, WidgetSize size, const WidgetContent& content, const WidgetWorld& world, const WidgetPal& p, float fw, float fh,
+void PaintShelfFace(Canvas& c, WidgetKind kind, WidgetSize size, WidgetContent& content, const WidgetWorld& world, const WidgetPal& p, float fw, float fh,
                     std::vector<WidgetHit>& hits);
 std::pair<uint32_t, uint32_t> WeatherSkyFace(const Weather& w);
 

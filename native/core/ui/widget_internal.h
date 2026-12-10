@@ -36,6 +36,10 @@ struct DesktopWidgets::Widget {
     winrt::com_ptr<IDropTarget> dropTarget;
     std::wstring shelfDragPath;
     bool shelfDragging = false;
+    int shelfPending = -1;   // the gap the pointer rests over, taken after kShelfRestMs
+    double shelfPendingMs = 0;
+    int shelfEdge = 0;       // ShelfDragEdge where the pointer rests, and since when
+    double shelfEdgeMs = 0;
     ULONGLONG photoAt = 0;       // when the photo was last changed
     unsigned photoGen = 0;       // the photo being read
 };
@@ -46,6 +50,8 @@ inline constexpr float kMargin = 24;
 inline constexpr float kGrip = 30; // DIP: the corner that resizes a widget when dragged
 inline constexpr double kGlideMs = 240;
 inline constexpr UINT_PTR kTickTimer = 1, kGlideTimer = 3, kSafetyTimer = 4, kCaretTimer = 5, kSaveTimer = 6, kRestackFollowupTimer = 7;
+inline constexpr UINT_PTR kShelfDragTimer = 8;
+inline constexpr double kShelfRestMs = 180, kShelfEdgeMs = 450; // as Launchpad's: neighbours slide aside, a page turns
 inline constexpr UINT kCaretMs = 530, kSaveMs = 800;
 inline constexpr UINT kSafetyNormalMs = 3000, kSafetyShowDesktopMs = 250, kFollowupFirstMs = 40, kFollowupSecondMs = 140;
 inline constexpr ULONGLONG kPhotoMs = 10 * 60 * 1000; // a new photo every ten minutes
