@@ -373,6 +373,30 @@ void Launchpad::SplitCustomFolders(const std::map<std::wstring, const CatalogApp
     }
 }
 
+// The built-in folders as arranged first; then each app by its kind, unless it was taken out onto the
+// grid (the root order names it).
+void Launchpad::SplitBuiltInFolders(const std::map<std::wstring, const CatalogApp*>& byId, std::set<std::wstring>& grouped)
+{
+    for (const LaunchpadFolder& f : layout_.folders) {
+        if (!IsBuiltInFolder(f.id))
+            continue;
+        auto& members = f.id == kFolderId ? system_ : microsoft_;
+        for (const std::wstring& appId : f.apps)
+            if (auto it = byId.find(NormalizeLaunchpadId(appId)); it != byId.end() && grouped.insert(it->first).second)
+                members.push_back(*it->second);
+    }
+    std::set<std::wstring> onGrid;
+    for (const std::wstring& id : layout_.order)
+        onGrid.insert(NormalizeLaunchpadId(id));
+    for (const CatalogApp& app : apps_) {
+        const std::wstring key = NormalizeLaunchpadId(app.id);
+        if (Hidden(app.id) || grouped.contains(key))
+            continue;
+        const bool kept = !onGrid.contains(key);
+        (kept && app.system ? system_ : kept && app.microsoft ? microsoft_ : tiles_).push_back(app);
+    }
+}
+
 // Built-in utilities go into System apps, built-in Microsoft tools into Microsoft apps, user folders hold grouped apps.
 void Launchpad::Split()
 {
@@ -391,9 +415,7 @@ void Launchpad::Split()
     std::set<std::wstring> grouped;
     SplitCustomFolders(byId, cat ? cat->folders : layout_.folders, grouped);
     if (!cat) {
-        for (const CatalogApp& app : apps_)
-            if (!Hidden(app.id) && !grouped.contains(NormalizeLaunchpadId(app.id)))
-                (app.system ? system_ : app.microsoft ? microsoft_ : tiles_).push_back(app);
+        SplitBuiltInFolders(byId, grouped);
         if (!microsoft_.empty())
             tiles_.push_back(CatalogApp{.name = Tr(L"Microsoft apps"), .id = kMicrosoftFolderId});
         if (!system_.empty())

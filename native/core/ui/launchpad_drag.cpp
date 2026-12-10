@@ -15,9 +15,15 @@ namespace atrium {
 
 namespace {
 
-constexpr double kRestMs = 120;  // rest before neighbours slide aside
+// Rest before neighbours slide aside: long enough that crossing a cell's rim on the way to its icon
+// (to make or fill a folder) does not push that icon away first.
+constexpr double kRestMs = 260;
 constexpr float kGlideRate = 16; // the tiles' approach to their places, per second
 constexpr float kLiftScale = 1.12f;
+constexpr float kLabelH = 18, kLabelGap = 8; // as launchpad.cpp's tiles
+// Over an icon (its square, not its cell) a drop goes into it; once lit, the zone widens so the hand's
+// tremor does not drop it again.
+constexpr float kMergeZone = 0.6f, kMergeHold = 0.8f;
 
 void EraseFolderApp(std::vector<LaunchpadFolder>& folders, std::vector<std::wstring>& order, std::wstring_view folderId, std::wstring_view appId)
 {
@@ -25,6 +31,8 @@ void EraseFolderApp(std::vector<LaunchpadFolder>& folders, std::vector<std::wstr
         if (!SameLaunchpadId(folders[fi].id, folderId))
             continue;
         std::erase_if(folders[fi].apps, [&](const std::wstring& id) { return SameLaunchpadId(id, appId); });
+        if (folderId.starts_with(L'#')) // a built-in folder stays, whatever is left in it
+            return;
         if (folders[fi].apps.size() == 1) {
             const std::wstring survivor = folders[fi].apps.front();
             auto at = std::ranges::find_if(order, [&](const std::wstring& id) { return SameLaunchpadId(id, folderId); });
@@ -119,7 +127,7 @@ void Launchpad::Lift()
     if (!down_ || dragging_ || pressed_ < 0 || !Arranging() || pressed_ >= int(source.size()))
         return;
     lifted_ = pressed_;
-    liftedFromFolder_ = dragInFolder_ = IsCustomFolder(openFolder_);
+    liftedFromFolder_ = dragInFolder_ = IsArrangeableFolder(openFolder_);
     dragFolderId_ = openFolder_;
     liftedApp_ = source[size_t(lifted_)];
     liftedId_ = liftedApp_.id;
@@ -207,13 +215,13 @@ void Launchpad::UpdateDragTarget()
     const int slot = page_ * grid_.perPage + row * grid_.cols + col;
     const float cx = grid_.gridLeft + float(col) * grid_.cellW + grid_.cellW * 0.5f;
     const float cy = grid_.gridTop + float(row) * grid_.cellH + grid_.cellH * 0.5f;
-    const bool overIcon = std::fabs(liftAt_.x - cx) < grid_.iconDip * 0.55f && std::fabs(liftAt_.y - cy) < grid_.iconDip * 0.75f;
+    const float iconY = cy - (hideLabels_ ? 0.f : (kLabelGap + kLabelH) / 2); // the icon sits above its name
     const int occupant = slot >= 0 && slot < int(order.size()) ? order[size_t(slot)] : -1;
+    const float zone = grid_.iconDip * (occupant >= 0 && occupant == mergeTarget_ ? kMergeHold : kMergeZone);
+    const bool overIcon = std::fabs(liftAt_.x - cx) < zone && std::fabs(liftAt_.y - iconY) < zone;
     const bool carriesFolder = FolderApps(liftedId_) != nullptr;
     const bool selfFolder = liftedFromFolder_ && !dragInFolder_ && occupant >= 0 && tiles_[size_t(occupant)].id == dragFolderId_;
-    const bool targetBuiltIn =
-        occupant >= 0 && !dragInFolder_ && (tiles_[size_t(occupant)].id == kFolderId || tiles_[size_t(occupant)].id == kMicrosoftFolderId);
-    const bool canMerge = !dragInFolder_ && !carriesFolder && overIcon && occupant >= 0 && !targetBuiltIn && !selfFolder;
+    const bool canMerge = !dragInFolder_ && !carriesFolder && overIcon && occupant >= 0 && !selfFolder;
     mergeTarget_ = canMerge ? occupant : -1;
     if (canMerge) {
         dragPendingSlot_ = -1;
@@ -312,7 +320,11 @@ void Launchpad::MergeDroppedTile(int mergeIdx, bool fromFolder, const std::wstri
     const std::wstring targetId = tiles_[size_t(mergeIdx)].id;
     if (fromFolder && targetId == folderId)
         return;
-    const bool targetIsFolder = IsCustomFolder(targetId);
+    const bool targetIsFolder = IsArrangeableFolder(targetId);
+    if (IsBuiltInFolder(targetId))
+        BuiltInFolderEntry(targetId);
+    if (fromFolder && IsBuiltInFolder(folderId))
+        BuiltInFolderEntry(folderId);
     std::vector<std::wstring>& activeOrder = ActiveOrder();
     std::vector<LaunchpadFolder>& activeFolders = ActiveFolders();
     if (activeOrder.empty())
@@ -332,8 +344,24 @@ void Launchpad::MergeDroppedTile(int mergeIdx, bool fromFolder, const std::wstri
     Log(L"launchpad: merged %s into %s", movedId.c_str(), createdOrTarget.c_str());
 }
 
+LaunchpadFolder& Launchpad::BuiltInFolderEntry(const std::wstring& id)
+{
+    std::vector<LaunchpadFolder>& folders = ActiveFolders();
+    for (LaunchpadFolder& f : folders)
+        if (f.id == id)
+            return f;
+    LaunchpadFolder entry{id, L"", {}};
+    if (const auto* shown = FolderApps(id))
+        for (const CatalogApp& a : *shown)
+            entry.apps.push_back(a.id);
+    folders.push_back(std::move(entry));
+    return folders.back();
+}
+
 void Launchpad::DropIntoActiveFolder(const std::vector<int>& order, const std::wstring& folderId, const std::wstring& movedId, D2D1_POINT_2F dropAt)
 {
+    if (IsBuiltInFolder(folderId))
+        BuiltInFolderEntry(folderId);
     for (LaunchpadFolder& f : ActiveFolders()) {
         if (f.id != folderId)
             continue;
@@ -356,7 +384,9 @@ void Launchpad::DropIntoRootOrder(const std::vector<int>& order, bool fromFolder
                                   D2D1_POINT_2F dropAt)
 {
     std::wstring survivorId;
-    if (fromFolder) {
+    if (fromFolder && IsBuiltInFolder(folderId))
+        BuiltInFolderEntry(folderId);
+    if (fromFolder && IsCustomFolder(folderId)) {
         for (const LaunchpadFolder& f : ActiveFolders())
             if (f.id == folderId && f.apps.size() == 2)
                 survivorId = f.apps[0] == movedId ? f.apps[1] : f.apps[0];

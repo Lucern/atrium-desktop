@@ -38,7 +38,7 @@ inline bool SameLaunchpadId(std::wstring_view a, std::wstring_view b)
 }
 
 struct LaunchpadFolder {
-    std::wstring id;                // "folder:<n>"
+    std::wstring id;                // "folder:<n>", or "#system" / "#microsoft" (the built-in ones, as arranged)
     std::wstring name;
     std::vector<std::wstring> apps; // catalog app IDs in order
 };

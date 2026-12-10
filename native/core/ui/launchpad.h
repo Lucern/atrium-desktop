@@ -101,6 +101,10 @@ private:
     const std::vector<CatalogApp>* FolderApps(std::wstring_view id) const;
     std::wstring FolderTitle(std::wstring_view id) const;
     static bool IsCustomFolder(std::wstring_view id) { return id.starts_with(L"folder:"); }
+    // System apps and Microsoft apps: gathered by kind until arranged, then as the user left them.
+    static bool IsBuiltInFolder(std::wstring_view id) { return id == kFolderId || id == kMicrosoftFolderId; }
+    static bool IsArrangeableFolder(std::wstring_view id) { return IsCustomFolder(id) || IsBuiltInFolder(id); }
+    LaunchpadFolder& BuiltInFolderEntry(const std::wstring& id); // its saved members, written down as shown when first arranged
     bool Hidden(const std::wstring& id) const;
     void BuildStartFolderMap();
     std::wstring_view StartFolderFor(const std::wstring& id) const;
@@ -110,6 +114,7 @@ private:
     std::vector<LaunchpadFolder>& ActiveFolders();
     void SaveLayout(bool categoryMutation);
     void Split(); // tiles_, customFolders_, microsoft_ and system_ from apps_
+    void SplitBuiltInFolders(const std::map<std::wstring, const CatalogApp*>& byId, std::set<std::wstring>& grouped);
     void SplitCustomFolders(const std::map<std::wstring, const CatalogApp*>& byId, const std::vector<LaunchpadFolder>& folders,
                             std::set<std::wstring>& grouped);
     void ShowFolder(const std::wstring& id);
@@ -181,7 +186,7 @@ private:
     int EditCategoryHitId() const;
 
     // Arranging & custom folders (launchpad_drag.cpp).
-    bool Arranging() const { return !Picking() && query_.empty() && (openFolder_.empty() || IsCustomFolder(openFolder_)); }
+    bool Arranging() const { return !Picking() && query_.empty() && (openFolder_.empty() || IsArrangeableFolder(openFolder_)); }
     std::vector<int> DragOrder() const;
     void Lift();
     void MoveLifted(POINT pt);

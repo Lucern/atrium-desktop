@@ -36,7 +36,9 @@ void SanitizeFolders(std::vector<LaunchpadFolder>& list, std::vector<std::wstrin
     std::vector<std::wstring> seenFolderApps;
     std::vector<LaunchpadFolder> cleanFolders;
     for (LaunchpadFolder& f : list) {
-        if (!f.id.starts_with(L"folder:") || f.id.size() <= 7 || ContainsId(seenFolderIds, f.id))
+        // "folder:<n>", or the built-in "#system" / "#microsoft" once the user arranged them.
+        const bool custom = f.id.starts_with(L"folder:") && f.id.size() > 7;
+        if ((!custom && f.id != L"#system" && f.id != L"#microsoft") || ContainsId(seenFolderIds, f.id))
             continue;
         std::vector<std::wstring> cleanApps;
         for (std::wstring& a : f.apps) {

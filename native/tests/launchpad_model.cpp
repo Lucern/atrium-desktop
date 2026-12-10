@@ -255,6 +255,18 @@ TEST(LaunchpadModelTest, LaunchpadLayoutJson)
     ASSERT_TRUE(parsed.order == l.order && parsed.hidden == l.hidden && parsed.folders.size() == 1) << "LaunchpadLayout survives JSON round trip";
     EXPECT_TRUE(parsed.folders[0].id == L"folder:1" && parsed.folders[0].name == L"Work" && parsed.folders[0].apps == l.folders[0].apps)
         << "LaunchpadLayout survives JSON round trip";
+
+    LaunchpadLayout builtIn;
+    builtIn.folders = {
+        {L"#system", L"", {L"Cmd", L"Regedit"}},
+        {L"#microsoft", L"", {L"Edge"}},
+        {L"#other", L"", {L"App1"}},
+    };
+    builtIn.Clamp();
+    ASSERT_EQ(builtIn.folders.size(), 2u) << "Clamp keeps the arranged built-in folders and drops unknown # ids";
+    EXPECT_TRUE(builtIn.folders[0].id == L"#system" && builtIn.folders[0].apps.size() == 2 && builtIn.folders[1].id == L"#microsoft")
+        << "Clamp keeps the arranged built-in folders and drops unknown # ids";
+    EXPECT_EQ(builtIn.NewFolderId(), L"folder:1") << "built-in folders do not take custom folder numbers";
 }
 
 } // namespace
