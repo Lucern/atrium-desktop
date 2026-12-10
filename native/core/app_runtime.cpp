@@ -119,6 +119,7 @@ void OnTasksChanged()
 {
     const double t0 = ClockMs();
     WithdrawForegroundMessenger(g_app.alerts, g_app.notes.get(), &g_app.messengerBadges, g_app.wechat.get(), g_app.tray.get(), g_app.tasks.get());
+    WithdrawForegroundBadgeApp();
     const std::vector<TaskItem> all = g_app.tasks->Snapshot(true);
     RecordGames(all);
     SyncGamePause();
@@ -491,8 +492,10 @@ void Reorder(const std::wstring& key, int to) { ReorderBarTask(MenuEnv(), key, t
 
 void HandleForegroundTaskChange(HWND)
 {
-    if (WithdrawForegroundMessenger(g_app.alerts, g_app.notes.get(), &g_app.messengerBadges, g_app.wechat.get(), g_app.tray.get(), g_app.tasks.get()) &&
-        g_app.host)
+    const bool clearedMessenger =
+        WithdrawForegroundMessenger(g_app.alerts, g_app.notes.get(), &g_app.messengerBadges, g_app.wechat.get(), g_app.tray.get(), g_app.tasks.get());
+    const bool clearedBadgeApp = WithdrawForegroundBadgeApp();
+    if ((clearedMessenger || clearedBadgeApp) && g_app.host)
         PostMessageW(g_app.host, WM_BADGES, 0, 0);
     if (g_app.host)
         PostMessageW(g_app.host, WM_GAME_WATCH, 1, 0);
@@ -511,7 +514,9 @@ void InitializeSubsystems(HINSTANCE instance, Settings& settings)
     g_app.tasks->SetOnFlash([](HWND window) {
         DWORD pid = 0;
         GetWindowThreadProcessId(window, &pid);
-        MessengerFlashed(ProgramOf(window), pid);
+        const std::wstring program = ProgramOf(window);
+        MessengerFlashed(program, pid);
+        BadgeAppFlashed(window, program);
     });
     g_app.tasks->SetOnForeground(HandleForegroundTaskChange);
     g_app.catalog = std::make_unique<AppCatalog>(g_app.host, WM_CATALOG);
@@ -731,6 +736,7 @@ void ShutdownApp(HANDLE mutex, std::thread& startupThread)
     g_app.notes.reset(), g_app.widgets.reset(), g_app.calendar.reset(), g_app.control.reset();
     g_app.desktopIcons.reset();
     g_app.trayPanel.reset(), g_app.tray.reset(), g_app.start.reset();
+    StopAppMenuJumpWorker();
     g_app.menuBar.reset(), g_app.menu.reset(), g_app.preview.reset();
     TaskModel::SetWindowSteps({}, {});
     if (g_app.genie)

@@ -142,6 +142,12 @@ inline bool EdgeDwellSatisfied(EdgeSummonVerdict verdict, EdgeDwellState& state,
 
 // True when `exePathOrStem` is in the fullscreen mouse-edge-summon allowlist (browsers + ChatGPT).
 bool IsEdgeSummonAllowlistedExe(std::wstring_view exePathOrStem);
+// True when `cls` is an interactive remote-desktop top connection bar (`BBarWindowClass`).
+bool IsRemoteDesktopConnectionBarClass(std::wstring_view cls);
+// True when `cls` identifies a Remote Desktop client container or floating top bar.
+bool IsRemoteDesktopClass(std::wstring_view cls);
+// True when `exePathOrStem` identifies a Windows Remote Desktop client (`mstsc`, `msrdc`, `msrdcw`).
+bool IsRemoteDesktopExe(std::wstring_view exePathOrStem);
 // True when `window` is a non-game window owned by an allowlisted fullscreen edge-summon executable.
 bool IsEdgeSummonAllowlistedWindow(HWND window);
 // Entry gate for mouse edge hover summon (Layers 0 + 1). Sets `*requireDwell = true` when

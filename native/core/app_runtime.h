@@ -5,6 +5,7 @@
 #include "host_messages.h"
 #include "notice_actions.h"
 #include "settings.h"
+#include "shell/badge_apps.h"
 #include "shell/game_pause.h"
 #include "shell/ime_status.h"
 #include "shell/messengers.h"
@@ -104,6 +105,7 @@ struct AppState {
     std::unique_ptr<FeishuSource> feishu;
     MessengerAlerts alerts;
     MessengerBadgeTracker messengerBadges;
+    AppBadgeTracker appBadges;
     std::map<std::pair<Messenger, DWORD>, MessengerSourceMeta> messengerSources;
     std::unique_ptr<TrayModel> tray;
     std::unique_ptr<TrayPanel> trayPanel;

@@ -475,4 +475,47 @@ TEST(BarEdgeTest, ConfirmMenuBarAppBarRemovalCases)
     EXPECT_TRUE(ConfirmMenuBarAppBarRemoval(true, 0, trayA, 200, trayA, 100)) << "#384: live replacement shell PID confirms old registration is gone";
     EXPECT_TRUE(ConfirmMenuBarAppBarRemoval(false, 0, trayB, 200, nullptr, 100));
 }
+
+TEST(BarEdgeTest, RemoteDesktopFullscreenPolicy)
+{
+    EXPECT_TRUE(IsRemoteDesktopConnectionBarClass(L"BBarWindowClass"));
+    EXPECT_TRUE(IsRemoteDesktopConnectionBarClass(L"bbarwindowclass"));
+    EXPECT_FALSE(IsRemoteDesktopConnectionBarClass(L"TscShellContainerClass"));
+
+    EXPECT_TRUE(IsRemoteDesktopClass(L"TscShellContainerClass"));
+    EXPECT_TRUE(IsRemoteDesktopClass(L"BBarWindowClass"));
+    EXPECT_FALSE(IsRemoteDesktopClass(L"CabinetWClass"));
+
+    EXPECT_TRUE(IsRemoteDesktopExe(L"C:\\Windows\\System32\\mstsc.exe"));
+    EXPECT_TRUE(IsRemoteDesktopExe(L"msrdc.exe"));
+    EXPECT_TRUE(IsRemoteDesktopExe(L"MSRDCW"));
+    EXPECT_FALSE(IsRemoteDesktopExe(L"chrome.exe"));
+    EXPECT_FALSE(IsRemoteDesktopExe(L"msedge.exe"));
+    EXPECT_FALSE(IsRemoteDesktopExe(L"vlc.exe"));
+
+    // Non-allowlisted fullscreen Remote Desktop must block mouse edge summon.
+    EdgeSummonInput rdpFs{};
+    rdpFs.hasFullscreenWindow = true;
+    rdpFs.fullscreenIsGame = false;
+    rdpFs.fullscreenAllowlisted = IsEdgeSummonAllowlistedExe(L"C:\\Windows\\System32\\mstsc.exe");
+    EXPECT_EQ(EvaluateMouseEdgeSummon(rdpFs), EdgeSummonVerdict::Blocked);
+
+    EdgeSummonInput browserFs{};
+    browserFs.hasFullscreenWindow = true;
+    browserFs.fullscreenAllowlisted = IsEdgeSummonAllowlistedExe(L"C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe");
+    EXPECT_EQ(EvaluateMouseEdgeSummon(browserFs), EdgeSummonVerdict::Dwell);
+
+    // /multimon spanning RDP container fills both covered monitors, while a maximized captioned
+    // windowed mstsc inside workRect must not be misclassified as fullscreen.
+    const RECT monLeft{0, 0, 1920, 1080};
+    const RECT monRight{1920, 0, 3840, 1080};
+    const RECT workLeft{0, 28, 1920, 1080};
+    const RECT workRight{1920, 0, 3840, 1080};
+    const RECT spanningRdp{0, 0, 3840, 1080};
+    EXPECT_TRUE(IsFullscreenWindowBounds(spanningRdp, spanningRdp, monLeft, workLeft, WS_POPUP | WS_VISIBLE, false));
+    EXPECT_TRUE(IsFullscreenWindowBounds(spanningRdp, spanningRdp, monRight, workRight, WS_POPUP | WS_VISIBLE, false));
+
+    const RECT maxCaptionedRdp{0, 28, 1920, 1080};
+    EXPECT_FALSE(IsFullscreenWindowBounds(maxCaptionedRdp, maxCaptionedRdp, monLeft, workLeft, WS_OVERLAPPEDWINDOW, true));
+}
 } // namespace

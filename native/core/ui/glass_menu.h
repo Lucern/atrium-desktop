@@ -8,6 +8,10 @@
 #include "motion.h"
 #include "ui/surface.h"
 
+#include <dwrite.h>
+#include <winrt/base.h>
+
+#include <cstdint>
 #include <functional>
 #include <map>
 #include <string>
@@ -42,23 +46,35 @@ public:
     // onPick runs after the menu closed, with the chosen entry's id; onClosed
     // runs when it closes either way (after onPick).
     void Open(std::vector<MenuEntry> entries, POINT at, MenuPlace place, std::function<void(int)> onPick, std::function<void()> onClosed = nullptr);
+    // Updates an open menu's entries in place without replaying the popup animation.
+    // Returns false if closed, replaced, or while a button press is in flight.
+    bool UpdateEntries(uint64_t expectedSessionGen, std::vector<MenuEntry> entries);
     void Close();
     bool Visible() const { return surface_.Visible(); }
     HWND Hwnd() const { return surface_.Hwnd(); }
+    uint64_t SessionGen() const { return sessionGen_; }
+    bool Pressed() const { return pressed_ >= 0; }
 
 private:
     void Paint(Canvas& c);
     bool Message(UINT m, WPARAM w, LPARAM l, LRESULT& result);
+    int RowAtDip(float x, float y) const;
     int RowAt(POINT pt) const; // entry index, -1 for none
     void Move(int step);           // keyboard selection
     void Pick(int index);
+    void RebuildRows(float widthDip);
+    RECT ComputeRect(POINT at, MenuPlace place, D2D1_SIZE_F size, float scale) const;
     D2D1_SIZE_F Size(float scale) const;
 
     Surface surface_;
+    mutable winrt::com_ptr<IDWriteFactory> dwrite_;
     std::vector<MenuEntry> entries_;
     std::vector<D2D1_RECT_F> rows_; // DIP, by entry
     std::function<void(int)> onPick_;
     std::function<void()> onClosed_;
+    POINT anchor_{};
+    MenuPlace place_ = MenuPlace::Below;
+    uint64_t sessionGen_ = 0;
     int hover_ = -1, pressed_ = -1;
     float scroll_ = 0, contentH_ = 0, viewH_ = 0; // DIP: a menu taller than the work area scrolls
     bool tracking_ = false, marks_ = false;

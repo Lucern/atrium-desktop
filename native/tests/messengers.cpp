@@ -1,4 +1,5 @@
 #include "notice_actions.h"
+#include "shell/badge_apps.h"
 #include "shell/messengers.h"
 #include "shell/notification_listener.h"
 #include "shell/task_rules.h"
@@ -933,6 +934,72 @@ TEST(MessengersTest, MultiInstanceKeysAndDetection)
     EXPECT_EQ(TaskKeyPid(L"d:\\apps\\weixin\\weixin.exe"), 0u);
     EXPECT_EQ(TaskKeyPid(L"d:\\apps\\weixin\\weixin.exe#pid:0"), 0u);
     EXPECT_EQ(TaskKeyPid(L"d:\\apps\\weixin\\weixin.exe#pid:4294967296"), 0u);
+}
+
+TEST(MessengersTest, ChatGptAndAntigravityBadges)
+{
+    // Non-chat desktop apps must never enter Messenger (which gates launch fallback & synthetic cards).
+    EXPECT_EQ(MessengerOfProgram(L"C:\\Program Files\\WindowsApps\\OpenAI.Codex_26.1201.5006.0_x64__2p2nqsd0c76g0\\app\\ChatGPT.exe"), Messenger::None);
+    EXPECT_EQ(MessengerOfProgram(L"C:\\Users\\demo\\AppData\\Local\\Programs\\antigravity\\Antigravity.exe"), Messenger::None);
+
+    // Program & AUMID matching for ChatGPT/Codex and Antigravity.
+    EXPECT_EQ(BadgeAppOfProgram(L"C:\\Program Files\\WindowsApps\\OpenAI.Codex_26.1201.5006.0_x64__2p2nqsd0c76g0\\app\\ChatGPT.exe"), BadgeApp::ChatGPT);
+    EXPECT_EQ(BadgeAppOfProgram(L"Codex.exe"), BadgeApp::ChatGPT);
+    EXPECT_EQ(BadgeAppOfProgram(L"C:\\Users\\demo\\AppData\\Local\\Programs\\antigravity\\Antigravity.exe"), BadgeApp::Antigravity);
+    EXPECT_EQ(BadgeAppOfProgram(L"chrome.exe"), BadgeApp::None);
+    EXPECT_EQ(BadgeAppOfProgram(L"Weixin.exe"), BadgeApp::None);
+
+    EXPECT_EQ(BadgeAppOfAumid(L"OpenAI.Codex_2p2nqsd0c76g0!App"), BadgeApp::ChatGPT);
+    EXPECT_EQ(BadgeAppOfAumid(L"OpenAI.ChatGPT-Desktop_8wekyb3d8bbwe!App"), BadgeApp::ChatGPT);
+    EXPECT_EQ(BadgeAppOfAumid(L"com.openai.codex"), BadgeApp::ChatGPT);
+    EXPECT_EQ(BadgeAppOfAumid(L"electron.app.Antigravity"), BadgeApp::Antigravity);
+    EXPECT_EQ(BadgeAppOfAumid(L"Google.AntigravityIDE"), BadgeApp::Antigravity);
+
+    EXPECT_EQ(BadgeAppOfNotice(L"windows", L"ChatGPT", L"OpenAI.Codex_2p2nqsd0c76g0!App"), BadgeApp::ChatGPT);
+    EXPECT_EQ(BadgeAppOfNotice(L"windows", L"Antigravity", L"electron.app.Antigravity"), BadgeApp::Antigravity);
+    EXPECT_EQ(BadgeAppOfNotice(L"windows", L"Antigravity IDE", L""), BadgeApp::Antigravity);
+    EXPECT_EQ(BadgeAppOfNotice(L"wechat", L"ChatGPT", L""), BadgeApp::None);
+
+    EXPECT_EQ(BadgeAppOfKeyOrPin(L"openai.codex_2p2nqsd0c76g0!app#pid:1234", L"", L"OpenAI.Codex_2p2nqsd0c76g0!App"), BadgeApp::ChatGPT);
+    EXPECT_EQ(BadgeAppOfKeyOrPin(L"c:\\users\\demo\\appdata\\local\\programs\\antigravity\\antigravity.exe", L"", L""), BadgeApp::Antigravity);
+
+    // AppBadgeTracker counting, toast/flash deduplication, foreground clear, and cap.
+    AppBadgeTracker tracker;
+    EXPECT_FALSE(tracker.Any());
+
+    // Toast first, followed by accompanying flash within 5s -> count stays 1.
+    EXPECT_TRUE(tracker.OnNotice(BadgeApp::ChatGPT, 1000));
+    EXPECT_FALSE(tracker.OnFlash(BadgeApp::ChatGPT, 1800));
+    EXPECT_EQ(tracker.Count(BadgeApp::ChatGPT), 1);
+
+    // Flash first (without prior toast), followed by matching toast within 3s -> count goes +1 total.
+    EXPECT_TRUE(tracker.OnFlash(BadgeApp::Antigravity, 10000));
+    EXPECT_EQ(tracker.Count(BadgeApp::Antigravity), 1);
+    EXPECT_FALSE(tracker.OnNotice(BadgeApp::Antigravity, 10500));
+    EXPECT_EQ(tracker.Count(BadgeApp::Antigravity), 1);
+
+    // Repeated flash within quiet window ignored (extends burst); subsequent flash after 8s increments.
+    EXPECT_FALSE(tracker.OnFlash(BadgeApp::Antigravity, 12000));
+    EXPECT_FALSE(tracker.OnFlash(BadgeApp::Antigravity, 19999));
+    EXPECT_EQ(tracker.Count(BadgeApp::Antigravity), 1);
+    EXPECT_TRUE(tracker.OnFlash(BadgeApp::Antigravity, 28000));
+    EXPECT_EQ(tracker.Count(BadgeApp::Antigravity), 2);
+
+    // Bringing Antigravity to foreground clears only Antigravity.
+    EXPECT_TRUE(tracker.ClearOnForeground(BadgeApp::Antigravity));
+    EXPECT_EQ(tracker.Count(BadgeApp::Antigravity), 0);
+    EXPECT_FALSE(tracker.ClearOnForeground(BadgeApp::Antigravity));
+    EXPECT_EQ(tracker.Count(BadgeApp::ChatGPT), 1);
+
+    // Subsequent toast after clearing increments cleanly and caps at 999.
+    EXPECT_TRUE(tracker.OnNotice(BadgeApp::Antigravity, 29000));
+    EXPECT_EQ(tracker.Count(BadgeApp::Antigravity), 1);
+    for (int i = 0; i < 1050; ++i)
+        tracker.OnNotice(BadgeApp::ChatGPT, 30000ull + ULONGLONG(i) * 100);
+    EXPECT_EQ(tracker.Count(BadgeApp::ChatGPT), 999);
+
+    tracker.ClearAll();
+    EXPECT_FALSE(tracker.Any());
 }
 
 } // namespace

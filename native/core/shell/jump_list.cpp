@@ -316,8 +316,8 @@ std::wstring LinkTitleFromShell(const std::vector<BYTE>& bytes)
         DWORD written = 0;
         WriteFile(handle, bytes.data(), DWORD(bytes.size()), &written, nullptr);
         CloseHandle(handle);
+        PruneLinkCache(folder, name);
     }
-    PruneLinkCache(folder, name);
     winrt::com_ptr<IPropertyStore> store;
     if (FAILED(SHGetPropertyStoreFromParsingName(file.c_str(), nullptr, GPS_DEFAULT, IID_PPV_ARGS(store.put()))) || !store)
         return {};
@@ -625,8 +625,15 @@ struct IndexRunner {
 
 std::wstring ResolveJumpHash(const std::wstring& appId, const std::wstring& exePath)
 {
-    static std::map<std::wstring, std::wstring> hashByAppId;
+    struct HashCacheEntry {
+        std::wstring hash;
+        ULONGLONG cachedAt = 0;
+    };
+    static constexpr ULONGLONG kNegativeCacheTtlMs = 30000;
+    static std::mutex cacheLock;
+    static std::map<std::wstring, HashCacheEntry> hashByAppId;
     static uint64_t cachedGeneration = 0;
+
     uint64_t generation = 0;
     bool stale = false;
     {
@@ -635,18 +642,28 @@ std::wstring ResolveJumpHash(const std::wstring& appId, const std::wstring& exeP
         generation = index.generation;
         stale = index.ready && GetTickCount64() - index.builtAt > 60000;
     }
-    if (generation != cachedGeneration || hashByAppId.size() >= 256) {
-        hashByAppId.clear();
-        cachedGeneration = generation;
-    }
     const std::wstring cacheKey = appId + L"|" + exePath;
-    if (const auto cached = hashByAppId.find(cacheKey); cached != hashByAppId.end())
-        return cached->second;
+    const ULONGLONG now = GetTickCount64();
+    {
+        std::lock_guard<std::mutex> guard(cacheLock);
+        if (generation != cachedGeneration || hashByAppId.size() >= 256) {
+            hashByAppId.clear();
+            cachedGeneration = generation;
+        }
+        if (const auto cached = hashByAppId.find(cacheKey); cached != hashByAppId.end()) {
+            if (!cached->second.hash.empty() || (now - cached->second.cachedAt) < kNegativeCacheTtlMs)
+                return cached->second.hash;
+            hashByAppId.erase(cached);
+        }
+    }
     const std::wstring hash = FindIndexedHash(appId, exePath);
     Log(L"jump list: '%s' -> %s", exePath.c_str(), hash.empty() ? L"(none)" : hash.c_str());
-    if (!hash.empty())
-        hashByAppId[cacheKey] = hash;
-    else if (stale)
+    {
+        std::lock_guard<std::mutex> guard(cacheLock);
+        if (generation == cachedGeneration && hashByAppId.size() < 256)
+            hashByAppId[cacheKey] = {hash, now};
+    }
+    if (hash.empty() && stale)
         StartJumpListIndex(true); // index may be older than the app's first jump list
     return hash;
 }

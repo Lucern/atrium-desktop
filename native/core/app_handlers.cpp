@@ -33,6 +33,7 @@
 #include "ui/tray_panel.h"
 #include "win32_path.h"
 
+#include <appmodel.h>
 #include <dbt.h>
 #include <windowsx.h>
 
@@ -374,6 +375,31 @@ void CorrelateQqNotice(Notice& n)
         n.trayHostKey = it->second.hostKey;
 }
 
+bool IsBadgeAppMainWindow(HWND root)
+{
+    if (!root || GetWindow(root, GW_OWNER) != nullptr || (GetWindowLongPtrW(root, GWL_EXSTYLE) & WS_EX_TOOLWINDOW) != 0)
+        return false;
+    return IsWindowVisible(root) && IsWindowEnabled(root) && !IsIconic(root);
+}
+
+bool BadgeAppMainInForeground(BadgeApp app)
+{
+    if (app == BadgeApp::None)
+        return false;
+    const HWND fg = GetForegroundWindow();
+    const HWND root = fg ? GetAncestor(fg, GA_ROOT) : nullptr;
+    return IsBadgeAppMainWindow(root) && BadgeAppOfWindow(root) == app;
+}
+
+void RecordNoticeAppBadge(const Notice& n)
+{
+    if (n.source != L"windows" || !g_app.barOn.value_or(true) || !g_app.displaySettings.barBadges || !g_app.listener)
+        return;
+    const BadgeApp badgeApp = BadgeAppOfNotice(n.source, n.app, n.appId);
+    if (badgeApp != BadgeApp::None && !BadgeAppMainInForeground(badgeApp) && g_app.appBadges.OnNotice(badgeApp, GetTickCount64()))
+        HandleBadgesMessage();
+}
+
 void HandleNoticeMessage(LPARAM l)
 {
     if (auto n = TakePosted<Notice>(l)) {
@@ -383,6 +409,7 @@ void HandleNoticeMessage(LPARAM l)
             return;
         }
         const Messenger messenger = MessengerOfNotice(n->source, n->app, n->appId);
+        RecordNoticeAppBadge(*n);
         const bool sourceActive = n->source == L"wechat"  ? bool(g_app.wechat) :
                                   n->source == L"feishu"  ? bool(g_app.feishu) :
                                   n->source == L"windows" ? bool(g_app.listener) :
@@ -501,8 +528,10 @@ void HandleTrayIconsMessage(HWND h, WPARAM w)
                       [](const auto& a, const auto& b) { return std::tie(a.hostKey, a.pid, a.exe, a.tip) < std::tie(b.hostKey, b.pid, b.exe, b.tip); });
     if (flashing != lastFlashing && g_app.tasks) {
         for (const auto& icon : flashing)
-            if (std::ranges::none_of(lastFlashing, [&](const auto& p) { return p == icon; }))
+            if (std::ranges::none_of(lastFlashing, [&](const auto& p) { return p == icon; })) {
                 MessengerFlashed(icon.exe, icon.pid, icon.hostKey);
+                BadgeAppFlashed(nullptr, icon.exe);
+            }
         lastFlashing = std::move(flashing);
         if (!g_app.gamePause.paused) {
             const auto items = BarItems();
@@ -724,6 +753,46 @@ void MessengerFlashed(const std::wstring& program, DWORD pid, const std::wstring
         SetTimer(g_app.host, kMessengerTimer, UINT(MessengerAlerts::kWaitMs + 100), nullptr);
 }
 
+BadgeApp BadgeAppOfWindow(HWND root)
+{
+    if (!root)
+        return BadgeApp::None;
+    if (const BadgeApp byExe = BadgeAppOfProgram(ProgramOf(root)); byExe != BadgeApp::None)
+        return byExe;
+    DWORD pid = 0;
+    if (!GetWindowThreadProcessId(root, &pid) || pid == 0)
+        return BadgeApp::None;
+    HANDLE process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
+    if (!process)
+        return BadgeApp::None;
+    wchar_t aumid[256]{};
+    UINT32 length = UINT32(std::size(aumid));
+    const LONG rc = GetApplicationUserModelId(process, &length, aumid);
+    CloseHandle(process);
+    return rc == ERROR_SUCCESS && length > 1 ? BadgeAppOfAumid(aumid) : BadgeApp::None;
+}
+
+void BadgeAppFlashed(HWND window, const std::wstring& program)
+{
+    if (!g_app.barOn.value_or(true) || !g_app.displaySettings.barBadges)
+        return;
+    BadgeApp app = BadgeAppOfProgram(program);
+    if (app == BadgeApp::None && window)
+        app = BadgeAppOfWindow(window);
+    if (app != BadgeApp::None && !BadgeAppMainInForeground(app) && g_app.appBadges.OnFlash(app, GetTickCount64()))
+        HandleBadgesMessage();
+}
+
+bool WithdrawForegroundBadgeApp()
+{
+    const HWND fg = GetForegroundWindow();
+    const HWND root = fg ? GetAncestor(fg, GA_ROOT) : nullptr;
+    if (!IsBadgeAppMainWindow(root))
+        return false;
+    const BadgeApp app = BadgeAppOfWindow(root);
+    return app != BadgeApp::None && g_app.appBadges.ClearOnForeground(app);
+}
+
 void WaitForShell()
 {
     if (ShellTaskbarAgeMs() >= kShellSettledMs) {
@@ -791,6 +860,7 @@ bool HandleUiAndStatusMessage(HWND h, UINT m, WPARAM w, LPARAM l, LRESULT& resul
     case WM_ATRIUM_AGENT_DROP_FILES: HandleAgentDropFilesMessage(l); return true;
     case WM_LISTENER_ACCESS: ApplyShellSettings(g_app.displaySettings); return true;
     case WM_GAME_WATCH: SyncGamePause(); return true;
+    case WM_JUMP_LIST_READY: HandleAppMenuJumpListReady(l); return true;
     default: return false;
     }
 }

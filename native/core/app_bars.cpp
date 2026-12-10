@@ -1,5 +1,6 @@
 #include "app_runtime.h"
 
+#include "app_handlers.h"
 #include "app_launch.h"
 #include "bar.h"
 #include "bar_edge.h"
@@ -92,7 +93,7 @@ void ApplyImeSettings(const Settings& s)
 
 void ApplyNotificationSources(const Settings& s, bool badgesChanged)
 {
-    const bool toasts = s.notifyListener || s.notifyQQ;
+    const bool toasts = s.notifyListener || s.notifyQQ || s.barBadges;
     if (s.bar && toasts && !g_app.listener)
         g_app.listener = std::make_unique<NotificationListener>(g_app.host, WM_NOTICE, WM_LISTENER_ACCESS);
     else if (!(s.bar && toasts) && g_app.listener)
@@ -110,8 +111,10 @@ void ApplyNotificationSources(const Settings& s, bool badgesChanged)
         g_app.wechat->SetReadDb(s.wechatReadDb);
     }
     if (badgesChanged) {
-        if (!s.barBadges)
+        if (!s.barBadges) {
             g_app.messengerBadges.ClearAll();
+            g_app.appBadges.ClearAll();
+        }
         if (g_app.tasks && g_app.bar) {
             const std::vector<TaskItem> items = BarItems();
             ForBars([&](Bar& bar) { bar.SetItems(items); });
@@ -622,7 +625,7 @@ void ApplyShellSettings(const Settings& s)
         g_app.chrome->SetTaskbarClear(s.hideTaskbarKeepWindow);
         if (wantHideTaskbar || handoff.allowShowTaskbar)
             g_app.chrome->SetTaskbarHidden(wantHideTaskbar);
-        const bool hideBanners = s.bar && s.hideBanners && g_app.listener && g_app.listener->AccessAllowed();
+        const bool hideBanners = s.bar && s.hideBanners && (s.notifyListener || s.notifyQQ) && g_app.listener && g_app.listener->AccessAllowed();
         g_app.chrome->SetBannersHidden(hideBanners);
         if ((s.bar && (s.hideTaskbar || hideBanners)) || s.trayHost)
             EnsureGuard(g_app.guard);
@@ -839,6 +842,14 @@ void ApplyBarItemStatus(TaskItem& t, Messenger messenger, const std::wstring& ex
         t.badge = std::max(t.badge, msgBadge);
 }
 
+int BadgeCountForAppItem(const TaskItem& item, const PinnedApp& pin)
+{
+    BadgeApp ba = BadgeAppOfKeyOrPin(item.key, pin.path, pin.aumid);
+    if (ba == BadgeApp::None && !item.windows.empty())
+        ba = BadgeAppOfWindow(item.windows.front());
+    return ba != BadgeApp::None ? g_app.appBadges.Count(ba) : 0;
+}
+
 // The bar's items, lit for attention also where an app's tray icon flashes (QQ and WeChat flash
 // theirs for a new message while they sit in the tray, with no window to flash).
 std::vector<TaskItem> BarItems()
@@ -856,7 +867,8 @@ std::vector<TaskItem> BarItems()
         badgesOn &&
         (wechatUnread > 0 || std::ranges::any_of(std::array{Messenger::WeChat, Messenger::QQ, Messenger::Feishu, Messenger::WeCom, Messenger::DingTalk},
                                                  [](Messenger m) { return g_app.messengerBadges.Count(m) > 0; }));
-    if (flashing.empty() && !anyMessengerBadges)
+    const bool anyAppBadges = badgesOn && g_app.appBadges.Any();
+    if (flashing.empty() && !anyMessengerBadges && !anyAppBadges)
         return items;
     std::map<Messenger, std::vector<DWORD>> messengerPids;
     std::map<Messenger, size_t> unclaimedOwner;
@@ -868,8 +880,11 @@ std::vector<TaskItem> BarItems()
     std::vector<Meta> itemMeta;
     itemMeta.reserve(items.size());
     for (size_t i = 0; i < items.size(); ++i) {
+        const PinnedApp pin = g_app.tasks->PinFor(items[i].key);
+        if (anyAppBadges)
+            items[i].badge = std::max(items[i].badge, BadgeCountForAppItem(items[i], pin));
         std::wstring exe;
-        const Messenger messenger = ItemMessenger(items[i], g_app.tasks->PinFor(items[i].key), exe);
+        const Messenger messenger = ItemMessenger(items[i], pin, exe);
         std::vector<DWORD> pids = TaskItemPids(items[i]);
         if (messenger != Messenger::None) {
             auto& bucket = messengerPids[messenger];

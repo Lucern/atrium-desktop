@@ -5,6 +5,7 @@
 #include "host_messages.h"
 #include "localization.h"
 #include "log.h"
+#include "posted.h"
 #include "settings.h"
 #include "settings_server.h"
 #include "shell/folder_stacks.h"
@@ -16,11 +17,18 @@
 #include "ui/stage_host.h"
 #include "win32_path.h"
 
+#include <objbase.h>
 #include <shlobj.h>
 
 #include <algorithm>
 #include <cmath>
+#include <condition_variable>
+#include <cstdint>
+#include <map>
+#include <mutex>
+#include <optional>
 #include <set>
+#include <thread>
 #include <utility>
 
 namespace atrium {
@@ -231,6 +239,179 @@ void ExecuteAppMenuCommand(const AppCommandContext& ctx, int cmd)
     }
 }
 
+using JumpSectionList = std::vector<std::pair<std::wstring, std::vector<JumpItem>>>;
+
+struct JumpListReadyPayload {
+    uint64_t requestGen = 0;
+    std::wstring appId;
+    JumpSectionList sections;
+};
+
+struct JumpCacheEntry {
+    std::wstring appId;
+    JumpSectionList sections;
+    ULONGLONG fetchedAt = 0;
+};
+
+constexpr ULONGLONG kJumpCacheTtlMs = 45000;
+
+struct JumpJob {
+    uint64_t requestGen = 0;
+    HWND host = nullptr;
+    PinnedApp pin;
+    std::wstring appPath;
+    std::wstring cacheKey;
+};
+
+std::wstring MakeJumpCacheKey(const PinnedApp& pin, const std::wstring& appPath)
+{
+    return FoldCase(pin.aumid) + L"|" + FoldCase(pin.path) + L"|" + FoldCase(appPath);
+}
+
+class JumpWorker {
+public:
+    JumpWorker() = default;
+    JumpWorker(const JumpWorker&) = delete;
+    JumpWorker& operator=(const JumpWorker&) = delete;
+    JumpWorker(JumpWorker&&) = delete;
+    JumpWorker& operator=(JumpWorker&&) = delete;
+    ~JumpWorker() { Stop(); }
+
+    void Stop()
+    {
+        std::thread toJoin;
+        {
+            std::lock_guard<std::mutex> guard(mutex_);
+            stop_ = true;
+            pending_.reset();
+            toJoin = std::move(worker_);
+        }
+        cv_.notify_all();
+        if (toJoin.joinable())
+            toJoin.join();
+    }
+
+    uint64_t NextRequestGen()
+    {
+        std::lock_guard<std::mutex> guard(mutex_);
+        return ++nextGen_;
+    }
+
+    bool LookupFreshCache(const std::wstring& key, JumpSectionList& outSections, std::wstring& outAppId)
+    {
+        const ULONGLONG now = GetTickCount64();
+        std::lock_guard<std::mutex> guard(mutex_);
+        const auto it = cache_.find(key);
+        if (it == cache_.end() || (now - it->second.fetchedAt) >= kJumpCacheTtlMs)
+            return false;
+        outSections = it->second.sections;
+        outAppId = it->second.appId;
+        return true;
+    }
+
+    void Enqueue(JumpJob job)
+    {
+        {
+            std::lock_guard<std::mutex> guard(mutex_);
+            if (stop_)
+                return;
+            pending_ = std::move(job);
+            if (!worker_.joinable())
+                worker_ = std::thread([this] { Run(); });
+        }
+        cv_.notify_one();
+    }
+
+private:
+    void Run()
+    {
+        const HRESULT com = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+        for (;;) {
+            JumpJob job;
+            {
+                std::unique_lock<std::mutex> lk(mutex_);
+                cv_.wait(lk, [&] { return stop_ || pending_.has_value(); });
+                if (stop_)
+                    break;
+                job = std::move(*pending_);
+                pending_.reset();
+            }
+            std::wstring appId = ResolveJumpAppId(job.pin, job.appPath);
+            JumpSectionList sections = LoadJumpSections(appId, job.pin.path);
+            {
+                std::lock_guard<std::mutex> lk(mutex_);
+                if (stop_)
+                    break;
+                if (cache_.size() >= 128)
+                    cache_.clear();
+                cache_[job.cacheKey] = {appId, sections, GetTickCount64()};
+                if (pending_.has_value())
+                    continue;
+            }
+            if (job.host) {
+                auto payload = std::make_unique<JumpListReadyPayload>(JumpListReadyPayload{job.requestGen, std::move(appId), std::move(sections)});
+                PostOwned(job.host, WM_JUMP_LIST_READY, 0, std::move(payload));
+            }
+        }
+        if (SUCCEEDED(com))
+            CoUninitialize();
+    }
+
+    std::mutex mutex_;
+    std::condition_variable cv_;
+    bool stop_ = false;
+    uint64_t nextGen_ = 0;
+    std::optional<JumpJob> pending_;
+    std::map<std::wstring, JumpCacheEntry> cache_;
+    std::thread worker_;
+};
+
+JumpWorker& AppMenuJumpWorker()
+{
+    static JumpWorker worker;
+    return worker;
+}
+
+struct PendingMenuSession {
+    uint64_t requestGen = 0;
+    uint64_t menuSessionGen = 0;
+    std::shared_ptr<AppCommandContext> ctx;
+    bool windowsEntries = true;
+};
+
+PendingMenuSession& ActivePendingMenuSession()
+{
+    static PendingMenuSession session;
+    return session;
+}
+
+std::vector<MenuEntry> BuildAppMenuEntries(const AppMenuEnv& env, const AppMenuTarget& target, const std::wstring& appPath, bool windowsEntries,
+                                           JumpSectionList sections, const std::vector<AppMenuExtra>& extras, std::vector<JumpItem>& outListed)
+{
+    outListed.clear();
+    std::vector<MenuEntry> entries = {{target.name, 0, false, false, true}, {L"", 0}};
+    entries.push_back({target.windows.empty() || !target.multipleWindows ? Tr(L"Open") : Tr(L"Open New Window"), CmdNewWindow});
+    if (env.stage && !env.stage->Excluded(target.key))
+        entries.push_back({Tr(L"Open / Add to Current Group"), CmdStageAdd});
+    AppendJumpEntries(sections, entries, outListed);
+    if (windowsEntries && !appPath.empty() && FoldCase(appPath).find(L"\\windowsapps\\") == std::wstring::npos)
+        entries.push_back({Tr(L"Run as administrator"), CmdRunAs});
+    if (!target.location.empty())
+        entries.push_back({Tr(L"Open File Location"), CmdOpenLocation});
+    entries.push_back({target.pinned ? Tr(L"Unpin from Atrium") : Tr(L"Pin to Atrium"), int(target.pinned ? CmdUnpin : CmdPin)});
+    if (windowsEntries && !appPath.empty())
+        entries.push_back({Tr(L"Properties"), CmdProperties});
+    for (size_t i = 0; i < extras.size(); ++i) {
+        if (extras[i].separatorBefore)
+            entries.push_back({});
+        entries.push_back({extras[i].label, kCmdExtra + int(i)});
+    }
+    if (!target.windows.empty())
+        entries.push_back({target.windows.size() > 1 ? Tr(L"Close All Windows") : Tr(L"Close Window"), CmdClose});
+    entries.push_back({Tr(L"Close Program"), CmdTerminate, false, !target.canTerminate});
+    return entries;
+}
+
 AppMenuTarget MenuTargetOf(TaskModel& tasks, const TaskItem& item)
 {
     AppMenuTarget t{item.key, item.name, item.pinned, item.multipleWindows, tasks.CanTerminate(item.key), item.pinIndex, item.windows};
@@ -361,43 +542,27 @@ void ShowAppMenu(const AppMenuEnv& env, const AppMenuTarget& target, POINT pt, M
             pinnedEntry = (*pins)[size_t(target.pinIndex)];
     const std::wstring appPath = target.pinTarget.empty() ? target.pin.path : target.pinTarget;
     const bool windowsEntries = !env.server || env.server->Current().windowsContextMenu;
+    const std::wstring cacheKey = MakeJumpCacheKey(target.pin, appPath);
     std::wstring appId;
-    std::vector<JumpItem> listed;
-    std::vector<std::pair<std::wstring, std::vector<JumpItem>>> sections;
-    if (windowsEntries) {
-        appId = ResolveJumpAppId(target.pin, appPath);
-        sections = LoadJumpSections(appId, target.pin.path);
-    }
+    JumpSectionList sections;
+    bool cacheHit = false;
+    if (windowsEntries)
+        cacheHit = AppMenuJumpWorker().LookupFreshCache(cacheKey, sections, appId);
 
-    std::vector<MenuEntry> entries = {{target.name, 0, false, false, true}, {L"", 0}};
-    entries.push_back({target.windows.empty() || !target.multipleWindows ? Tr(L"Open") : Tr(L"Open New Window"), CmdNewWindow});
-    if (env.stage && !env.stage->Excluded(target.key))
-        entries.push_back({Tr(L"Open / Add to Current Group"), CmdStageAdd});
-    AppendJumpEntries(sections, entries, listed);
+    std::vector<JumpItem> listed;
+    std::vector<MenuEntry> entries = BuildAppMenuEntries(env, target, appPath, windowsEntries, sections, extras, listed);
     std::wstring shape;
     for (const auto& [title, rows] : sections)
         shape += (shape.empty() ? L"" : L"; ") + title + L"(" + std::to_wstring(rows.size()) + L")";
-    Log(L"menu: '%s' path='%s' appid='%s' items=%zu [%s] in %llu ms", target.name.c_str(), appPath.c_str(), appId.c_str(), listed.size(), shape.c_str(),
-        GetTickCount64() - startedAt);
-    if (windowsEntries && !appPath.empty() && FoldCase(appPath).find(L"\\windowsapps\\") == std::wstring::npos)
-        entries.push_back({Tr(L"Run as administrator"), CmdRunAs});
-    if (!target.location.empty())
-        entries.push_back({Tr(L"Open File Location"), CmdOpenLocation});
-    entries.push_back({target.pinned ? Tr(L"Unpin from Atrium") : Tr(L"Pin to Atrium"), int(target.pinned ? CmdUnpin : CmdPin)});
-    if (windowsEntries && !appPath.empty())
-        entries.push_back({Tr(L"Properties"), CmdProperties});
-    for (size_t i = 0; i < extras.size(); ++i) {
-        if (extras[i].separatorBefore)
-            entries.push_back({});
-        entries.push_back({extras[i].label, kCmdExtra + int(i)});
-    }
-    if (!target.windows.empty())
-        entries.push_back({target.windows.size() > 1 ? Tr(L"Close All Windows") : Tr(L"Close Window"), CmdClose});
-    entries.push_back({Tr(L"Close Program"), CmdTerminate, false, !target.canTerminate});
+    Log(L"menu: '%s' path='%s' appid='%s' items=%zu [%s]%s in %llu ms", target.name.c_str(), appPath.c_str(), appId.c_str(), listed.size(), shape.c_str(),
+        windowsEntries && !cacheHit ? L" (async)" : L"", GetTickCount64() - startedAt);
 
     auto picked = std::make_shared<bool>(false);
     auto ctx =
         std::make_shared<AppCommandContext>(AppCommandContext{env, target, std::move(pinnedEntry), appPath, std::move(listed), std::move(extras), pt, place});
+    const bool asyncPending = windowsEntries && !cacheHit && env.host != nullptr;
+    const uint64_t requestGen = asyncPending ? AppMenuJumpWorker().NextRequestGen() : 0;
+    ActivePendingMenuSession() = {};
     env.menu->Open(
         std::move(entries), pt, place,
         [ctx, picked](int cmd) {
@@ -405,10 +570,16 @@ void ShowAppMenu(const AppMenuEnv& env, const AppMenuTarget& target, POINT pt, M
             *picked = cmd != 0 && !keepOpen;
             ExecuteAppMenuCommand(*ctx, cmd);
         },
-        [done = std::move(done), picked] {
+        [done = std::move(done), picked, requestGen] {
+            if (requestGen != 0 && ActivePendingMenuSession().requestGen == requestGen)
+                ActivePendingMenuSession() = {};
             if (done)
                 done(*picked);
         });
+    if (asyncPending) {
+        ActivePendingMenuSession() = {requestGen, env.menu->SessionGen(), ctx, windowsEntries};
+        AppMenuJumpWorker().Enqueue({requestGen, env.host, target.pin, appPath, cacheKey});
+    }
 }
 
 void ShowTaskItemMenu(const AppMenuEnv& env, const std::wstring& key, POINT pt)
@@ -513,6 +684,38 @@ void ReorderBarTask(const AppMenuEnv& env, const std::wstring& key, int to)
         return true;
     });
     Log(L"bar: %s moved to %d", key.c_str(), plan.toIndex);
+}
+
+void HandleAppMenuJumpListReady(LPARAM l)
+{
+    const auto payload = TakePosted<JumpListReadyPayload>(l);
+    if (!payload)
+        return;
+    auto& pending = ActivePendingMenuSession();
+    if (!pending.ctx || payload->requestGen != pending.requestGen)
+        return;
+    const auto ctx = std::move(pending.ctx);
+    const uint64_t expectedSessionGen = pending.menuSessionGen;
+    const bool windowsEntries = pending.windowsEntries;
+    pending = {};
+    if (!ctx->env.menu || !ctx->env.menu->Visible() || ctx->env.menu->SessionGen() != expectedSessionGen || ctx->env.menu->Pressed())
+        return;
+    if (payload->sections.empty()) {
+        Log(L"menu: '%s' jump list ready (empty) appid='%s'", ctx->target.name.c_str(), payload->appId.c_str());
+        return;
+    }
+    std::vector<JumpItem> newListed;
+    std::vector<MenuEntry> newEntries =
+        BuildAppMenuEntries(ctx->env, ctx->target, ctx->appPath, windowsEntries, std::move(payload->sections), ctx->extras, newListed);
+    ctx->listed = std::move(newListed);
+    if (ctx->env.menu->UpdateEntries(expectedSessionGen, std::move(newEntries)))
+        Log(L"menu: '%s' jump list ready appid='%s' items=%zu", ctx->target.name.c_str(), payload->appId.c_str(), ctx->listed.size());
+}
+
+void StopAppMenuJumpWorker()
+{
+    ActivePendingMenuSession() = {};
+    AppMenuJumpWorker().Stop();
 }
 
 } // namespace atrium

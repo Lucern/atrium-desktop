@@ -48,12 +48,16 @@ std::wstring ShellAppIdOfProcess(const std::wstring& exePath)
 {
     if (exePath.empty())
         return {};
+    const size_t slash = exePath.find_last_of(L"\\/");
+    const wchar_t* targetName = (slash == std::wstring::npos) ? exePath.c_str() : exePath.c_str() + slash + 1;
     HANDLE snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
     if (snapshot == INVALID_HANDLE_VALUE)
         return {};
     std::wstring id;
     PROCESSENTRY32W entry{sizeof(entry)};
     for (BOOL ok = Process32FirstW(snapshot, &entry); ok && id.empty(); ok = Process32NextW(snapshot, &entry)) {
+        if (targetName[0] != L'\0' && _wcsicmp(entry.szExeFile, targetName) != 0)
+            continue;
         HANDLE process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, entry.th32ProcessID);
         if (!process)
             continue;

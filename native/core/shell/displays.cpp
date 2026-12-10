@@ -13,6 +13,55 @@ namespace atrium {
 
 namespace {
 
+std::wstring LowerExeStem(std::wstring_view exePathOrStem)
+{
+    if (exePathOrStem.empty())
+        return {};
+    const size_t slash = exePathOrStem.find_last_of(L"\\/");
+    std::wstring stem(slash == std::wstring_view::npos ? exePathOrStem : exePathOrStem.substr(slash + 1));
+    if (stem.empty())
+        return {};
+    CharLowerBuffW(stem.data(), static_cast<DWORD>(stem.size()));
+    if (stem.ends_with(L".exe"))
+        stem.resize(stem.size() - 4);
+    return stem;
+}
+
+bool EqualsIgnoreCase(std::wstring_view a, std::wstring_view b)
+{
+    return std::ranges::equal(a, b, [](wchar_t ca, wchar_t cb) {
+        const wchar_t la = (ca >= L'A' && ca <= L'Z') ? wchar_t(ca + (L'a' - L'A')) : ca;
+        const wchar_t lb = (cb >= L'A' && cb <= L'Z') ? wchar_t(cb + (L'a' - L'A')) : cb;
+        return la == lb;
+    });
+}
+
+std::wstring WindowExePath(HWND w)
+{
+    DWORD pid = 0;
+    if (!w || !GetWindowThreadProcessId(w, &pid) || pid == 0)
+        return {};
+    return BestEffortProcessImagePath(pid);
+}
+
+bool IsRemoteDesktopConnectionBarWindow(HWND w)
+{
+    if (!w)
+        return false;
+    wchar_t cls[64] = {};
+    return GetClassNameW(w, cls, 64) > 0 && IsRemoteDesktopConnectionBarClass(cls);
+}
+
+bool IsRemoteDesktopWindow(HWND w)
+{
+    if (!w)
+        return false;
+    wchar_t cls[64] = {};
+    if (GetClassNameW(w, cls, 64) > 0 && IsRemoteDesktopClass(cls))
+        return true;
+    return IsRemoteDesktopExe(WindowExePath(w));
+}
+
 bool IsShellChromeWindow(HWND w)
 {
     wchar_t cls[64] = {};
@@ -25,14 +74,6 @@ bool IsDesktopShellWindow(HWND w)
     wchar_t cls[64] = {};
     GetClassNameW(w, cls, 64);
     return !wcscmp(cls, L"Progman") || !wcscmp(cls, L"WorkerW");
-}
-
-std::wstring WindowExePath(HWND w)
-{
-    DWORD pid = 0;
-    if (!w || !GetWindowThreadProcessId(w, &pid) || pid == 0)
-        return {};
-    return BestEffortProcessImagePath(pid);
 }
 
 bool FillsMonitor(HWND window, HMONITOR monitor)
@@ -74,38 +115,47 @@ bool IsDesktopHostForMonitor(HWND w, HWND desktopFgRoot, HMONITOR monitor, const
 
 bool IsVisibleForegroundCandidate(HWND root, HMONITOR monitor)
 {
+    if (IsRemoteDesktopConnectionBarWindow(root))
+        return false;
     const LONG_PTR ex = GetWindowLongPtrW(root, GWL_EXSTYLE);
     const bool hiddenStyle = !(ex & WS_EX_APPWINDOW) && (ex & (WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE));
     return IsWindowVisible(root) && !IsIconic(root) && !hiddenStyle && !IsClickThroughLayered(ex) && !IsCloakedWindow(root) &&
-           MonitorFromWindow(root, MONITOR_DEFAULTTONULL) == monitor;
+           (MonitorFromWindow(root, MONITOR_DEFAULTTONULL) == monitor || FillsMonitor(root, monitor));
+}
+
+HWND ResolveForegroundAppRoot(HMONITOR monitor, HWND& desktopFgRoot, bool& shellChromeForeground)
+{
+    HWND fg = GetForegroundWindow();
+    HWND root = fg ? GetAncestor(fg, GA_ROOT) : nullptr;
+    if (!root)
+        return nullptr;
+    // #370-3a: Check shell chrome BEFORE clearing WS_EX_TOOLWINDOW so WorkerW during Show Desktop
+    // does not slip through to the top-window fallback scan.
+    if (IsShellChromeWindow(root)) {
+        if (!IsDesktopShellWindow(root)) {
+            if (MonitorFromWindow(root, MONITOR_DEFAULTTONULL) == monitor)
+                shellChromeForeground = true;
+        } else {
+            // Focusing the bare desktop on one monitor leaves higher Z-order windows on another
+            // monitor above Progman/WorkerW, so scan this monitor down to its desktop host.
+            desktopFgRoot = root;
+        }
+        return nullptr;
+    }
+    if (IsRemoteDesktopConnectionBarWindow(root)) {
+        // #394: Moving the pointer to the top edge activates mstsc's floating BBarWindowClass;
+        // keep resolving to its owning TscShellContainerClass so MenuBar stays stepped aside.
+        HWND owner = GetAncestor(root, GA_ROOTOWNER);
+        return (owner && owner != root && IsVisibleForegroundCandidate(owner, monitor)) ? owner : nullptr;
+    }
+    return IsVisibleForegroundCandidate(root, monitor) ? root : nullptr;
 }
 
 HWND FrontAppWindowOnMonitor(HMONITOR monitor, bool& shellChromeForeground)
 {
     shellChromeForeground = false;
-    HWND fg = GetForegroundWindow();
-    HWND root = fg ? GetAncestor(fg, GA_ROOT) : nullptr;
     HWND desktopFgRoot = nullptr;
-    if (root) {
-        // #370-3a: Check shell chrome BEFORE clearing WS_EX_TOOLWINDOW so WorkerW during Show Desktop
-        // does not slip through to the top-window fallback scan.
-        if (IsShellChromeWindow(root)) {
-            if (!IsDesktopShellWindow(root)) {
-                if (MonitorFromWindow(root, MONITOR_DEFAULTTONULL) == monitor) {
-                    shellChromeForeground = true;
-                    return nullptr;
-                }
-            } else {
-                // Focusing the bare desktop on one monitor leaves higher Z-order windows on another
-                // monitor above Progman/WorkerW, so scan this monitor down to its desktop host.
-                desktopFgRoot = root;
-            }
-            root = nullptr;
-        } else if (!IsVisibleForegroundCandidate(root, monitor)) {
-            root = nullptr;
-        }
-    }
-    if (root)
+    if (HWND root = ResolveForegroundAppRoot(monitor, desktopFgRoot, shellChromeForeground); root || shellChromeForeground)
         return root;
     MONITORINFO mi{sizeof(mi)};
     const RECT* monRect = GetMonitorInfoW(monitor, &mi) ? &mi.rcMonitor : nullptr;
@@ -114,7 +164,7 @@ HWND FrontAppWindowOnMonitor(HMONITOR monitor, bool& shellChromeForeground)
         if (!IsWindowVisible(w) || IsIconic(w))
             continue;
         const LONG_PTR ex = GetWindowLongPtrW(w, GWL_EXSTYLE);
-        if (IsClickThroughLayered(ex) || IsCloakedWindow(w))
+        if (IsClickThroughLayered(ex) || IsCloakedWindow(w) || IsRemoteDesktopConnectionBarWindow(w))
             continue;
         if (IsShellChromeWindow(w)) {
             if (IsDesktopHostForMonitor(w, desktopFgRoot, monitor, monRect)) {
@@ -128,7 +178,7 @@ HWND FrontAppWindowOnMonitor(HMONITOR monitor, bool& shellChromeForeground)
         GetWindowThreadProcessId(w, &owner);
         const bool nonAppOwned = GetWindow(w, GW_OWNER) != nullptr && !(ex & WS_EX_APPWINDOW);
         const bool nonAppTool = !(ex & WS_EX_APPWINDOW) && (ex & (WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE));
-        if (owner != selfPid && !nonAppOwned && !nonAppTool && MonitorFromWindow(w, MONITOR_DEFAULTTONULL) == monitor)
+        if (owner != selfPid && !nonAppOwned && !nonAppTool && (MonitorFromWindow(w, MONITOR_DEFAULTTONULL) == monitor || FillsMonitor(w, monitor)))
             return w;
     }
     return nullptr;
@@ -307,9 +357,12 @@ bool FullScreenInFront(HMONITOR monitor)
     if (shellChromeFg || !root)
         return false;
     DWORD pid = 0;
-    if (IsIconic(root) || !GetWindowThreadProcessId(root, &pid) || pid == GetCurrentProcessId() || MonitorFromWindow(root, MONITOR_DEFAULTTONULL) != monitor)
+    if (IsIconic(root) || !GetWindowThreadProcessId(root, &pid) || pid == GetCurrentProcessId())
         return false;
-    return IsFullscreenGameWindow(root, monitor) || FillsMonitor(root, monitor);
+    const bool fills = FillsMonitor(root, monitor);
+    if (!fills && MonitorFromWindow(root, MONITOR_DEFAULTTONULL) != monitor)
+        return false;
+    return IsFullscreenGameWindow(root, monitor) || fills;
 }
 
 bool BlocksEdgeReveal(HMONITOR monitor)
@@ -322,26 +375,33 @@ bool BlocksEdgeReveal(HMONITOR monitor)
         return true;
     bool shellChromeFg = false;
     HWND front = FrontAppWindowOnMonitor(monitor, shellChromeFg);
-    return !shellChromeFg && IsFullscreenGameWindow(front, monitor);
+    return !shellChromeFg && front && (IsFullscreenGameWindow(front, monitor) || (IsRemoteDesktopWindow(front) && FillsMonitor(front, monitor)));
 }
 
 bool IsEdgeSummonAllowlistedWindow(HWND window) { return window && !IsGameWindow(window) && IsEdgeSummonAllowlistedExe(WindowExePath(window)); }
 
 bool IsEdgeSummonAllowlistedExe(std::wstring_view exePathOrStem)
 {
-    if (exePathOrStem.empty())
-        return false;
-    const size_t slash = exePathOrStem.find_last_of(L"\\/");
-    std::wstring stem(slash == std::wstring_view::npos ? exePathOrStem : exePathOrStem.substr(slash + 1));
+    const std::wstring stem = LowerExeStem(exePathOrStem);
     if (stem.empty())
         return false;
-    CharLowerBuffW(stem.data(), static_cast<DWORD>(stem.size()));
-    if (stem.ends_with(L".exe"))
-        stem.resize(stem.size() - 4);
     static constexpr std::array<std::wstring_view, 21> kAllowlisted = {
         L"chrome",    L"msedge", L"brave",     L"vivaldi",     L"opera",   L"chromium", L"chrome_proxy", L"msedge_proxy", L"firefox", L"arc",    L"zen",
         L"360chrome", L"360se",  L"qqbrowser", L"centbrowser", L"thorium", L"waterfox", L"librewolf",    L"floorp",       L"safari",  L"chatgpt"};
     return std::ranges::find(kAllowlisted, std::wstring_view(stem)) != kAllowlisted.end();
+}
+
+bool IsRemoteDesktopConnectionBarClass(std::wstring_view cls) { return EqualsIgnoreCase(cls, L"BBarWindowClass"); }
+
+bool IsRemoteDesktopClass(std::wstring_view cls) { return EqualsIgnoreCase(cls, L"TscShellContainerClass") || IsRemoteDesktopConnectionBarClass(cls); }
+
+bool IsRemoteDesktopExe(std::wstring_view exePathOrStem)
+{
+    const std::wstring stem = LowerExeStem(exePathOrStem);
+    if (stem.empty())
+        return false;
+    static constexpr std::array<std::wstring_view, 3> kRemoteDesktop = {L"mstsc", L"msrdc", L"msrdcw"};
+    return std::ranges::find(kRemoteDesktop, std::wstring_view(stem)) != kRemoteDesktop.end();
 }
 
 bool AllowsMouseEdgeSummon(HMONITOR monitor, bool* requireDwell)
