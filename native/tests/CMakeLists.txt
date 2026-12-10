@@ -71,6 +71,7 @@ add_executable(atrium_unit_tests
     tray_host_exit.cpp
     tray_interaction.cpp
     tray_match.cpp
+    touch_gestures.cpp
     widget_layout.cpp
     quick_answer.cpp
     tray_protocol.cpp

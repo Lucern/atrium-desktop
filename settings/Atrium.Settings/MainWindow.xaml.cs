@@ -412,6 +412,7 @@ public sealed partial class MainWindow : Window, IDisposable
         UpdateRiseNearDependent();
         RunningSwitch.IsOn = CurrentSettings.ShowRunning;
         ClickWindowPickerSwitch.IsOn = CurrentSettings.ClickWindowPicker;
+        TouchGesturesSwitch.IsOn = CurrentSettings.TouchGestures;
         TaskbarAppVolumeSwitch.IsOn = CurrentSettings.TaskbarAppVolume;
         TaskbarAppVolumeOptions.Visibility = CurrentSettings.TaskbarAppVolume ? Visibility.Visible : Visibility.Collapsed;
         GenieSwitch.IsOn = CurrentSettings.GenieMinimize;
@@ -617,6 +618,7 @@ public sealed partial class MainWindow : Window, IDisposable
         TaskbarAppVolumeOptions.Visibility = x.TaskbarAppVolume ? Visibility.Visible : Visibility.Collapsed;
     });
     private void OnClickWindowPickerToggled(object s, RoutedEventArgs e) => Set(x => x.ClickWindowPicker = ClickWindowPickerSwitch.IsOn);
+    private void OnTouchGesturesToggled(object s, RoutedEventArgs e) => Set(x => x.TouchGestures = TouchGesturesSwitch.IsOn);
     private void OnGenieToggled(object s, RoutedEventArgs e) => Set(x =>
     {
         x.GenieMinimize = GenieSwitch.IsOn;

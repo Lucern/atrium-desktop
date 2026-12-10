@@ -34,9 +34,14 @@ RECT Bar::EdgeZone() const { return BarEdgeZone(edge_, window_, monitor_, scene_
 
 std::wstring Bar::HitTest(POINT pt) const
 {
-    for (const auto& hit : hits_)
-        if (PtInRect(&hit.rect, pt))
+    const int pad = touchActive_ ? std::max(2, Px(6, scale_)) : 0;
+    for (const auto& hit : hits_) {
+        RECT r = hit.rect;
+        if (pad > 0)
+            InflateRect(&r, pad, pad);
+        if (PtInRect(&r, pt))
             return hit.key;
+    }
     return {};
 }
 
@@ -67,7 +72,8 @@ void Bar::HandleMouseMove(HWND h, WPARAM w, POINT pt)
         UpdateDrag(pt);
         return;
     }
-    const int alongDrag = std::max(4, GetSystemMetrics(Vertical(edge_) ? SM_CYDRAG : SM_CXDRAG));
+    const int baseDrag = std::max(4, GetSystemMetrics(Vertical(edge_) ? SM_CYDRAG : SM_CXDRAG));
+    const int alongDrag = touchActive_ ? std::max(baseDrag, Px(28, scale_)) : baseDrag;
     const int dx = std::abs(pt.x - pressPt_.x);
     const int dy = std::abs(pt.y - pressPt_.y);
     if (pressedLeft_ && !pressed_.empty() && !IsEntry(pressed_) && (w & MK_LBUTTON) && dx > alongDrag && dx >= dy) {
@@ -283,6 +289,15 @@ void Bar::HandleRightButtonUp(HWND h, POINT pt)
 
 LRESULT Bar::OnInput(HWND h, UINT m, WPARAM w, LPARAM l)
 {
+    constexpr ULONGLONG kTouchMouseSuppressMs = 600;
+    const ULONGLONG tickNow = GetTickCount64();
+    if (tickNow - lastTouchTick_ > kTouchMouseSuppressMs) {
+        touchActive_ = false;
+        suppressTouchMouse_ = false;
+    }
+    const bool compatMouse = (m == WM_LBUTTONDOWN || m == WM_LBUTTONUP || m == WM_LBUTTONDBLCLK || m == WM_MOUSEMOVE);
+    if (compatMouse && (suppressTouchMouse_ || (settings_.touchGestures && touch_.Active() && IsTouchSynthesizedMouse(GetMessageExtraInfo()))))
+        return 0;
     auto mousePt = [&] { return LayoutPoint({GET_X_LPARAM(l), GET_Y_LPARAM(l)}); };
     if (m == AppBarNotice() && AppBarNotice()) {
         if (w == ABN_POSCHANGED) { // another app bar or the taskbar moved: claim the strip again
@@ -313,6 +328,14 @@ LRESULT Bar::OnInput(HWND h, UINT m, WPARAM w, LPARAM l)
         if (onCloseRequest)
             onCloseRequest();
         return 0;
+    case WM_POINTERDOWN:
+    case WM_POINTERUPDATE:
+    case WM_POINTERUP:
+    case WM_POINTERCAPTURECHANGED:
+        if (HandleTouchPointer(h, m, w, l))
+            return 0;
+        break;
+    case WM_TOUCH: HandleTouchFallback(h, w, l); return 0;
     case WM_MOUSEMOVE: HandleMouseMove(h, w, mousePt()); return 0;
     case WM_TIMER:
         if (HandleInputTimer(h, w))

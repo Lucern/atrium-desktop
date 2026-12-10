@@ -26,6 +26,7 @@
 #include "shell/displays.h"
 #include "shell/taskbar_audio.h"
 #include "taskbar_volume_gesture.h"
+#include "ui/touch_gestures.h"
 
 #include <windows.h>
 #include <dwrite_3.h>
@@ -278,6 +279,10 @@ private:
     void ReceiveAppAudio();
     void StopAppAudio();
     void HandleRightButtonUp(HWND h, POINT pt);
+    enum class TouchPhase { Down, Move, Up, Cancel };
+    bool HandleTouchPointer(HWND h, UINT message, WPARAM w, LPARAM l);
+    void HandleTouchFallback(HWND h, WPARAM w, LPARAM l);
+    void HandleTouch(HWND h, TouchPhase phase, uint32_t id, POINT screen, ULONGLONG now);
     void ReadDisplays();
     struct RelayoutTarget;
     struct LayoutMetrics;
@@ -396,8 +401,15 @@ private:
     bool visible_ = true;
     bool tracking_ = false;
     std::wstring pressed_;
+    std::wstring touchPressed_;
     bool pressedLeft_ = false;
     POINT pressPt_{};
+    TouchGestureDetector touch_;
+    bool touchActive_ = false;
+    bool suppressTouchMouse_ = false;
+    ULONGLONG lastTouchTick_ = 0;
+    ULONGLONG lastPointerTick_ = 0;
+    uint32_t touchPointerId_ = 0;
     // Drag reorder (client px). The dragged item follows the pointer; the
     // others make room at `dragInsert_`.
     bool dragging_ = false;

@@ -36,6 +36,7 @@ add_library(atrium_core_lib STATIC
     bar.cpp
     bar_audio.cpp
     bar_input.cpp
+    bar_touch.cpp
     bar_layout.cpp
     bar_render.cpp
     bar_stacking.cpp

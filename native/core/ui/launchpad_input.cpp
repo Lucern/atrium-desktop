@@ -248,6 +248,7 @@ void Launchpad::AbortActiveDrag()
         return;
     CancelDrag();
     down_ = dragging_ = false;
+    touchPress_ = false;
     pressed_ = -1;
     SetPage(int(std::lround(pageShown_)));
 }
@@ -258,6 +259,7 @@ void Launchpad::Press(POINT pt)
         return;
     down_ = true;
     dragging_ = false;
+    touchPress_ = surface_.TouchDown();
     downPt_ = pt;
     dragFrom_ = pageShown_;
     dragSpeed_ = 0;
@@ -281,8 +283,8 @@ void Launchpad::Drag(POINT pt)
         MoveLifted(pt);
         return;
     }
-    // An app pressed and moved past the system's drag distance lifts at once, as a start menu tile.
-    if (!dragging_ && pressed_ >= 0 && Arranging()) {
+    // A finger dragging on an icon turns pages; only mouse drag reorders icons.
+    if (!touchPress_ && !dragging_ && pressed_ >= 0 && Arranging()) {
         if (std::abs(pt.x - downPt_.x) > GetSystemMetrics(SM_CXDRAG) || std::abs(pt.y - downPt_.y) > GetSystemMetrics(SM_CYDRAG)) {
             Lift();
             tipText_.clear();
@@ -322,6 +324,7 @@ void Launchpad::Release(POINT pt)
     if (!down_)
         return;
     down_ = false;
+    touchPress_ = false;
     if (lifted_ >= 0) {
         DropLifted();
         return;

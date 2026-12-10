@@ -13,6 +13,7 @@
 #include "render/round_stroke.h"
 #include "render/wifi_glyph.h"
 #include "ui/popup_theme.h"
+#include "ui/touch_gestures.h"
 
 #include <windows.h>
 #include <d2d1_3.h>
@@ -228,6 +229,7 @@ public:
     void Ripple(float x, float y);
     POINT ScreenToContent(POINT screen) const { return POINT{screen.x - rect_.left, screen.y - rect_.top}; }
     POINT ContentToScreen(POINT content) const { return POINT{content.x + rect_.left, content.y + rect_.top}; }
+    bool TouchDown() const { return touchPan_.TouchDown(); }
     // Drops an image Canvas::Image cached under `key` (it is replaced by another).
     void ForgetImage(const std::wstring& key)
     {
@@ -242,6 +244,7 @@ private:
     static LRESULT CALLBACK Proc(HWND, UINT, WPARAM, LPARAM);
     bool HandleFrameMessage(UINT m, WPARAM w);
     bool HandleMouse(UINT m, LPARAM& l);
+    bool HandleTouchPan(UINT m, WPARAM w, LPARAM l);
     void Paint();      // the frame now, unless one is being drawn: then the one after
     void PaintFrame();
     bool PrepareSwapTarget(int w, int h);
@@ -288,6 +291,7 @@ private:
     bool releaseResize_ = false;
     unsigned presentGen_ = 0;
     double paintMs_ = 0;
+    TouchPanTracker touchPan_;
     // An animation's frames, logged when it ends (smoothness checks).
     struct Burst {
         double start = 0, last = 0, maxGap = 0, maxPaint = 0;

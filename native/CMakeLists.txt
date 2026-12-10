@@ -8,6 +8,8 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 # Static CRT: the core starts even if no runtime is installed.
 set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
 set(CMAKE_MSVC_DEBUG_INFORMATION_FORMAT "$<$<CONFIG:Debug,RelWithDebInfo,Release>:Embedded>")
+# Target Windows 10+ across the native tree so WM_POINTER* and WM_TOUCH APIs are declared.
+add_compile_definitions(WINVER=0x0A00 _WIN32_WINNT=0x0A00)
 # Release keeps its symbols (a .pdb beside the .exe, not shipped), so a hang or a crash can be
 # read; the optimisations are the same.
 if(ATRIUM_ASAN)

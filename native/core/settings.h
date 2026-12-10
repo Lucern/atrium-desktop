@@ -148,6 +148,7 @@ struct Settings {
     bool clickWindowPicker = false;
     bool taskbarAppVolume = false; // wheel: app volume; Ctrl+left click: app mute
     double taskbarAppVolumeStep = 2; // percentage points per wheel notch (integer, 1..20)
+    bool touchGestures = true;       // touch: tap icons, swipe inward for Start, swipe outward for notifications
     // Notifications (Atrium's own cards above the bell).
     double notifyTimeout = 6;        // seconds a popup stays (3..30)
     bool notifyAlways = false;       // popups stay until dismissed (ignores notifyTimeout)

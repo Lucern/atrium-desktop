@@ -182,6 +182,7 @@ Bar::Bar(HINSTANCE instance, bool debugCapturable, std::wstring display)
     input_ = CreateWindowExW( // NOLINT(cppcoreguidelines-prefer-member-initializer): after RegisterClasses
         WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TOPMOST | WS_EX_NOREDIRECTIONBITMAP, kInputClass, L"Atrium Bar Input", WS_POPUP, 0, 0, 1, 1, nullptr,
         nullptr, instance, nullptr);
+    RegisterTouchWindow(input_, TWF_WANTPALM);
     SetWindowLongPtrW(input_, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(this));
     SetWindowLongPtrW(input_, GWLP_WNDPROC, reinterpret_cast<LONG_PTR>(&Bar::InputProc));
     SetWindowLongPtrW(visual_, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(this));
@@ -510,6 +511,12 @@ void Bar::Apply(const Settings& s)
         HideTooltip();
     }
     settings_ = s;
+    if (!settings_.touchGestures) {
+        touch_.Cancel();
+        touchActive_ = false;
+        suppressTouchMouse_ = false;
+        touchPressed_.clear();
+    }
     if (displays_.empty())
         ReadDisplays();
     if (changed)

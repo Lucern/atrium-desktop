@@ -336,6 +336,51 @@ bool Surface::HandleMouse(UINT m, LPARAM& l)
     return false;
 }
 
+bool Surface::HandleTouchPan(UINT m, WPARAM w, LPARAM l)
+{
+    if (desktopLayer_ || clickThrough_ || hiding_)
+        return false;
+    switch (m) {
+    case WM_POINTERDOWN:
+    case WM_POINTERUPDATE:
+    case WM_POINTERUP:
+    case WM_POINTERCAPTURECHANGED: break;
+    default: return false;
+    }
+    const uint32_t id = GET_POINTERID_WPARAM(w);
+    if (m == WM_POINTERDOWN) {
+        POINTER_INPUT_TYPE type = PT_POINTER;
+        bool touchLike = GetPointerType(id, &type) && (type == PT_TOUCH || type == PT_PEN);
+        if (!touchLike) {
+            POINTER_INFO info{};
+            if (GetPointerInfo(id, &info)) {
+                type = info.pointerType;
+                touchLike = type == PT_TOUCH || type == PT_PEN;
+            }
+        }
+        if (!touchLike)
+            return false;
+        touchPan_.Down(id, {GET_X_LPARAM(l), GET_Y_LPARAM(l)});
+        return false;
+    }
+    if (m == WM_POINTERUP) {
+        touchPan_.Up(id);
+        return false;
+    }
+    if (m == WM_POINTERCAPTURECHANGED) {
+        touchPan_.Cancel();
+        return false;
+    }
+    bool firstVertical = false;
+    const int steps = touchPan_.Move(id, {GET_X_LPARAM(l), GET_Y_LPARAM(l)}, scale_, GetTickCount64(), &firstVertical);
+    if (firstVertical)
+        PostMessageW(hwnd_, WM_CANCELMODE, 0, 0);
+    if (steps == 0)
+        return false;
+    PostMessageW(hwnd_, WM_MOUSEWHEEL, MAKEWPARAM(0, short(-steps * WHEEL_DELTA)), l);
+    return true;
+}
+
 bool Surface::HandleFrameMessage(UINT m, WPARAM w)
 {
     switch (m) {
@@ -398,6 +443,10 @@ LRESULT CALLBACK Surface::Proc(HWND h, UINT m, WPARAM w, LPARAM l)
     if (self->clickThrough_ && m == WM_NCHITTEST)
         return HTTRANSPARENT;
     if (self->HandleFrameMessage(m, w))
+        return 0;
+    if (self->HandleTouchPan(m, w, l))
+        return 0;
+    if (self->touchPan_.ShouldSuppressClick(GetTickCount64()) && (m == WM_LBUTTONDOWN || m == WM_LBUTTONUP || m == WM_LBUTTONDBLCLK))
         return 0;
     if (self->HandleMouse(m, l))
         return 0;

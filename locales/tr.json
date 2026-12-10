@@ -275,6 +275,8 @@
   "Icon spacing": "Simge aralığı",
   "Click opens window picker": "Tıklama pencere seçiciyi açar",
   "Left-clicking a multi-window app icon opens its window previews instead of cycling through windows.": "Birden fazla penceresi olan uygulama simgesine sol tıklamak, pencereler arasında geçiş yapmak yerine pencere önizlemelerini açar.",
+  "Touch gestures on the taskbar": "Görev çubuğunda dokunmatik hareketler",
+  "Tap icons with larger hit targets, swipe inward for Start, swipe outward for Notifications, and scroll panels by touch.": "Daha büyük dokunma hedefleriyle simgelere dokunun, Başlat için içe, Bildirimler için dışa kaydırın ve panelleri dokunarak kaydırın.",
   "Huge": "Çok büyük",
   "Network": "Ağ",
   "No network available": "Kullanılabilir ağ yok",
