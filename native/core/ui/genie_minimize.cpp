@@ -22,6 +22,7 @@ namespace {
 constexpr UINT WM_GENIE_PICTURE = WM_APP + 0x5E;
 constexpr UINT WM_GENIE_RESTORE = WM_APP + 0x5F;
 constexpr UINT_PTR kWatchTimer = 0x4751, kIdleTimer = 0x4752, kFreshTimer = 0x4753, kStateTimer = 0x4754, kHwIdleTimer = 0x4755;
+constexpr UINT_PTR kThumbnailTimer = 0x4756;
 constexpr UINT kWatchMs = 300, kStateMs = 16, kFreshMs = 180, kIdleMs = 4000;
 constexpr ULONGLONG kDrawnMs = 350, kNearMs = 1000, kFarMs = 8000;
 constexpr double kHoldMs = 90;
@@ -240,6 +241,8 @@ GenieMinimize::GenieMinimize(HINSTANCE instance, std::function<std::optional<REC
                 surface_.Hide(false);
         } else if (m == WM_TIMER && w == kFreshTimer) {
             RunPending();
+        } else if (m == WM_TIMER && w == kThumbnailTimer) {
+            TickThumbnails(ClockMs());
         } else if (m == WM_GENIE_RESTORE) {
             RunRestores();
         } else if (m == WM_GENIE_PICTURE) {
@@ -377,6 +380,7 @@ void GenieMinimize::Shutdown()
     KillTimer(surface_.Hwnd(), kWatchTimer);
     KillTimer(surface_.Hwnd(), kIdleTimer);
     RunPending();
+    FinishThumbnails();
     Release(held_, !held_ || !(skip_ && skip_(held_)));
 
     std::vector<std::function<void()>> hwCallbacks = DrainHardwareFlights();
@@ -543,13 +547,13 @@ void GenieMinimize::Watch()
     if (!QueryWindowSnapshotKey(root, 0, key))
         return;
     PictureMeta& meta = EnsureProcessMeta(root, key);
+    meta.frame = Frame(root);
+    meta.poured = false;
     if (CheckHigherIntegrityGate(root, meta.integrityChecked, meta.higherIntegrity, WindowHasHigherIntegrity)) {
         if (held_ == root && !HasActiveHardwareMinimize(root))
             Release(root);
         return;
     }
-    meta.frame = Frame(root);
-    meta.poured = false;
     // Held (Windows' own animation off) only with a picture of the window as it is now: a stale one of
     // another size would pour the wrong shape, so Windows animates that one while a new picture is taken.
     const WindowPictureCache::Entry* cached = pictureCache_.Find(root, key.pid, key.creationTime);
@@ -618,15 +622,19 @@ void GenieMinimize::Unprime()
 
 void GenieMinimize::Minimizing(HWND window)
 {
-    if (!enabled_)
+    // An out-of-context minimize notification can arrive after the Dock already reversed the flight.
+    const auto active = std::ranges::find(thumbnailFlights_, window, &ThumbnailFlight::window);
+    if (!enabled_ || (active != thumbnailFlights_.end() && (!active->restoring || active->restore)))
         return;
     if (window != held_) {
-        // Windows animates it (not held yet): its picture, taken in front, stays for its restore. Others
-        // going down (Stage Manager's, Win+D) are not the user's minimize and are not logged.
+        // The caption button can be clicked before a snapshot arrives. Animate only the
+        // watched foreground window, not every background window minimized by Win+D.
         const auto meta = window == front_ ? pictureMeta_.find(window) : pictureMeta_.end();
-        if (meta == pictureMeta_.end() || meta->second.higherIntegrity)
+        if (meta == pictureMeta_.end() || (skip_ && skip_(window)))
             return;
         meta->second.poured = true;
+        if (const auto to = target_ ? target_(window) : std::nullopt; to && PlayThumbnail(window, meta->second.frame, *to, false, {}))
+            return;
         const WindowPictureCache::Entry* e = pictureCache_.Find(window, meta->second.key.pid, meta->second.key.creationTime);
         Log(L"genie: %p went down not held (picture %d, same size %d, icon %d, other owner %d)", window, e != nullptr,
             e && SameSize(e->frame, meta->second.frame), target_ && target_(window).has_value(), skip_ && skip_(window));
@@ -661,9 +669,13 @@ void GenieMinimize::Minimizing(HWND window)
 
 bool GenieMinimize::Minimize(HWND window, std::function<void()> minimize)
 {
-    if (!enabled_ || ShouldBypassGenieForHigherIntegrity(window, WindowHasHigherIntegrity) || pending_ || (skip_ && skip_(window)) || !target_ ||
-        !target_(window) || !IsGenieMinimizableWindow(window, true))
+    if (!enabled_ || pending_ || (skip_ && skip_(window)) || !IsGenieMinimizableWindow(window, true))
         return false;
+    const auto to = target_ ? target_(window) : std::nullopt;
+    if (!to)
+        return false;
+    if (WindowHasHigherIntegrity(window) || std::ranges::any_of(thumbnailFlights_, [window](const ThumbnailFlight& f) { return f.window == window; }))
+        return PlayThumbnail(window, Frame(window), *to, false, std::move(minimize));
     WindowSnapshotKey key{};
     QueryWindowSnapshotKey(window, 0, key);
     PictureMeta& meta = EnsureProcessMeta(window, key);
@@ -699,7 +711,8 @@ void GenieMinimize::RunPending()
         meta->second.poured = true;
     if (!enabled_ || !hit || !to) {
         Release(window);
-        minimize();
+        if (!enabled_ || !to || !PlayThumbnail(window, Frame(window), *to, false, minimize))
+            minimize();
         return;
     }
     if (hardwareHost_) {
@@ -712,12 +725,14 @@ void GenieMinimize::RunPending()
 
 bool GenieMinimize::Restore(HWND window, std::function<void()> restore)
 {
-    if (!enabled_ || ShouldBypassGenieForHigherIntegrity(window, WindowHasHigherIntegrity) || (skip_ && skip_(window)))
+    if (!enabled_ || !IsIconic(window) || !IsWindowVisible(window) || (skip_ && skip_(window)))
         return false;
-    const std::optional<CachedPictureHit> hit = LookupCachedPicture(window);
     const std::optional<RECT> to = target_ ? target_(window) : std::nullopt;
-    if (!hit || !to)
+    if (!to)
         return false;
+    const auto hit = WindowHasHigherIntegrity(window) ? std::nullopt : LookupCachedPicture(window);
+    if (!hit || std::ranges::any_of(thumbnailFlights_, [window](const ThumbnailFlight& f) { return f.window == window; }))
+        return PlayThumbnail(window, GenieThumbnail::RestoreFrame(window), *to, true, std::move(restore));
     eventMs_ = ClockMs();
     if (hardwareHost_) {
         LaunchHardwareFlight(window, *hit, *to, std::move(restore), true, false);
@@ -725,6 +740,71 @@ bool GenieMinimize::Restore(HWND window, std::function<void()> restore)
     }
     Launch(Flight{hit->picture, {}, hit->frame, *to, 0, window, std::move(restore)});
     return true;
+}
+
+bool GenieMinimize::PlayThumbnail(HWND window, const RECT& frame, const RECT& icon, bool restoring, std::function<void()> step)
+{
+    auto active = std::ranges::find(thumbnailFlights_, window, &ThumbnailFlight::window);
+    if (active != thumbnailFlights_.end()) {
+        if (active->thumbnail->SourceIsLive()) {
+            if (active->restoring != restoring) {
+                const double now = ClockMs();
+                const double elapsed = std::clamp(now - active->startMs, 0.0, active->durationMs);
+                active->startMs = now - (active->durationMs - elapsed);
+                active->restoring = restoring;
+                active->restore = restoring ? std::move(step) : nullptr;
+                if (!restoring && step)
+                    step();
+            }
+            return true;
+        }
+        thumbnailFlights_.erase(active);
+    }
+    auto pic = GenieThumbnail::Create(window, hardwareHost_ ? hardwareHost_->OverlayAnchorHwnd() : nullptr, frame, icon, restoring);
+    if (!pic)
+        return false;
+    if (!SetTimer(surface_.Hwnd(), kThumbnailTimer, kStateMs, nullptr)) {
+        Log(L"genie: thumbnail timer unavailable; using native transition");
+        return false;
+    }
+    thumbnailFlights_.push_back({window, std::move(pic), ClockMs(), flightMs_, restoring, restoring ? std::move(step) : nullptr});
+    if (!restoring && step)
+        step();
+    return true;
+}
+
+void GenieMinimize::TickThumbnails(double now)
+{
+    std::vector<std::function<void()>> due;
+    std::erase_if(thumbnailFlights_, [&](ThumbnailFlight& f) {
+        if (!f.thumbnail->SourceIsLive())
+            return true;
+        const double elapsed = now - f.startMs;
+        const float u = static_cast<float>(std::clamp(elapsed / f.durationMs, 0.0, 1.0));
+        const float alpha = 1.f - GenieSmoothStep(0.f, static_cast<float>(dissolveMs_), static_cast<float>(elapsed - f.durationMs - kHoldMs));
+        const HRESULT hr = f.thumbnail->Draw(f.restoring ? 1.f - u : u, alpha);
+        if (FAILED(hr))
+            Log(L"genie: DWM thumbnail update failed for %p (0x%08lX)", f.window, hr);
+        if (f.restore && (FAILED(hr) || u >= 1))
+            due.push_back(std::exchange(f.restore, nullptr));
+        return FAILED(hr) || (f.restoring ? alpha <= 0 : u >= 1);
+    });
+    if (thumbnailFlights_.empty())
+        KillTimer(surface_.Hwnd(), kThumbnailTimer);
+    for (const auto& step : due)
+        step();
+}
+
+void GenieMinimize::FinishThumbnails()
+{
+    KillTimer(surface_.Hwnd(), kThumbnailTimer);
+    std::vector<std::function<void()>> due;
+    for (auto& f : thumbnailFlights_)
+        if (f.restore && f.thumbnail->SourceIsLive())
+            due.push_back(std::move(f.restore));
+    thumbnailFlights_.clear();
+    for (const auto& step : due)
+        step();
 }
 
 void GenieMinimize::LaunchHardwareFlight(HWND window, const CachedPictureHit& hit, const RECT& to, std::function<void()> cb, bool isRestore, bool waitForCover)

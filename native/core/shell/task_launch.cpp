@@ -1,5 +1,6 @@
 // Task launch, single-instance fallback, window activation, and file opening helpers.
 #include "shell/task_model.h"
+#include "shell/process_integrity.h"
 #include "shell/shell_icon.h"
 #include "shell/shell_launch.h"
 #include "shell/task_rules.h"
@@ -403,9 +404,13 @@ bool OpenFilesWithTaskApp(const std::wstring& desktopExe, const std::wstring& au
 bool SendTaskSysCommand(HWND h, WPARAM command)
 {
     DWORD_PTR ignored = 0;
-    if (IsHungAppWindow(h)) {
-        ShowWindowAsync(h, command == SC_RESTORE ? SW_RESTORE : SW_MINIMIZE);
-        return true;
+    if (IsHungAppWindow(h) || WindowHasHigherIntegrity(h)) {
+        // A taskbar action only needs a show-state change; do not send a synchronous
+        // window message into a hung thread or across an integrity boundary.
+        const bool queued = ShowWindowAsync(h, command == SC_RESTORE ? SW_RESTORE : SW_MINIMIZE) != FALSE;
+        if (!queued)
+            Log(L"tasks: async show-state request failed for %p (%lu)", h, GetLastError());
+        return queued;
     }
     const bool sent = SendMessageTimeoutW(h, WM_SYSCOMMAND, command, 0, SMTO_ABORTIFHUNG, 500, &ignored) != 0;
     if (command == SC_MINIMIZE && ShouldFallbackMinimizeAfterSysCommand(sent, IsWindow(h) != FALSE, IsWindowVisible(h) != FALSE, IsIconic(h) != FALSE,

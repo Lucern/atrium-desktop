@@ -3,18 +3,20 @@
 // bar first; one the bar restores pours back out of its icon the same way and dissolves into the window.
 // Windows' own minimize animation is off for the window in front while this is on
 // (DWMWA_TRANSITIONS_FORCEDISABLED), once a picture of it is at hand, and back on as soon as it is down,
-// so restoring it some other way is Windows' own. A minimized window has nothing to show: the picture is
+// so restoring it some other way is Windows' own. For the hardware mesh a picture is
 // kept fresh while it is in front (often while the pointer is near its caption buttons, where a minimize
 // comes from), at its monitor's resolution, as Stage Manager keeps its pictures; pictures of windows
 // behind stay (a byte-bounded cache) so one brought back to front is held at once, if its picture still
 // has its size. The bar's own click takes a fresh one first. With the pointer near the caption buttons the
 // effect's layer is on screen, empty and click-through, its swap chain and the picture already on the GPU,
-// so the first frame is there as the window goes. Windows Stage Manager flies itself are left to it.
+// so the first frame is there as the window goes. Without a picture, or across an integrity boundary,
+// Windows composes the Genie from live DWM thumbnails instead. Stage Manager's windows are left to it.
 #pragma once
 
 #include "render/genie_mesh.h"
 #include "render/genie_renderer.h"
 #include "shell/task_rules.h"
+#include "ui/genie_thumbnail.h"
 #include "ui/surface.h"
 #include "ui/window_snapshot.h"
 
@@ -100,12 +102,6 @@ template<class ProbeFn> inline bool CheckHigherIntegrityGate(HWND window, bool& 
         integrityChecked = true;
     }
     return higherIntegrity;
-}
-
-// Returns true when `window` belongs to a higher-integrity process and must bypass Genie immediately.
-template<class ProbeFn> inline bool ShouldBypassGenieForHigherIntegrity(HWND window, ProbeFn&& probeHigherIntegrity)
-{
-    return window != nullptr && std::forward<ProbeFn>(probeHigherIntegrity)(window);
 }
 
 bool IsGenieMinimizableWindow(HWND hwnd, bool hasDockTarget = false);
@@ -249,6 +245,13 @@ private:
         RECT frame{};
         uint64_t pictureId = 0;
     };
+    struct ThumbnailFlight {
+        HWND window;
+        std::unique_ptr<GenieThumbnail> thumbnail;
+        double startMs, durationMs;
+        bool restoring;
+        std::function<void()> restore;
+    };
     struct Flight {
         std::shared_ptr<const WindowPicture> picture;
         std::wstring key;
@@ -306,6 +309,9 @@ private:
     void OnHardwareFramePresented(uint64_t flightId, uint64_t epoch, bool pourFinished);
     void OnHardwareDeviceLost(uint64_t epoch);
     void CancelHardwareFlights();
+    bool PlayThumbnail(HWND window, const RECT& frame, const RECT& icon, bool restoring, std::function<void()> step);
+    void TickThumbnails(double now);
+    void FinishThumbnails();
     void RunPending();            // the bar's minimize, its picture taken (or not in time)
     void RunRestores();           // flights out of the icon that have landed
     void Paint(Canvas& c);
@@ -329,6 +335,7 @@ private:
     uint64_t nextPictureId_ = 0;
     std::vector<Flight> flights_;
     std::vector<HardwareFlight> hwFlights_;
+    std::vector<ThumbnailFlight> thumbnailFlights_;
     GenieFlightStateMachine stateMachine_;
     unsigned flightGen_ = 0;
     HWND pending_ = nullptr; // the bar's minimize, waiting for its picture

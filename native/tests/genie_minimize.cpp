@@ -2,6 +2,7 @@
 
 #include "clock.h"
 #include "render/genie_renderer.h"
+#include "shell/displays.h"
 #include "shell/process_integrity.h"
 #include "shell/task_model.h"
 
@@ -27,6 +28,8 @@ struct GenieMinimizeTestAccess {
         g.LaunchHardwareFlight(window, hit, to, std::move(cb), isRestore, waitForCover);
     }
     static void Tick(GenieMinimize& g, double nowMs) { g.TickHardwareFlights(nowMs); }
+    static void TickThumbnails(GenieMinimize& g, double nowMs) { g.TickThumbnails(nowMs); }
+    static size_t Thumbnails(const GenieMinimize& g) { return g.thumbnailFlights_.size(); }
     static void ExpirePending(GenieMinimize& g) { g.RunPending(); }
     static bool RetainedAfterFocusChange(GenieMinimize& g, HWND window)
     {
@@ -183,8 +186,7 @@ TEST(GenieMinimizeTest, OnlyTheCurrentSnapshotCanFinishPendingMinimize)
 TEST(GenieMinimizeTest, ColdMinimizeRunsOnceAndAcceptsALatePicture)
 {
     const HINSTANCE inst = GetModuleHandleW(nullptr);
-    ScopedHwnd app{
-        CreateWindowExW(WS_EX_APPWINDOW, L"STATIC", L"Cold minimize", WS_OVERLAPPEDWINDOW, -30000, -30000, 400, 300, nullptr, nullptr, inst, nullptr)};
+    ScopedHwnd app{CreateWindowExW(WS_EX_APPWINDOW, L"STATIC", L"Cold minimize", WS_OVERLAPPEDWINDOW, 80, 80, 400, 300, nullptr, nullptr, inst, nullptr)};
     ASSERT_NE(app.hwnd, nullptr);
     ShowWindow(app.hwnd, SW_SHOWNOACTIVATE);
     GenieMinimize genie(inst, [](HWND) -> std::optional<RECT> { return RECT{10, 700, 58, 748}; }, [&](HWND h) { return h != app.hwnd; });
@@ -199,6 +201,13 @@ TEST(GenieMinimizeTest, ColdMinimizeRunsOnceAndAcceptsALatePicture)
     EXPECT_EQ(calls, 1);
     ASSERT_TRUE(IsIconic(app.hwnd));
     EXPECT_TRUE(GenieMinimizeTestAccess::RetainedAfterFocusChange(genie, app.hwnd));
+    ASSERT_EQ(GenieMinimizeTestAccess::Thumbnails(genie), 1u);
+    int restores = 0;
+    ASSERT_TRUE(genie.Restore(app.hwnd, [&] { ++restores; }));
+    genie.Minimizing(app.hwnd); // The earlier minimize's WinEvent reaches us after the restore click.
+    EXPECT_EQ(GenieMinimizeTestAccess::Thumbnails(genie), 1u);
+    GenieMinimizeTestAccess::TickThumbnails(genie, ClockMs() + 1200);
+    EXPECT_EQ(restores, 1);
 }
 
 TEST(GenieMinimizeTest, HigherIntegrityGateCachesAndResets)
@@ -237,12 +246,65 @@ TEST(GenieMinimizeTest, HigherIntegrityGateCachesAndResets)
 
     // Null HWND never probes.
     EXPECT_FALSE(CheckHigherIntegrityGate(nullptr, integrityChecked, higherIntegrity, probeTrue));
-    EXPECT_FALSE(ShouldBypassGenieForHigherIntegrity(nullptr, probeTrue));
     EXPECT_EQ(probeCalls, 2);
+}
 
-    EXPECT_TRUE(ShouldBypassGenieForHigherIntegrity(window, probeTrue));
-    EXPECT_FALSE(ShouldBypassGenieForHigherIntegrity(window, probeFalse));
-    EXPECT_EQ(probeCalls, 4);
+TEST(GenieMinimizeTest, FirstDockRestoreUsesDwmWithoutAnimatingAnAlreadyVisibleWindow)
+{
+    const HINSTANCE inst = GetModuleHandleW(nullptr);
+    ScopedHwnd app{CreateWindowExW(WS_EX_APPWINDOW, L"STATIC", L"Cold restore", WS_OVERLAPPEDWINDOW, 80, 80, 320, 220, nullptr, nullptr, inst, nullptr)};
+    ASSERT_TRUE(app.hwnd);
+    ShowWindow(app.hwnd, SW_SHOWMINNOACTIVE);
+    ASSERT_TRUE(IsIconic(app.hwnd));
+    GenieMinimize genie(inst, [](HWND) -> std::optional<RECT> { return RECT{230, 420, 270, 460}; }, [&](HWND h) { return h != app.hwnd; });
+    genie.SetEnabled(true);
+    int restores = 0;
+    auto restore = [&] {
+        ++restores;
+        ShowWindow(app.hwnd, SW_SHOWNOACTIVATE);
+    };
+    ASSERT_TRUE(genie.Restore(app.hwnd, restore)); // Already minimized before Genie even started.
+    ASSERT_TRUE(genie.Restore(app.hwnd, restore)); // Repeat click before landing.
+    EXPECT_EQ(GenieMinimizeTestAccess::Thumbnails(genie), 1u);
+    GenieMinimizeTestAccess::TickThumbnails(genie, ClockMs() + 200);
+    EXPECT_EQ(restores, 0);
+    GenieMinimizeTestAccess::TickThumbnails(genie, ClockMs() + 1200);
+    EXPECT_EQ(restores, 1);
+    EXPECT_EQ(GenieMinimizeTestAccess::Thumbnails(genie), 0u);
+    EXPECT_FALSE(genie.Restore(app.hwnd, restore));
+}
+
+TEST(GenieMinimizeTest, DisablingDuringFirstDockRestoreDoesNotLoseTheClick)
+{
+    const HINSTANCE inst = GetModuleHandleW(nullptr);
+    ScopedHwnd app{CreateWindowExW(WS_EX_APPWINDOW, L"STATIC", L"Pending restore", WS_OVERLAPPEDWINDOW, 70, 70, 320, 220, nullptr, nullptr, inst, nullptr)};
+    ASSERT_TRUE(app.hwnd);
+    ShowWindow(app.hwnd, SW_SHOWMINNOACTIVE);
+    GenieMinimize genie(inst, [](HWND) -> std::optional<RECT> { return RECT{250, 400, 290, 440}; }, [&](HWND h) { return h != app.hwnd; });
+    genie.SetEnabled(true);
+    int restores = 0;
+    ASSERT_TRUE(genie.Restore(app.hwnd, [&] { ++restores; }));
+    genie.SetEnabled(false);
+    EXPECT_EQ(restores, 1);
+    EXPECT_EQ(GenieMinimizeTestAccess::Thumbnails(genie), 0u);
+}
+
+TEST(GenieMinimizeTest, ColdRestoreLandsAtPreviousScreenPositionOnEachDisplay)
+{
+    const auto displays = ConnectedDisplays();
+    ASSERT_FALSE(displays.empty());
+    for (const auto& display : displays) {
+        ScopedHwnd app{CreateWindowExW(WS_EX_APPWINDOW, L"STATIC", L"Restore position", WS_OVERLAPPEDWINDOW, display.work.left + 40, display.work.top + 40, 260,
+                                       180, nullptr, nullptr, GetModuleHandleW(nullptr), nullptr)};
+        ASSERT_TRUE(app.hwnd);
+        ShowWindow(app.hwnd, SW_SHOWNOACTIVATE);
+        RECT before{};
+        ASSERT_TRUE(GetWindowRect(app.hwnd, &before));
+        ShowWindow(app.hwnd, SW_SHOWMINNOACTIVE);
+        ASSERT_TRUE(IsIconic(app.hwnd));
+        const RECT landing = GenieThumbnail::RestoreFrame(app.hwnd);
+        EXPECT_TRUE(EqualRect(&before, &landing));
+    }
 }
 
 TEST(GenieMinimizeTest, SameProcessWindowNotHigherIntegrity)
