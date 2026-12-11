@@ -510,7 +510,7 @@ void RaiseTaskWindow(HWND h, HWND ui, UINT restoreMsg, const std::function<void(
     const HWND target = SelectActivationTarget(h, ownerEnabled, candidate(enabledPopup), candidate(GetLastActivePopup(h)));
     auto isFront = [&] {
         HWND fg = GetForegroundWindow();
-        return fg == target || fg == h || (fg && GetAncestor(fg, GA_ROOTOWNER) == h);
+        return fg == target || fg == h || TaskWindowRoot(fg) == h;
     };
     if (isFront() || (SetForegroundWindow(target) && isFront()))
         return;

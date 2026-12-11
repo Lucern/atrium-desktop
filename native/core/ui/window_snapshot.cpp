@@ -1,6 +1,7 @@
 #include "ui/window_snapshot.h"
 
 #include "log.h"
+#include "shell/menu_tracking.h"
 #include "shell/process_integrity.h"
 #include "render/window_capture.h"
 #include "win32_path.h"
@@ -206,6 +207,9 @@ WindowPicture TryPrintWindow(HWND window, const RECT& win, const RECT& frame, in
     if ((stopEvent && WaitForSingleObject(stopEvent, 0) == WAIT_OBJECT_0) || !CanPrintWindow(window))
         return {};
     DWORD_PTR ping = 0;
+    // Let the compositor fallback take the picture rather than synchronously repainting a menu's owner.
+    if (ThreadIsTrackingSystemMenu(GetWindowThreadProcessId(window, nullptr)))
+        return {};
     if (!SendMessageTimeoutW(window, WM_NULL, 0, 0, SMTO_ABORTIFHUNG | SMTO_BLOCK, 150, &ping)) {
         pwErr = GetLastError();
         return {};

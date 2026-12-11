@@ -7,6 +7,7 @@
 #include "desktop_helpers.h"
 #include "log.h"
 #include "shell/games.h"
+#include "shell/menu_tracking.h"
 #include "shell/shell_taskbar.h"
 #include "win32_path.h"
 
@@ -353,6 +354,8 @@ void Bar::UpdateCover()
 
 void Bar::Raise()
 {
+    if (ThreadIsTrackingSystemMenu(0))
+        return;
     SetWindowPos(visual_, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER);
     SetWindowPos(input_, visual_, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER);
 }
@@ -403,11 +406,12 @@ void Bar::PlaceWindows(const RECT& win, bool shown)
     const bool becomingVisible = shown && !appliedVisible_;
     const bool allowFs = revealed_ || (settings_.autoHide == L"never" && !settings_.barFullscreenHide);
     const bool wantTopmost = shown && !belowTray_ && (becomingVisible || (GetWindowLongPtrW(visual_, GWL_EXSTYLE) & WS_EX_TOPMOST) == 0);
-    const bool canRaise = wantTopmost && !ScanAboveVisual(win, ShellTaskbar(), allowFs).ignoredCover;
+    const bool menuOpen = shown && ThreadIsTrackingSystemMenu(0);
+    const bool canRaise = !menuOpen && wantTopmost && !ScanAboveVisual(win, ShellTaskbar(), allowFs).ignoredCover;
     const UINT visualZ = canRaise ? 0 : SWP_NOZORDER;
     SetWindowPos(visual_, HWND_TOPMOST, win.left, win.top, win.right - win.left, win.bottom - win.top, SWP_NOACTIVATE | show | visualZ);
     // Input window right below the visual one, region = the rounded shape.
-    SetWindowPos(input_, visual_, win.left, win.top, win.right - win.left, win.bottom - win.top, SWP_NOACTIVATE | show);
+    SetWindowPos(input_, visual_, win.left, win.top, win.right - win.left, win.bottom - win.top, SWP_NOACTIVATE | show | (menuOpen ? SWP_NOZORDER : 0));
     applied_ = win;
     appliedVisible_ = shown;
     if (becomingVisible)
@@ -429,7 +433,7 @@ bool ShouldIgnoreTopmostCover(std::wstring_view cls, LONG_PTR style, LONG_PTR ex
 void Bar::GuardStacking(const wchar_t* why)
 {
     UpdateCover();
-    if (!visible_ || tucked_ || dragging_) {
+    if (!visible_ || tucked_ || dragging_ || ThreadIsTrackingSystemMenu(0)) {
         if (tucked_ && belowTray_) {
             belowTray_ = false;
             SetTimer(input_, kGuardTimer, kGuardMs, nullptr);

@@ -1,4 +1,5 @@
 #include "shell/desktop_agent_host.h"
+#include "shell/menu_tracking.h"
 
 #include "log.h"
 #include "settings.h"
@@ -1071,9 +1072,12 @@ void DesktopAgentHostApp::OnDropPollTimer()
     prevButtonDown_ = buttonDown;
     GUITHREADINFO gui{sizeof(gui)};
     DWORD capturePid = 0;
-    if (GetGUIThreadInfo(0, &gui) && gui.hwndCapture)
+    const bool haveGui = GetGUIThreadInfo(0, &gui) != FALSE;
+    if (haveGui && gui.hwndCapture)
         GetWindowThreadProcessId(gui.hwndCapture, &capturePid);
-    const bool externalDrag = buttonDown && !buttonPressedInsideOverlay_ && (capturePid != corePid_) && (GetCapture() == nullptr);
+    // Explorer's popup loop can capture the mouse too; a menu selection is not a file drag.
+    const bool externalDrag =
+        haveGui && !IsTrackingSystemMenu(gui) && buttonDown && !buttonPressedInsideOverlay_ && (capturePid != corePid_) && (GetCapture() == nullptr);
     bool anyInDrag = false;
     for (auto& [id, ov] : overlays_) {
         const bool cursorIn = PtInRect(&ov.rect, pt) != FALSE;

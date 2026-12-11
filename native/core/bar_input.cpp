@@ -1,4 +1,5 @@
 #include "bar.h"
+#include "shell/menu_tracking.h"
 #include "clock.h"
 #include "localization.h"
 #include "log.h"
@@ -750,7 +751,7 @@ std::wstring Bar::TooltipText(const std::wstring& key) const
 
 void Bar::ShowTooltip()
 {
-    if (!visible_ || slidOut_) {
+    if (!visible_ || slidOut_ || ThreadIsTrackingSystemMenu(0)) {
         HideTooltip();
         return;
     }

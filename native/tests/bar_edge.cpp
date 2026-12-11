@@ -2,6 +2,7 @@
 #include "bar_edge.h"
 #include "bar_stacking.h"
 #include "shell/displays.h"
+#include "shell/menu_tracking.h"
 #include "ui/menu_bar.h"
 
 #include <gtest/gtest.h>
@@ -140,6 +141,7 @@ TEST(BarEdgeTest, BarWindowPlacementMargins)
 
 TEST(BarEdgeTest, TopmostCoverPolicyIgnoresMenusAndOverlays)
 {
+    EXPECT_TRUE(ShouldIgnoreTopmostCover(L"Microsoft.UI.Content.PopupWindowSiteBridge", WS_POPUP, 0, false, false));
     EXPECT_TRUE(ShouldIgnoreTopmostCover(L"#32768", 0, 0, false, false)) << "native menu class is ignored";
     EXPECT_TRUE(ShouldIgnoreTopmostCover(L"tooltips_class32", 0, 0, false, false)) << "tooltip class is ignored";
     EXPECT_TRUE(ShouldIgnoreTopmostCover(L"CustomOverlay", 0, WS_EX_TRANSPARENT | WS_EX_LAYERED, false, false)) << "click-through overlay is ignored";
@@ -157,6 +159,21 @@ TEST(BarEdgeTest, TopmostCoverPolicyIgnoresMenusAndOverlays)
         << "bare overlapped tool window (Qt) is ignored";
     EXPECT_TRUE(ShouldIgnoreTopmostCover(L"Chrome_WidgetWin_1", WS_CLIPSIBLINGS | WS_CAPTION | WS_MINIMIZEBOX, WS_EX_WINDOWEDGE, true, false))
         << "foreground caption-bit window without a system menu (Electron) is ignored";
+}
+
+TEST(BarEdgeTest, MenuTrackingWithoutMouseCaptureStillOwnsInput)
+{
+    GUITHREADINFO gui{sizeof(gui)};
+    for (DWORD flag : {GUI_INMENUMODE, GUI_POPUPMENUMODE, GUI_SYSTEMMENUMODE}) {
+        gui.flags = flag;
+        EXPECT_TRUE(IsTrackingSystemMenu(gui));
+    }
+    gui.flags = 0;
+    gui.hwndMenuOwner = reinterpret_cast<HWND>(1);
+    EXPECT_TRUE(IsTrackingSystemMenu(gui));
+    gui.hwndMenuOwner = nullptr;
+    gui.hwndCapture = reinterpret_cast<HWND>(1);
+    EXPECT_FALSE(IsTrackingSystemMenu(gui)) << "ordinary captured drags must still reach the drop target";
 }
 
 TEST(BarEdgeTest, TopmostCoverPolicyPreservesNonMenuWindows)

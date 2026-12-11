@@ -149,7 +149,7 @@ bool Bar::ResolveLayoutTarget(RelayoutTarget& out)
         return false;
     out.primary = (out.mi.dwFlags & MONITORINFOF_PRIMARY) != 0;
     filterTasks_ = FilterTasksOnDisplay(settings_.taskbarApps, out.primary);
-    items_ = TaskItemsForDisplay(allItems_, settings_.taskbarApps, out.primary, out.mon, GetAncestor(GetForegroundWindow(), GA_ROOTOWNER),
+    items_ = TaskItemsForDisplay(allItems_, settings_.taskbarApps, out.primary, out.mon, TaskWindowRoot(GetForegroundWindow()),
                                  [](HWND window) { return MonitorFromWindow(window, MONITOR_DEFAULTTONEAREST); });
     UINT dpiX = 96, dpiY = 96;
     GetDpiForMonitor(out.mon, MDT_EFFECTIVE_DPI, &dpiX, &dpiY);

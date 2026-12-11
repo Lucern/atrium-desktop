@@ -5,6 +5,7 @@
 #include "render/capture.h"
 #include "shell/displays.h"
 #include "shell/games.h"
+#include "shell/menu_tracking.h"
 #include "shell/radios.h"
 #include "shell/shell_icon.h"
 #include "shell/shell_taskbar.h"
@@ -581,7 +582,7 @@ void MenuBar::WatchPointer()
 MenuBar::CoverScan MenuBar::ScanCoverAbove(bool scanAll) const
 {
     CoverScan scan;
-    if (!monitor_ || GameInFront(monitor_)) {
+    if (!monitor_ || ThreadIsTrackingSystemMenu(0) || GameInFront(monitor_)) {
         scan.protectedAbove = monitor_ != nullptr;
         return scan;
     }

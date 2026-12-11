@@ -180,11 +180,25 @@ void TaskModel::Impl::OnEvent(DWORD event, HWND hwnd)
     MarkDirty();
 }
 
+HWND TaskWindowRoot(HWND window)
+{
+    HWND root = window ? GetAncestor(window, GA_ROOT) : nullptr;
+    // An owned APPWINDOW has its own taskbar button. Dialogs belong to the nearest such
+    // window, not to the hidden owner some desktop frameworks put above it.
+    while (root && !(GetWindowLongPtrW(root, GWL_EXSTYLE) & WS_EX_APPWINDOW)) {
+        HWND owner = GetWindow(root, GW_OWNER);
+        if (!owner)
+            break;
+        root = owner;
+    }
+    return root;
+}
+
 void TaskModel::Impl::NoteForeground(HWND fg)
 {
     if (!fg)
         return;
-    HWND root = GetAncestor(fg, GA_ROOTOWNER);
+    HWND root = TaskWindowRoot(fg);
     lastActive[fg] = ++seq;
     attention.erase(fg);
     // The app in front: also a window of it that flashed hidden (in the tray) has been answered.
@@ -256,10 +270,10 @@ bool TaskModel::Impl::HandleMessage(UINT msg, WPARAM wp, LPARAM lp)
 void TaskModel::Impl::OnShellHook(WPARAM code, HWND hwnd)
 {
     if (code == HSHELL_FLASH && hwnd) {
-        HWND root = GetAncestor(hwnd, GA_ROOTOWNER);
+        HWND root = TaskWindowRoot(hwnd);
         root = root ? root : hwnd;
         HWND fg = GetForegroundWindow();
-        if (root != fg && root != GetAncestor(fg, GA_ROOTOWNER)) {
+        if (root != fg && root != TaskWindowRoot(fg)) {
             attention.insert(root);
             if (onFlash)
                 onFlash(root);
@@ -300,14 +314,7 @@ void TaskModel::Impl::Tick()
     }
 }
 
-HWND TaskModel::Impl::ForegroundRoot() const
-{
-    HWND fg = GetForegroundWindow();
-    if (!fg)
-        return nullptr;
-    HWND root = GetAncestor(fg, GA_ROOTOWNER);
-    return root ? root : fg;
-}
+HWND TaskModel::Impl::ForegroundRoot() const { return TaskWindowRoot(GetForegroundWindow()); }
 
 BOOL CALLBACK TaskModel::Impl::CollectWindow(HWND h, LPARAM lp)
 {
@@ -597,7 +604,7 @@ void TaskModel::Impl::RecordWindowInGroup(const TaskScanRec& r, size_t pinCount,
     t.windows.push_back(r.hwnd);
     if (t.pid == 0 && r.info.pid != 0)
         t.pid = r.info.pid;
-    if (fg && (r.hwnd == fg || GetAncestor(r.hwnd, GA_ROOTOWNER) == fg))
+    if (r.hwnd == fg)
         t.active = true;
     if (attention.contains(r.hwnd))
         t.attention = true;

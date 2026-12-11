@@ -69,7 +69,7 @@ inline bool IsProtectedGenieWindowClass(std::wstring_view className)
 // Style/taskbar eligibility for Genie minimize: accepts standard captioned windows, frameless
 // minimizable/resizable app windows (e.g. Qt/WPS), and owned WS_EX_APPWINDOW windows (e.g. WeCom),
 // while rejecting tool windows, child windows, click-through overlays, and popups without taskbar identity.
-inline bool IsMinimizableWindowCandidate(LONG_PTR style, LONG_PTR exStyle, bool hasOwner, LONG width, LONG height)
+inline bool IsMinimizableWindowCandidate(LONG_PTR style, LONG_PTR exStyle, bool hasOwner, LONG width, LONG height, bool hasDockTarget = false)
 {
     if ((style & WS_CHILD) != 0 || (exStyle & WS_EX_TOOLWINDOW) != 0)
         return false;
@@ -79,13 +79,15 @@ inline bool IsMinimizableWindowCandidate(LONG_PTR style, LONG_PTR exStyle, bool 
     const bool hasMinBox = (style & WS_MINIMIZEBOX) != 0;
     const bool isAppWindow = (exStyle & WS_EX_APPWINDOW) != 0;
     const bool isResizableApp = (style & WS_THICKFRAME) != 0 && (exStyle & WS_EX_TOPMOST) == 0;
-    return hasCaption || hasMinBox || isAppWindow || isResizableApp;
+    // Some applications draw their own minimize button and expose only WS_POPUP.
+    const bool customFrame = hasDockTarget && (style & WS_POPUP) && !hasOwner && !(exStyle & (WS_EX_TOPMOST | WS_EX_NOACTIVATE));
+    return hasCaption || hasMinBox || isAppWindow || isResizableApp || customFrame;
 }
 
-// Triggers the pending minimize fallback immediately when a capture fails or cannot be cached for the active pending request.
-inline bool ShouldRunPendingOnSnapshotFailure(HWND completedWindow, HWND pendingWindow, uint64_t completedRequestId, uint64_t pendingRequestId, bool ok)
+// Watch and urgent captures can complete back to back for the same HWND.
+inline bool MatchesPendingGenieSnapshot(HWND completedWindow, HWND pendingWindow, uint64_t completedRequestId, uint64_t pendingRequestId)
 {
-    return !ok && completedWindow != nullptr && completedWindow == pendingWindow && pendingRequestId != 0 && completedRequestId == pendingRequestId;
+    return completedWindow && completedWindow == pendingWindow && pendingRequestId != 0 && completedRequestId == pendingRequestId;
 }
 
 // Caches higher-integrity isolation state once per process-bound window entry so Watch() skips repeated probes.
@@ -106,7 +108,7 @@ template<class ProbeFn> inline bool ShouldBypassGenieForHigherIntegrity(HWND win
     return window != nullptr && std::forward<ProbeFn>(probeHigherIntegrity)(window);
 }
 
-bool IsGenieMinimizableWindow(HWND hwnd);
+bool IsGenieMinimizableWindow(HWND hwnd, bool hasDockTarget = false);
 
 // Ref-counted DWM transition-disable lease so nested holds/flights preserve the prior DWM state.
 class GenieTransitionLeases {
@@ -321,7 +323,6 @@ private:
     bool enabled_ = false;
     HWINEVENTHOOK hook_ = nullptr, fgHook_ = nullptr;
     HWND front_ = nullptr, held_ = nullptr; // the window in front; the one whose animations are off
-    ULONGLONG frontSince_ = 0;
     WindowPictureCache pictureCache_;
     std::unordered_map<HWND, PictureMeta> pictureMeta_;
     uint64_t nextPictureGen_ = 0;

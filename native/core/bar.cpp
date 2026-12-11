@@ -198,8 +198,7 @@ Bar::Bar(HINSTANCE instance, bool debugCapturable, std::wstring display)
 
     // A compact Dock-style label, using the same material and adaptive ink as
     // every other surface. It never takes focus or receives pointer input.
-    tooltip_ = std::make_unique<Surface>(instance, L"Atrium Hover Label", false);
-    tooltip_->message = [](UINT m, WPARAM, LPARAM, LRESULT& result) { return m == WM_NCHITTEST ? (result = HTTRANSPARENT, true) : false; };
+    tooltip_ = std::make_unique<Surface>(instance, L"Atrium Hover Label", false, 12.f, false, true);
     tooltip_->paint = [this](Canvas& c) {
         auto bounds = D2D1::RectF(0, 0, tooltipSize_.width, tooltipSize_.height);
         if (c.panel)

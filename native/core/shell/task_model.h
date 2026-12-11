@@ -36,6 +36,7 @@ struct TaskItem {
 };
 
 bool AllowsMultipleWindows(const PinnedApp& app);
+HWND TaskWindowRoot(HWND window);
 
 enum class CloseAction { SkipDisabled, SendWmClose, PostSysCommandClose };
 using CloseWindowDecision = CloseAction;

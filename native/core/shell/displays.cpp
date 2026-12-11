@@ -1,5 +1,6 @@
 #include "displays.h"
 #include "shell/games.h"
+#include "shell/menu_tracking.h"
 #include "shell/task_model.h"
 #include "win32_path.h"
 
@@ -429,7 +430,7 @@ bool AllowsMouseEdgeSummon(HMONITOR monitor, bool* requireDwell)
     if (!in.buttonDownOrCaptured) {
         if (HWND fg = GetForegroundWindow()) {
             GUITHREADINFO gti{sizeof(gti)};
-            if (GetGUIThreadInfo(GetWindowThreadProcessId(fg, nullptr), &gti) && gti.hwndCapture != nullptr)
+            if (GetGUIThreadInfo(GetWindowThreadProcessId(fg, nullptr), &gti) && (gti.hwndCapture || IsTrackingSystemMenu(gti)))
                 in.buttonDownOrCaptured = true;
         }
     }
@@ -465,6 +466,7 @@ bool ShouldIgnoreTopmostOverlayWindow(std::wstring_view cls, LONG_PTR style, LON
                                               L"NotifyIconOverflowWindow",
                                               L"TopLevelWindowForOverflowXamlIsland",
                                               L"Xaml_WindowedPopupClass",
+                                              L"Microsoft.UI.Content.PopupWindowSiteBridge",
                                               L"XamlExplorerHostIslandWindow",
                                               L"Windows.UI.Core.CoreWindow",
                                               L"SysShadow",

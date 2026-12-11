@@ -3,6 +3,7 @@
 #include "clock.h"
 #include "render/genie_renderer.h"
 #include "shell/process_integrity.h"
+#include "shell/task_model.h"
 
 #include <dwmapi.h>
 #include <gtest/gtest.h>
@@ -26,6 +27,12 @@ struct GenieMinimizeTestAccess {
         g.LaunchHardwareFlight(window, hit, to, std::move(cb), isRestore, waitForCover);
     }
     static void Tick(GenieMinimize& g, double nowMs) { g.TickHardwareFlights(nowMs); }
+    static void ExpirePending(GenieMinimize& g) { g.RunPending(); }
+    static bool RetainedAfterFocusChange(GenieMinimize& g, HWND window)
+    {
+        g.PruneWatchMeta(nullptr);
+        return g.pictureMeta_.contains(window);
+    }
 };
 
 } // namespace atrium
@@ -60,6 +67,12 @@ TEST(GenieMinimizeTest, MinimizableWindowCandidateRules)
 
     // Resizable frameless app window without WS_CAPTION or WS_MINIMIZEBOX.
     EXPECT_TRUE(IsMinimizableWindowCandidate(WS_POPUP | WS_THICKFRAME, 0, false, kW, kH));
+
+    // An ownerless custom frame with a real Dock button is not a transient menu.
+    EXPECT_TRUE(IsMinimizableWindowCandidate(WS_POPUP, 0, false, kW, kH, true));
+    EXPECT_FALSE(IsMinimizableWindowCandidate(WS_POPUP, 0, false, kW, kH));
+    EXPECT_FALSE(IsMinimizableWindowCandidate(WS_POPUP, WS_EX_TOPMOST, false, kW, kH, true));
+    EXPECT_FALSE(IsMinimizableWindowCandidate(WS_POPUP, 0, true, kW, kH, true));
 
     // WeCom-style owned window with WS_EX_APPWINDOW taskbar identity.
     EXPECT_TRUE(IsMinimizableWindowCandidate(WS_POPUP | WS_MINIMIZEBOX, WS_EX_APPWINDOW, true, kW, kH));
@@ -119,6 +132,11 @@ TEST(GenieMinimizeTest, LiveHwndMinimizableChecks)
         CreateWindowExW(WS_EX_APPWINDOW, L"STATIC", L"OwnedApp", WS_POPUP | WS_VISIBLE, -30000, -30000, 400, 300, hiddenOwner.hwnd, nullptr, inst, nullptr)};
     ASSERT_NE(ownedApp.hwnd, nullptr);
     EXPECT_TRUE(IsGenieMinimizableWindow(ownedApp.hwnd));
+    EXPECT_EQ(TaskWindowRoot(ownedApp.hwnd), ownedApp.hwnd);
+
+    ScopedHwnd dialog{CreateWindowExW(0, L"STATIC", L"Dialog", WS_POPUP | WS_CAPTION, 0, 0, 100, 100, ownedApp.hwnd, nullptr, inst, nullptr)};
+    ASSERT_NE(dialog.hwnd, nullptr);
+    EXPECT_EQ(TaskWindowRoot(dialog.hwnd), ownedApp.hwnd);
 
     // Owned popup without WS_EX_APPWINDOW must be rejected.
     ScopedHwnd ownedPopup{
@@ -146,26 +164,41 @@ TEST(GenieMinimizeTest, LiveHwndMinimizableChecks)
         EXPECT_FALSE(IsGenieMinimizableWindow(cloaked.hwnd));
 }
 
-TEST(GenieMinimizeTest, FailedSnapshotImmediateFallback)
+TEST(GenieMinimizeTest, OnlyTheCurrentSnapshotCanFinishPendingMinimize)
 {
     const HWND pending = reinterpret_cast<HWND>(static_cast<uintptr_t>(0x1234));
     const HWND other = reinterpret_cast<HWND>(static_cast<uintptr_t>(0x5678));
 
-    // Failed capture matching the active pending window and requestId triggers RunPending() immediately.
-    EXPECT_TRUE(ShouldRunPendingOnSnapshotFailure(pending, pending, 42, 42, false));
+    EXPECT_TRUE(MatchesPendingGenieSnapshot(pending, pending, 42, 42));
+    EXPECT_FALSE(MatchesPendingGenieSnapshot(pending, pending, 0, 42)); // earlier foreground prefetch
+    EXPECT_FALSE(MatchesPendingGenieSnapshot(pending, pending, 41, 42)); // earlier click
+    EXPECT_FALSE(MatchesPendingGenieSnapshot(pending, pending, 42, 0));
+    EXPECT_FALSE(MatchesPendingGenieSnapshot(pending, pending, 0, 0));
+    EXPECT_FALSE(MatchesPendingGenieSnapshot(other, pending, 42, 42));
+    EXPECT_FALSE(MatchesPendingGenieSnapshot(nullptr, pending, 42, 42));
+    EXPECT_FALSE(MatchesPendingGenieSnapshot(pending, nullptr, 42, 42));
+    EXPECT_FALSE(MatchesPendingGenieSnapshot(nullptr, nullptr, 42, 42));
+}
 
-    // Stale Watch() (requestId == 0), older requestIds, and unset pendingRequestId must not trigger fallback.
-    EXPECT_FALSE(ShouldRunPendingOnSnapshotFailure(pending, pending, 0, 42, false));
-    EXPECT_FALSE(ShouldRunPendingOnSnapshotFailure(pending, pending, 41, 42, false));
-    EXPECT_FALSE(ShouldRunPendingOnSnapshotFailure(pending, pending, 42, 0, false));
-    EXPECT_FALSE(ShouldRunPendingOnSnapshotFailure(pending, pending, 0, 0, false));
-
-    // Successful captures, unrelated windows, and null handles must not trigger the failure fallback.
-    EXPECT_FALSE(ShouldRunPendingOnSnapshotFailure(pending, pending, 42, 42, true));
-    EXPECT_FALSE(ShouldRunPendingOnSnapshotFailure(other, pending, 42, 42, false));
-    EXPECT_FALSE(ShouldRunPendingOnSnapshotFailure(nullptr, pending, 42, 42, false));
-    EXPECT_FALSE(ShouldRunPendingOnSnapshotFailure(pending, nullptr, 42, 42, false));
-    EXPECT_FALSE(ShouldRunPendingOnSnapshotFailure(nullptr, nullptr, 42, 42, false));
+TEST(GenieMinimizeTest, ColdMinimizeRunsOnceAndAcceptsALatePicture)
+{
+    const HINSTANCE inst = GetModuleHandleW(nullptr);
+    ScopedHwnd app{
+        CreateWindowExW(WS_EX_APPWINDOW, L"STATIC", L"Cold minimize", WS_OVERLAPPEDWINDOW, -30000, -30000, 400, 300, nullptr, nullptr, inst, nullptr)};
+    ASSERT_NE(app.hwnd, nullptr);
+    ShowWindow(app.hwnd, SW_SHOWNOACTIVATE);
+    GenieMinimize genie(inst, [](HWND) -> std::optional<RECT> { return RECT{10, 700, 58, 748}; }, [&](HWND h) { return h != app.hwnd; });
+    genie.SetEnabled(true);
+    int calls = 0;
+    ASSERT_TRUE(genie.Minimize(app.hwnd, [&] {
+        ++calls;
+        ShowWindow(app.hwnd, SW_SHOWMINNOACTIVE);
+    }));
+    GenieMinimizeTestAccess::ExpirePending(genie);
+    GenieMinimizeTestAccess::ExpirePending(genie);
+    EXPECT_EQ(calls, 1);
+    ASSERT_TRUE(IsIconic(app.hwnd));
+    EXPECT_TRUE(GenieMinimizeTestAccess::RetainedAfterFocusChange(genie, app.hwnd));
 }
 
 TEST(GenieMinimizeTest, HigherIntegrityGateCachesAndResets)
