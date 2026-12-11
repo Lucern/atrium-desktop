@@ -125,3 +125,49 @@ TEST(TouchGesturesTest, DetectsTouchSynthesizedMouseExtraInfoAndRoundTripsSettin
     ASSERT_TRUE(Settings::FromJson(s.ToJson(), Settings{}, roundTripped));
     EXPECT_FALSE(roundTripped.touchGestures);
 }
+
+TEST(TouchGesturesTest, LongPressTriggersOnceWithinHoldSlopAndSuppressesTap)
+{
+    TouchGestureDetector d;
+    d.Down(1, {100, 100}, 1000);
+    d.Move(1, {105, 96}, 1200);
+    EXPECT_TRUE(d.WithinHoldSlop());
+    EXPECT_FALSE(d.TriggerLongPress(1000 + TouchGestureDetector::kLongPressMs - 1));
+    EXPECT_FALSE(d.LongPressFired());
+
+    EXPECT_TRUE(d.TriggerLongPress(1000 + TouchGestureDetector::kLongPressMs));
+    EXPECT_TRUE(d.LongPressFired());
+    EXPECT_FALSE(d.TriggerLongPress(1000 + TouchGestureDetector::kLongPressMs + 200)) << "long press must not fire twice";
+    EXPECT_EQ(d.Up(1, {105, 96}, 1700), TouchGesture::None) << "lifting finger after long press must not click";
+    EXPECT_FALSE(d.Active());
+    EXPECT_FALSE(d.LongPressFired());
+
+    // Drifting out of hold slop cancels long-press eligibility even if finger returns to start.
+    d.Down(2, {100, 100}, 2000);
+    d.Move(2, {130, 100}, 2150);
+    d.Move(2, {100, 100}, 2300);
+    EXPECT_FALSE(d.WithinHoldSlop());
+    EXPECT_FALSE(d.TriggerLongPress(2000 + TouchGestureDetector::kLongPressMs));
+    d.Cancel();
+
+    // Quick release before hold threshold still produces Tap.
+    d.Down(3, {100, 100}, 3000);
+    EXPECT_FALSE(d.TriggerLongPress(3200));
+    EXPECT_EQ(d.Up(3, {102, 101}, 3200), TouchGesture::Tap);
+}
+
+TEST(TouchGesturesTest, RoutesPenHoverAndPhysicalMouseToNormalHover)
+{
+    // Hovering stylus over taskbar passes through to DefWindowProcW so icons magnify.
+    EXPECT_EQ(ClassifyTaskbarPointer(WM_POINTERUPDATE, PT_PEN, false, false, false, false), TaskbarPointerRoute::ClearTouchAndPassToMouse);
+    // Stylus barrel button right-click also passes through to standard right-click handling.
+    EXPECT_EQ(ClassifyTaskbarPointer(WM_POINTERDOWN, PT_PEN, true, true, false, false), TaskbarPointerRoute::ClearTouchAndPassToMouse);
+    // In-contact stylus tap/drag uses touch handling.
+    EXPECT_EQ(ClassifyTaskbarPointer(WM_POINTERDOWN, PT_PEN, true, false, false, false), TaskbarPointerRoute::HandleTouch);
+    EXPECT_EQ(ClassifyTaskbarPointer(WM_POINTERUPDATE, PT_PEN, true, false, true, true), TaskbarPointerRoute::HandleTouch);
+    // In-contact finger enters touch handling; trailing non-contact touch update does not clobber hover.
+    EXPECT_EQ(ClassifyTaskbarPointer(WM_POINTERDOWN, PT_TOUCH, true, false, false, false), TaskbarPointerRoute::HandleTouch);
+    EXPECT_EQ(ClassifyTaskbarPointer(WM_POINTERUPDATE, PT_TOUCH, false, false, false, false), TaskbarPointerRoute::PassToMouse);
+    // Physical mouse recovers hover and clicks immediately.
+    EXPECT_EQ(ClassifyTaskbarPointer(WM_POINTERUPDATE, PT_MOUSE, false, false, false, false), TaskbarPointerRoute::ClearTouchAndPassToMouse);
+}

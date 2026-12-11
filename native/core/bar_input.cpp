@@ -158,6 +158,7 @@ bool Bar::HandleInputTimer(HWND h, WPARAM w)
         return true;
     case kPointerTimer: WatchPointer(); return true;
     case kNearTimer: WatchNear(); return true;
+    case kTouchHoldTimer: HandleTouchHold(h); return true;
     case kAppBarRemoveTimer:
         if (appBarRemovePending_)
             UpdateAppBar(nullptr, RECT{}, 0);
@@ -291,12 +292,14 @@ LRESULT Bar::OnInput(HWND h, UINT m, WPARAM w, LPARAM l)
 {
     constexpr ULONGLONG kTouchMouseSuppressMs = 600;
     const ULONGLONG tickNow = GetTickCount64();
-    if (tickNow - lastTouchTick_ > kTouchMouseSuppressMs) {
+    if (!touch_.Active() && tickNow - lastTouchTick_ > kTouchMouseSuppressMs) {
         touchActive_ = false;
         suppressTouchMouse_ = false;
     }
     const bool compatMouse = (m == WM_LBUTTONDOWN || m == WM_LBUTTONUP || m == WM_LBUTTONDBLCLK || m == WM_MOUSEMOVE);
     if (compatMouse && (suppressTouchMouse_ || (settings_.touchGestures && touch_.Active() && IsTouchSynthesizedMouse(GetMessageExtraInfo()))))
+        return 0;
+    if ((m == WM_RBUTTONDOWN || m == WM_RBUTTONUP) && settings_.touchGestures && IsTouchSynthesizedMouse(GetMessageExtraInfo()))
         return 0;
     auto mousePt = [&] { return LayoutPoint({GET_X_LPARAM(l), GET_Y_LPARAM(l)}); };
     if (m == AppBarNotice() && AppBarNotice()) {
@@ -335,6 +338,7 @@ LRESULT Bar::OnInput(HWND h, UINT m, WPARAM w, LPARAM l)
         if (HandleTouchPointer(h, m, w, l))
             return 0;
         break;
+    case WM_POINTERLEAVE: HandleTouchPointerLeave(h, w); break;
     case WM_TOUCH: HandleTouchFallback(h, w, l); return 0;
     case WM_MOUSEMOVE: HandleMouseMove(h, w, mousePt()); return 0;
     case WM_TIMER:
@@ -397,6 +401,8 @@ void Bar::BeginDrag(POINT pt)
     if (from < 0)
         return;
     const auto& plate = scene_.items[size_t(from)].plate;
+    if (input_)
+        KillTimer(input_, kTouchHoldTimer);
     dragging_ = true;
     dragKey_ = pressed_;
     HideTooltip();

@@ -231,8 +231,8 @@ private:
     static constexpr UINT_PTR kAudioFeedbackTimer = 9;
     static constexpr UINT WM_BAR_LAYOUT = WM_APP + 0x71; // defer DPI relayout until SetWindowPos returns
     static constexpr UINT_PTR kTooltipTimer = 1, kFileHoverTimer = 2, kGuardTimer = 3, kSlideTimer = 4, kPointerTimer = 5, kDisplayTimer = 6, kCoverTimer = 7,
-                              kNearTimer = 8, kRenderWatchTimer = 10, kAppBarRemoveTimer = 11;
-    static constexpr UINT kGuardMs = 1000, kPointerMs = 50, kNearMs = 16, kNearIdleMs = 80, kCoverMs = 50, kRenderWatchMs = 1000;
+                              kNearTimer = 8, kRenderWatchTimer = 10, kAppBarRemoveTimer = 11, kTouchHoldTimer = 12;
+    static constexpr UINT kGuardMs = 1000, kPointerMs = 50, kNearMs = 16, kNearIdleMs = 80, kCoverMs = 50, kRenderWatchMs = 1000, kTouchHoldMs = 550;
     static constexpr ULONGLONG kRenderHangMs = 3000; // a pass this late: the render thread is stuck (#364, #367's 5 s present)
     static constexpr UINT kTooltipDelayMs = 450, kPreviewSwapMs = 60, kFileHoverDelayMs = 600;
     static constexpr DWORD kLeaveMs = 500;
@@ -281,8 +281,15 @@ private:
     void HandleRightButtonUp(HWND h, POINT pt);
     enum class TouchPhase { Down, Move, Up, Cancel };
     bool HandleTouchPointer(HWND h, UINT message, WPARAM w, LPARAM l);
+    void HandleTouchPointerLeave(HWND h, WPARAM w);
     void HandleTouchFallback(HWND h, WPARAM w, LPARAM l);
     void HandleTouch(HWND h, TouchPhase phase, uint32_t id, POINT screen, ULONGLONG now);
+    void CaptureForegroundForKey(const std::wstring& key);
+    void HandleTouchDown(HWND h, uint32_t id, POINT pt, ULONGLONG now);
+    void HandleTouchMove(HWND h, uint32_t id, POINT pt, ULONGLONG now);
+    void HandleTouchUp(HWND h, uint32_t id, POINT pt, ULONGLONG now);
+    void HandleTouchCancel(HWND h);
+    void HandleTouchHold(HWND h);
     void ReadDisplays();
     struct RelayoutTarget;
     struct LayoutMetrics;

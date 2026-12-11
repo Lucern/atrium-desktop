@@ -31,6 +31,8 @@ public:
         last_ = pt;
         startTick_ = tick;
         lastTick_ = tick;
+        maxDriftPx_ = 0;
+        longPressFired_ = false;
     }
 
     void Move(uint32_t id, POINT pt, ULONGLONG tick)
@@ -39,6 +41,8 @@ public:
             return;
         last_ = pt;
         lastTick_ = tick;
+        const int drift = static_cast<int>(std::max(std::abs(pt.x - start_.x), std::abs(pt.y - start_.y)));
+        maxDriftPx_ = std::max(maxDriftPx_, drift);
     }
 
     TouchGesture Up(uint32_t id, POINT pt, ULONGLONG tick, int axisPx = kAxisPx, int tapSlopPx = kTapSlopPx)
@@ -46,6 +50,10 @@ public:
         if (!active_ || id_ != id)
             return TouchGesture::None;
         active_ = false;
+        if (longPressFired_) {
+            longPressFired_ = false;
+            return TouchGesture::None;
+        }
         if (tick < startTick_ || tick - startTick_ > kMaxGestureMs)
             return TouchGesture::None;
         const int reqAxis = std::max(16, axisPx);
@@ -64,19 +72,39 @@ public:
         return TouchGesture::None;
     }
 
-    void Cancel() { active_ = false; }
+    bool WithinHoldSlop(int holdSlopPx = kHoldSlopPx) const { return active_ && maxDriftPx_ <= std::max(4, holdSlopPx); }
+
+    bool TriggerLongPress(ULONGLONG tick, int holdSlopPx = kHoldSlopPx, ULONGLONG holdMs = kLongPressMs)
+    {
+        if (!active_ || longPressFired_ || tick < startTick_ || tick - startTick_ < holdMs || !WithinHoldSlop(holdSlopPx))
+            return false;
+        longPressFired_ = true;
+        return true;
+    }
+
+    void Cancel()
+    {
+        active_ = false;
+        maxDriftPx_ = 0;
+        longPressFired_ = false;
+    }
     bool Active() const { return active_; }
+    bool LongPressFired() const { return longPressFired_; }
     uint32_t Id() const { return id_; }
     POINT Last() const { return last_; }
     ULONGLONG LastTick() const { return lastTick_; }
 
     static constexpr ULONGLONG kMaxGestureMs = 800;
+    static constexpr ULONGLONG kLongPressMs = 550;
     static constexpr int kAxisPx = 56;
     static constexpr int kTapSlopPx = 12;
+    static constexpr int kHoldSlopPx = 14;
 
 private:
     bool active_ = false;
+    bool longPressFired_ = false;
     uint32_t id_ = 0;
+    int maxDriftPx_ = 0;
     POINT start_{};
     POINT last_{};
     ULONGLONG startTick_ = 0;
@@ -174,5 +202,32 @@ private:
     int panY_ = 0;
     ULONGLONG suppressClickUntil_ = 0;
 };
+
+enum class TaskbarPointerRoute { PassToMouse, ClearTouchAndPassToMouse, HandleTouch };
+
+// Routes WM_POINTER* on the taskbar: hovering pens (not in contact), pen barrel right-clicks,
+// and physical mouse input pass through to DefWindowProcW so Windows drives normal hover
+// magnification, tooltips, and right-click menus; only in-contact touch/pen input enters HandleTouch.
+inline TaskbarPointerRoute ClassifyTaskbarPointer(UINT message, POINTER_INPUT_TYPE type, bool inContact, bool secondButton, bool touchActive,
+                                                  bool matchesActiveId)
+{
+    if (type == PT_MOUSE)
+        return (!touchActive && (message == WM_POINTERDOWN || message == WM_POINTERUPDATE)) ? TaskbarPointerRoute::ClearTouchAndPassToMouse :
+                                                                                              TaskbarPointerRoute::PassToMouse;
+    const bool isPen = type == PT_PEN;
+    const bool isTouch = type == PT_TOUCH;
+    if (!isPen && !isTouch) {
+        if (touchActive && matchesActiveId && (message == WM_POINTERUPDATE || message == WM_POINTERUP || message == WM_POINTERCAPTURECHANGED))
+            return TaskbarPointerRoute::HandleTouch;
+        return TaskbarPointerRoute::PassToMouse;
+    }
+    if (isPen && message == WM_POINTERDOWN && secondButton && !touchActive)
+        return TaskbarPointerRoute::ClearTouchAndPassToMouse;
+    if (message == WM_POINTERUPDATE && !inContact && !touchActive)
+        return isPen ? TaskbarPointerRoute::ClearTouchAndPassToMouse : TaskbarPointerRoute::PassToMouse;
+    if ((message == WM_POINTERUP || message == WM_POINTERCAPTURECHANGED) && !touchActive)
+        return TaskbarPointerRoute::PassToMouse;
+    return TaskbarPointerRoute::HandleTouch;
+}
 
 } // namespace atrium

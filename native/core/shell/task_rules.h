@@ -899,4 +899,16 @@ struct TaskReidentifyPolicy {
 
 inline bool NeedsTaskReidentify(bool hasAumid, bool hasExePath) { return !hasAumid && !hasExePath; }
 
+// When WM_SYSCOMMAND(SC_MINIMIZE) times out or is ignored by a custom-frame app (e.g. ChatGPT/Codex),
+// fall back to ShowWindowAsync(SW_MINIMIZE) unless the window already minimized, hid to tray, or is
+// blocked by a modal dialog.
+inline bool ShouldFallbackMinimizeAfterSysCommand(bool sent, bool validWindow, bool visible, bool iconic, bool enabled, bool sameActivePopup)
+{
+    if (!validWindow || !visible || iconic)
+        return false;
+    if (!sent)
+        return true;
+    return enabled && sameActivePopup;
+}
+
 } // namespace atrium

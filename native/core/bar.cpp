@@ -280,7 +280,7 @@ void Bar::DetachInput()
     UninstallStackingHooks();
     if (input_) {
         for (UINT_PTR id : {kTooltipTimer, kFileHoverTimer, kGuardTimer, kSlideTimer, kPointerTimer, kDisplayTimer, kCoverTimer, kNearTimer, kRenderWatchTimer,
-                            kAppBarRemoveTimer})
+                            kAppBarRemoveTimer, kTouchHoldTimer})
             KillTimer(input_, id);
         if (GetCapture() == input_)
             ReleaseCapture();
@@ -512,6 +512,8 @@ void Bar::Apply(const Settings& s)
     }
     settings_ = s;
     if (!settings_.touchGestures) {
+        if (input_)
+            KillTimer(input_, kTouchHoldTimer);
         touch_.Cancel();
         touchActive_ = false;
         suppressTouchMouse_ = false;

@@ -407,7 +407,13 @@ bool SendTaskSysCommand(HWND h, WPARAM command)
         ShowWindowAsync(h, command == SC_RESTORE ? SW_RESTORE : SW_MINIMIZE);
         return true;
     }
-    SendMessageTimeoutW(h, WM_SYSCOMMAND, command, 0, SMTO_ABORTIFHUNG, 500, &ignored);
+    const bool sent = SendMessageTimeoutW(h, WM_SYSCOMMAND, command, 0, SMTO_ABORTIFHUNG, 500, &ignored) != 0;
+    if (command == SC_MINIMIZE && ShouldFallbackMinimizeAfterSysCommand(sent, IsWindow(h) != FALSE, IsWindowVisible(h) != FALSE, IsIconic(h) != FALSE,
+                                                                        IsWindowEnabled(h) != FALSE, GetLastActivePopup(h) == h)) {
+        Log(L"tasks: SC_MINIMIZE had no effect on %p (sent=%d); falling back to SW_MINIMIZE", h, sent ? 1 : 0);
+        ShowWindowAsync(h, SW_MINIMIZE);
+        return true;
+    }
     return false;
 }
 

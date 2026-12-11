@@ -11,9 +11,138 @@
 
 namespace atrium {
 
+void Bar::CaptureForegroundForKey(const std::wstring& key)
+{
+    if (key != kStartKey && key != kNotifyKey && key != kLaunchpadKey && key != kSpotlightKey)
+        return;
+    previousForeground_ = GetForegroundWindow();
+    if (previousForeground_ == input_ || previousForeground_ == visual_)
+        previousForeground_ = nullptr;
+}
+
+void Bar::HandleTouchDown(HWND h, uint32_t id, POINT pt, ULONGLONG now)
+{
+    if (!revealed_) {
+        revealed_ = true;
+        revealedOverGame_ = false;
+        leftAt_ = 0;
+        summonGraceUntil_ = now + 1200;
+        UpdateAutoHide();
+    }
+    if (tracking_) {
+        tracking_ = false;
+        SetRegion(false);
+    }
+    touch_.Down(id, pt, now);
+    SetTimer(h, kTouchHoldTimer, kTouchHoldMs, nullptr);
+    onInteract();
+    pressPt_ = pt;
+    pressed_ = HitTest(pt);
+    touchPressed_ = pressed_;
+    CaptureForegroundForKey(pressed_);
+    if (ClickShowsWindowPicker(pressed_)) {
+        KillTimer(h, kTooltipTimer);
+        tooltip_->Hide(false);
+    } else {
+        HideTooltip();
+        if (onPreviewClose)
+            onPreviewClose();
+    }
+    pressedLeft_ = true;
+    scene_.hoverKey.clear();
+    scene_.pointerX = scene_.pointerY = -1;
+    scene_.pressedKey = pressed_;
+    scene_.rippleX = float(pt.x);
+    scene_.rippleY = float(pt.y);
+    scene_.rippleMs = ClockMs();
+    Publish();
+}
+
+void Bar::HandleTouchMove(HWND h, uint32_t id, POINT pt, ULONGLONG now)
+{
+    if (!touch_.Active() || id != touch_.Id() || touch_.LongPressFired())
+        return;
+    touch_.Move(id, pt, now);
+    if (!touch_.WithinHoldSlop(std::max(10, Px(14, scale_))))
+        KillTimer(h, kTouchHoldTimer);
+    if (dragging_) {
+        UpdateDrag(pt);
+        return;
+    }
+    if (pressedLeft_ && !pressed_.empty() && !IsEntry(pressed_) && std::abs(pt.y - pressPt_.y) < Px(18, scale_)) {
+        const int baseDrag = std::max(4, GetSystemMetrics(Vertical(edge_) ? SM_CYDRAG : SM_CXDRAG));
+        const int alongDrag = std::max(baseDrag, Px(28, scale_));
+        const int dx = std::abs(pt.x - pressPt_.x);
+        const int dy = std::abs(pt.y - pressPt_.y);
+        if (dx > alongDrag && dx >= dy)
+            BeginDrag(pt);
+    }
+}
+
+void Bar::HandleTouchUp(HWND h, uint32_t id, POINT pt, ULONGLONG now)
+{
+    if (!touch_.Active() || id != touch_.Id())
+        return;
+    KillTimer(h, kTouchHoldTimer);
+    if (touch_.LongPressFired()) {
+        touch_.Cancel();
+        pressed_.clear();
+        touchPressed_.clear();
+        pressedLeft_ = false;
+        scene_.pressedKey.clear();
+        Publish();
+        return;
+    }
+    const TouchGesture gesture = touch_.Up(id, pt, now, std::max(36, Px(56, scale_)), std::max(8, Px(12, scale_)));
+    if (dragging_) {
+        HandleButtonUp(WM_LBUTTONUP, MK_LBUTTON, pt);
+        touchPressed_.clear();
+        return;
+    }
+    if (gesture == TouchGesture::SwipeUp || gesture == TouchGesture::SwipeDown) {
+        pressed_.clear();
+        touchPressed_.clear();
+        pressedLeft_ = false;
+        scene_.pressedKey.clear();
+        Publish();
+        const std::wstring target = gesture == TouchGesture::SwipeUp ? kStartKey : kNotifyKey;
+        CaptureForegroundForKey(target);
+        ClickEntry(target);
+        return;
+    }
+    if (gesture == TouchGesture::Tap || !touchPressed_.empty()) {
+        pressed_ = touchPressed_;
+        HandleButtonUp(WM_LBUTTONUP, MK_LBUTTON, pressPt_);
+    } else {
+        pressed_.clear();
+        pressedLeft_ = false;
+        scene_.pressedKey.clear();
+        Publish();
+    }
+    touchPressed_.clear();
+}
+
+void Bar::HandleTouchCancel(HWND h)
+{
+    KillTimer(h, kTouchHoldTimer);
+    touch_.Cancel();
+    if (dragging_) {
+        EndDrag(false);
+        SetRegion(false);
+    }
+    pressed_.clear();
+    touchPressed_.clear();
+    pressedLeft_ = false;
+    scene_.pressedKey.clear();
+    ReleaseCapture();
+    Publish();
+}
+
 void Bar::HandleTouch(HWND h, TouchPhase phase, uint32_t id, POINT screen, ULONGLONG now)
 {
     if (!settings_.touchGestures)
+        return;
+    if (phase != TouchPhase::Cancel && touch_.Active() && id != touch_.Id())
         return;
     POINT client = screen;
     ScreenToClient(h, &client);
@@ -23,95 +152,31 @@ void Bar::HandleTouch(HWND h, TouchPhase phase, uint32_t id, POINT screen, ULONG
     suppressTouchMouse_ = true;
     touchPointerId_ = id;
 
-    auto captureForegroundForKey = [&](const std::wstring& key) {
-        if (key == kStartKey || key == kNotifyKey || key == kLaunchpadKey || key == kSpotlightKey) {
-            previousForeground_ = GetForegroundWindow();
-            if (previousForeground_ == input_ || previousForeground_ == visual_)
-                previousForeground_ = nullptr;
-        }
-    };
-
     switch (phase) {
-    case TouchPhase::Down:
-        if (!revealed_) {
-            revealed_ = true;
-            revealedOverGame_ = false;
-            leftAt_ = 0;
-            summonGraceUntil_ = now + 1200;
-            UpdateAutoHide();
-        }
-        touch_.Down(id, pt, now);
-        onInteract();
-        pressPt_ = pt;
-        pressed_ = HitTest(pt);
-        touchPressed_ = pressed_;
-        captureForegroundForKey(pressed_);
-        if (ClickShowsWindowPicker(pressed_)) {
-            KillTimer(h, kTooltipTimer);
-            tooltip_->Hide(false);
-        } else {
-            HideTooltip();
-            if (onPreviewClose)
-                onPreviewClose();
-        }
-        pressedLeft_ = true;
-        scene_.pressedKey = pressed_;
-        scene_.rippleX = float(pt.x);
-        scene_.rippleY = float(pt.y);
-        scene_.rippleMs = ClockMs();
-        Publish();
-        break;
-    case TouchPhase::Move:
-        touch_.Move(id, pt, now);
-        if (!touch_.Active())
-            return;
-        if (dragging_ || std::abs(pt.y - pressPt_.y) < Px(18, scale_))
-            HandleMouseMove(h, MK_LBUTTON, pt);
-        break;
-    case TouchPhase::Up: {
-        const TouchGesture gesture = touch_.Up(id, pt, now, std::max(36, Px(56, scale_)), std::max(8, Px(12, scale_)));
-        if (dragging_) {
-            HandleButtonUp(WM_LBUTTONUP, MK_LBUTTON, pt);
-            touchPressed_.clear();
-            break;
-        }
-        if (gesture == TouchGesture::SwipeUp || gesture == TouchGesture::SwipeDown) {
-            pressed_.clear();
-            touchPressed_.clear();
-            pressedLeft_ = false;
-            scene_.pressedKey.clear();
-            Publish();
-            const std::wstring target = gesture == TouchGesture::SwipeUp ? kStartKey : kNotifyKey;
-            captureForegroundForKey(target);
-            ClickEntry(target);
-            break;
-        }
-        if (gesture == TouchGesture::Tap || !touchPressed_.empty()) {
-            pressed_ = touchPressed_;
-            HandleButtonUp(WM_LBUTTONUP, MK_LBUTTON, pressPt_);
-        } else {
-            pressed_.clear();
-            pressedLeft_ = false;
-            scene_.pressedKey.clear();
-            Publish();
-        }
-        touchPressed_.clear();
-        break;
+    case TouchPhase::Down: HandleTouchDown(h, id, pt, now); break;
+    case TouchPhase::Move: HandleTouchMove(h, id, pt, now); break;
+    case TouchPhase::Up: HandleTouchUp(h, id, pt, now); break;
+    case TouchPhase::Cancel: HandleTouchCancel(h); break;
     }
-    case TouchPhase::Cancel:
-        touch_.Cancel();
-        if (dragging_) {
-            EndDrag(false);
-            SetRegion(false);
-        }
-        pressed_.clear();
-        touchPressed_.clear();
-        pressedLeft_ = false;
-        scene_.pressedKey.clear();
-        ReleaseCapture();
-        Publish();
-        break;
-    }
+}
+
+void Bar::HandleTouchHold(HWND h)
+{
+    KillTimer(h, kTouchHoldTimer);
+    if (!settings_.touchGestures || dragging_ || !touch_.Active())
+        return;
+    const ULONGLONG now = GetTickCount64();
+    if (!touch_.TriggerLongPress(now, std::max(10, Px(14, scale_)), kTouchHoldMs))
+        return;
+    lastTouchTick_ = now;
+    touchActive_ = true;
+    suppressTouchMouse_ = true;
+    pressed_.clear();
+    touchPressed_.clear();
+    pressedLeft_ = false;
+    scene_.pressedKey.clear();
+    Publish();
+    HandleRightButtonUp(h, pressPt_);
 }
 
 bool Bar::HandleTouchPointer(HWND h, UINT message, WPARAM w, LPARAM l)
@@ -122,25 +187,24 @@ bool Bar::HandleTouchPointer(HWND h, UINT message, WPARAM w, LPARAM l)
     const uint32_t id = GET_POINTERID_WPARAM(w);
     POINT screen{GET_X_LPARAM(l), GET_Y_LPARAM(l)};
     POINTER_INPUT_TYPE type = PT_POINTER;
-    bool touchLike = GetPointerType(id, &type) && (type == PT_TOUCH || type == PT_PEN);
-    if (!touchLike) {
-        POINTER_INFO info{};
-        if (GetPointerInfo(id, &info)) {
-            type = info.pointerType;
-            screen = info.ptPixelLocation;
-            touchLike = type == PT_TOUCH || type == PT_PEN;
-        }
+    POINTER_INFO info{};
+    const bool hasInfo = GetPointerInfo(id, &info) != FALSE;
+    if (hasInfo) {
+        type = info.pointerType;
+        screen = info.ptPixelLocation;
+    } else {
+        GetPointerType(id, &type);
     }
-    if (!touchLike && type == PT_MOUSE && message == WM_POINTERDOWN && !touch_.Active()) {
+    const bool inContact = IS_POINTER_INCONTACT_WPARAM(w) || (hasInfo && (info.pointerFlags & POINTER_FLAG_INCONTACT) != 0);
+    const bool secondButton = IS_POINTER_SECONDBUTTON_WPARAM(w) || (hasInfo && (info.pointerFlags & POINTER_FLAG_SECONDBUTTON) != 0);
+
+    const TaskbarPointerRoute route = ClassifyTaskbarPointer(message, type, inContact, secondButton, touch_.Active(), id == touchPointerId_);
+    if (route == TaskbarPointerRoute::ClearTouchAndPassToMouse) {
         touchActive_ = false;
         suppressTouchMouse_ = false;
         return false;
     }
-    if (!touchLike && touch_.Active() && id == touchPointerId_ &&
-        (message == WM_POINTERUPDATE || message == WM_POINTERUP || message == WM_POINTERCAPTURECHANGED)) {
-        touchLike = true;
-    }
-    if (!touchLike)
+    if (route == TaskbarPointerRoute::PassToMouse)
         return false;
 
     const ULONGLONG now = GetTickCount64();
@@ -154,6 +218,25 @@ bool Bar::HandleTouchPointer(HWND h, UINT message, WPARAM w, LPARAM l)
     }
     HandleTouch(h, phase, id, screen, now);
     return true;
+}
+
+void Bar::HandleTouchPointerLeave(HWND, WPARAM w)
+{
+    if (touch_.Active() || dragging_)
+        return;
+    const uint32_t id = GET_POINTERID_WPARAM(w);
+    POINTER_INPUT_TYPE type = PT_POINTER;
+    if (!GetPointerType(id, &type) || type != PT_PEN || IS_POINTER_INRANGE_WPARAM(w))
+        return;
+    if (!tracking_ && scene_.pointerX < 0 && scene_.hoverKey.empty())
+        return;
+    appVolumeWheel_.Reset();
+    tracking_ = false;
+    HideTooltip();
+    SetRegion(false);
+    scene_.hoverKey.clear();
+    scene_.pointerX = scene_.pointerY = -1;
+    Publish();
 }
 
 void Bar::HandleTouchFallback(HWND h, WPARAM w, LPARAM l)

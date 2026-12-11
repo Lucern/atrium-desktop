@@ -347,6 +347,18 @@ TEST(ShellTaskbarTest, CloseWindowDecision)
         << "shell_taskbar DecideCloseWindow check failed";
 }
 
+TEST(ShellTaskbarTest, MinimizeFallbackDecision)
+{
+    using atrium::ShouldFallbackMinimizeAfterSysCommand;
+    EXPECT_FALSE(ShouldFallbackMinimizeAfterSysCommand(true, false, true, false, true, true));
+    EXPECT_FALSE(ShouldFallbackMinimizeAfterSysCommand(true, true, false, false, true, true)) << "hid to tray";
+    EXPECT_FALSE(ShouldFallbackMinimizeAfterSysCommand(true, true, true, true, true, true)) << "already minimized";
+    EXPECT_TRUE(ShouldFallbackMinimizeAfterSysCommand(true, true, true, false, true, true)) << "ignored SC_MINIMIZE";
+    EXPECT_FALSE(ShouldFallbackMinimizeAfterSysCommand(true, true, true, false, false, true)) << "modal blocks";
+    EXPECT_FALSE(ShouldFallbackMinimizeAfterSysCommand(true, true, true, false, true, false)) << "active popup blocks";
+    EXPECT_TRUE(ShouldFallbackMinimizeAfterSysCommand(false, true, true, false, false, false)) << "timeout forces fallback";
+}
+
 TEST(ShellTaskbarTest, OverlayWindowFiltering)
 {
     EXPECT_FALSE(atrium::HasAppFrameStyle(WS_POPUP | WS_BORDER, 0)) << "shell_taskbar HasAppFrameStyle check failed";
