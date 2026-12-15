@@ -928,6 +928,7 @@ bool HandleUiAndStatusMessage(HWND h, UINT m, WPARAM w, LPARAM l, LRESULT& resul
     case WM_ATRIUM_ADD_WIDGET: result = HandleAddWidgetMessage(w, l); return true;
     case WM_ATRIUM_PICK_APPS: PickAppsForSettings(uint64_t(w), PickPurpose(l)); return true;
     case WM_ATRIUM_SETTINGS: ApplySettings(g_app.server->Current()); return true;
+    case WM_ICON_PACK_READY: HandleIconPackReadyMessage(); return true;
     case WM_ATRIUM_SERVER_READY: TrySignalReadyEvent(h); return true;
     case WM_ATRIUM_AGENT_DRAG_OVER: HandleAgentDragOverMessage(w); return true;
     case WM_ATRIUM_AGENT_DRAG_LEAVE: HandleAgentDragLeaveMessage(); return true;

@@ -50,6 +50,7 @@ struct TaskModel::Impl {
 
     HWND ui = nullptr;
     std::function<void()> onChanged;
+    std::function<void()> onEntryIcons;
     std::function<bool(const std::wstring&)> openExisting;
     std::function<void(HWND)> onFlash;
     std::function<void(HWND)> onForeground;
@@ -79,6 +80,7 @@ struct TaskModel::Impl {
     std::unordered_map<std::wstring, std::wstring> names;
     std::unordered_set<std::wstring> namesRequested;
     std::unordered_map<std::wstring, uint64_t> iconVersion;
+    std::unordered_set<std::wstring> entryIconKeys;
     std::vector<PendingRestore> pendingRestores;
     ExplorerLaunchFocus explorerFocus;
     std::vector<PendingClose> pendingCloses;
@@ -131,7 +133,11 @@ struct TaskModel::Impl {
     std::vector<TaskItem> Snapshot(bool all) const;
     void SetPins(const std::vector<PinnedApp>& list);
     void SetShowRunning(bool show);
+    void SetIconPack(std::shared_ptr<IconPack> pack);
+    void ReloadIcons();
     IconImage Icon(const std::wstring& key, int px) const;
+    IconImage EntryIcon(const std::wstring& key, IconPackSlot slot, int px);
+    void SetOnEntryIconsChanged(std::function<void()> callback);
 
     void Launch(const std::wstring& key);
     std::optional<detail::LaunchPlan> PlanFor(const std::wstring& key);

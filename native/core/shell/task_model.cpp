@@ -275,9 +275,13 @@ void TaskModel::Impl::OnReady()
     std::vector<std::wstring> doneIcons;
     std::vector<std::pair<std::wstring, std::wstring>> doneNames;
     iconWorker->TakeReady(doneIcons, doneNames);
+    bool entryIconsReady = false;
     for (const auto& key : doneIcons)
-        if (meta.contains(key))
+        if (meta.contains(key)) {
             ++iconVersion[key];
+        } else if (entryIconKeys.contains(key)) {
+            entryIconsReady = true;
+        }
     for (const auto& [key, name] : doneNames)
         if (meta.contains(key))
             names[key] = name;
@@ -285,6 +289,8 @@ void TaskModel::Impl::OnReady()
         notify = true;
         ArmTimer();
     }
+    if (entryIconsReady && onEntryIcons)
+        onEntryIcons();
 }
 
 void TaskModel::Impl::Tick()
@@ -788,7 +794,33 @@ IconImage TaskModel::Impl::Icon(const std::wstring& key, int px) const
     auto mit = meta.find(key);
     if (mit == meta.end())
         return {};
-    return iconWorker->GetOrRequest(key, px, mit->second.source);
+    std::wstring name;
+    if (const TaskItem* item = Find(key))
+        name = item->name;
+    return iconWorker->GetOrRequest(key, px, mit->second.source, name);
+}
+
+IconImage TaskModel::Impl::EntryIcon(const std::wstring& key, IconPackSlot slot, int px)
+{
+    entryIconKeys.insert(key);
+    return iconWorker->GetOrRequestSlot(key, px, slot);
+}
+
+void TaskModel::Impl::SetOnEntryIconsChanged(std::function<void()> callback) { onEntryIcons = std::move(callback); }
+
+void TaskModel::Impl::SetIconPack(std::shared_ptr<IconPack> pack)
+{
+    if (iconWorker)
+        iconWorker->SetIconPack(std::move(pack));
+}
+
+void TaskModel::Impl::ReloadIcons()
+{
+    if (meta.empty())
+        return;
+    for (const auto& [key, entry] : meta)
+        ++iconVersion[key];
+    MarkDirty(); // the next Tick rebuilds the items with the new versions
 }
 
 TaskModel::TaskModel(HWND uiWindow, std::function<void()> onChanged, const std::function<bool(const std::wstring&)>& openExisting)
@@ -804,11 +836,19 @@ void TaskModel::SetPins(const std::vector<PinnedApp>& pins) { impl_->SetPins(pin
 
 void TaskModel::SetShowRunning(bool show) { impl_->SetShowRunning(show); }
 
+void TaskModel::SetIconPack(std::shared_ptr<IconPack> pack) { impl_->SetIconPack(std::move(pack)); }
+
+void TaskModel::ReloadIcons() { impl_->ReloadIcons(); }
+
 void TaskModel::SetOnFlash(std::function<void(HWND)> onFlash) { impl_->onFlash = std::move(onFlash); }
 
 void TaskModel::SetOnForeground(std::function<void(HWND)> onForeground) { impl_->onForeground = std::move(onForeground); }
 
 IconImage TaskModel::Icon(const std::wstring& key, int sizePx) { return impl_->Icon(key, sizePx); }
+
+IconImage TaskModel::EntryIcon(const std::wstring& key, IconPackSlot slot, int sizePx) { return impl_->EntryIcon(key, slot, sizePx); }
+
+void TaskModel::SetOnEntryIconsChanged(std::function<void()> onChanged) { impl_->SetOnEntryIconsChanged(std::move(onChanged)); }
 
 void TaskModel::Activate(const std::wstring& key, HMONITOR monitor) { impl_->Activate(key, monitor); }
 

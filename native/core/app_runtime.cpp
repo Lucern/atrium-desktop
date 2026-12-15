@@ -23,6 +23,7 @@
 #include "shell/desktop_agent_client.h"
 #include "shell/desktop_icons.h"
 #include "shell/feishu_source.h"
+#include "shell/icon_pack_loader.h"
 #include "shell/jump_list.h"
 #include "shell/notification_listener.h"
 #include "shell/process_integrity.h"
@@ -478,6 +479,7 @@ NoticeActionEnv NoticeEnv()
                 g_app.widgets->ClearAddTarget();
             OpenSettings(page);
         },
+        g_app.iconPack,
     };
 }
 
@@ -559,6 +561,7 @@ void InitializeSubsystems(HINSTANCE instance, Settings& settings)
     g_app.menu = std::make_unique<GlassMenu>(instance);
     StartJumpListIndex(settings.windowsContextMenu);
     g_app.tasks = std::make_unique<TaskModel>(g_app.host, OnTasksChanged, [](const std::wstring& exe) { return g_app.tray->OpenExisting(exe); });
+    g_app.iconPackLoader = std::make_unique<IconPackLoader>(g_app.host, WM_ICON_PACK_READY);
     g_app.tasks->SetOnFlash([](HWND window) {
         DWORD pid = 0;
         GetWindowThreadProcessId(window, &pid);
@@ -568,12 +571,15 @@ void InitializeSubsystems(HINSTANCE instance, Settings& settings)
         AnnounceMoonriseFlash(window);
     });
     g_app.tasks->SetOnForeground(HandleForegroundTaskChange);
+    g_app.tasks->SetOnEntryIconsChanged([] {
+        if (g_app.bar)
+            ForBars([](Bar& bar) { bar.Relayout(); });
+    });
     g_app.catalog = std::make_unique<AppCatalog>(g_app.host, WM_CATALOG);
     g_app.start = std::make_unique<StartMenu>(instance, *g_app.tasks, *g_app.catalog);
     MakeExtras(instance);
     MONITORINFO mi{sizeof(mi)};
     GetMonitorInfoW(MonitorFromPoint(POINT{0, 0}, MONITOR_DEFAULTTOPRIMARY), &mi);
-    g_app.catalog->PrefetchStartIcons(StartMenu::TileIconPx(PopupScale(mi.rcWork)));
     g_app.start->onSystem = OpenSystem, g_app.start->SetPowerNotify(g_app.host, WM_NOTICE);
     g_app.start->menu = g_app.menu.get();
     g_app.notes = std::make_unique<Notifications>(instance);
@@ -637,6 +643,8 @@ void InitializeSubsystems(HINSTANCE instance, Settings& settings)
     g_app.displaysReady = true;
     WaitForShell();
     ApplySettings(settings);
+    // After ApplySettings: the start pins are read with the icon pack already in place.
+    g_app.catalog->PrefetchStartIcons(StartMenu::TileIconPx(PopupScale(mi.rcWork)));
     g_app.bar->SetItems(BarItems());
     g_app.updates = std::make_unique<UpdateChecker>(g_app.host, WM_UPDATE_READY, settings.autoUpdate);
     g_app.server = std::make_unique<SettingsServer>(g_app.host, settings, std::wstring{}, std::wstring{}, [](bool on) {
@@ -776,6 +784,7 @@ void ShutdownApp(HANDLE mutex, std::thread& startupThread)
         AbortStuckShutdown(mutex, L"core: exited (render thread stuck)");
         return;
     }
+    g_app.iconPackLoader.reset();
     g_app.lifecycle.reset(), g_app.server.reset(), g_app.updates.reset(), g_app.listener.reset();
     g_app.wechat.reset(), g_app.feishu.reset(), g_app.usb.reset();
     g_app.notes.reset(), g_app.widgets.reset(), g_app.calendar.reset(), g_app.control.reset();

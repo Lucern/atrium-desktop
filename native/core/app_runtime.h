@@ -42,6 +42,8 @@ class GenieMinimize;
 class ImeBubble;
 class Moonrise;
 class ImeWatcher;
+class IconPack;
+class IconPackLoader;
 class LifecycleServer;
 class MenuBar;
 struct MusicFeed;
@@ -104,6 +106,10 @@ struct AppState {
     std::function<bool()> onRestartStandard;
     std::unique_ptr<TaskModel> tasks;
     std::unique_ptr<AppCatalog> catalog;
+    std::shared_ptr<IconPack> iconPack; // the active pack (settings iconPack), shared with the icon workers
+    std::unique_ptr<IconPackLoader> iconPackLoader; // reads pack folders off the UI thread
+    std::wstring iconPackRequested; // the settings iconPack the newest request belongs to
+    uint64_t iconPackRequest = 0;   // that request's loader sequence; 0 while Windows icons are in use
     std::unique_ptr<StartMenu> start;
     std::unique_ptr<Notifications> notes;
     std::unique_ptr<NotificationListener> listener;
@@ -221,6 +227,7 @@ void ShowOverflow(const std::vector<std::wstring>& keys, RECT anchor);
 void Reorder(const std::wstring& key, int to);
 
 void ApplySettings(const Settings& s);
+void HandleIconPackReadyMessage();
 void SyncRemoteCompatibility();
 void SyncGamePause(bool manualResume = false, bool fromTimer = false, const std::vector<TaskItem>* allTasks = nullptr);
 void ResumeFromGamePause();

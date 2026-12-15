@@ -6,6 +6,7 @@
 #include "icon_image.h"
 #include "pinned_app.h"
 #include "shell/app_processes.h"
+#include "shell/icon_pack.h"
 
 #include <windows.h>
 
@@ -77,6 +78,17 @@ public:
     // Icon for an item at `sizePx` (square), cached per key and size. Never
     // blocks for long: returns empty until loaded, then onChanged fires.
     IconImage Icon(const std::wstring& key, int sizePx);
+    // The active pack's picture for one of the bar's own entries (#start, #launchpad, …), decoded
+    // off the UI thread and cached per key and size. Empty until loaded; the bar relayouts when it
+    // finishes.
+    IconImage EntryIcon(const std::wstring& key, IconPackSlot slot, int sizePx);
+    // Pictures of the active icon pack replace an app's own icon (docs/ICON-PACKS.md); nullptr
+    // returns to the Windows icons. Applied to every item's next read.
+    void SetIconPack(std::shared_ptr<IconPack> pack);
+    // Every item is read again (a pack was switched): the bar fetches its icons anew.
+    void ReloadIcons();
+    // A bar entry's pack picture was decoded (on the UI thread, after the worker's ready message).
+    void SetOnEntryIconsChanged(std::function<void()> onChanged);
 
     // Left click, like the Windows taskbar: no window -> launch; one window ->
     // minimize if it is the foreground window, otherwise restore and activate;
@@ -214,10 +226,12 @@ public:
     TaskIconWorker(const TaskIconWorker&) = delete;
     TaskIconWorker& operator=(const TaskIconWorker&) = delete;
 
-    IconImage GetOrRequest(const std::wstring& key, int sizePx, const TaskIconSource& source);
+    IconImage GetOrRequest(const std::wstring& key, int sizePx, const TaskIconSource& source, const std::wstring& displayName = {});
+    IconImage GetOrRequestSlot(const std::wstring& key, int sizePx, IconPackSlot slot);
     void RequestName(const std::wstring& key, const TaskIconSource& source);
     void SyncLiveKeys(const std::unordered_set<std::wstring>& liveKeys);
     void RetryFailedIcons();
+    void SetIconPack(std::shared_ptr<IconPack> pack);
     void TakeReady(std::vector<std::wstring>& doneIcons, std::vector<std::pair<std::wstring, std::wstring>>& doneNames);
 
 private:
