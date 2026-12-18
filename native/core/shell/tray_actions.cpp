@@ -567,12 +567,11 @@ tray::ResolvedTarget ResolveClickTarget(const TrayIcon& icon, const tray::ShellS
     return resolved;
 }
 
-bool ObserveTrayResponse(const std::wstring& exe, DWORD targetPid, tray::Action action, const ResponseState& before, bool accepted, HANDLE stopEvent,
-                         bool strictPid = false)
+bool ObserveTrayResponse(const std::wstring& exe, DWORD targetPid, tray::Action action, const ResponseState& before, bool accepted, HANDLE stopEvent)
 {
     const ULONGLONG until = GetTickCount64() + (!accepted ? 40 : action == tray::Action::Right ? 500 : 280);
     do {
-        if (ResponseChanged(before, CaptureResponse(exe, targetPid, action, strictPid), action))
+        if (ResponseChanged(before, CaptureResponse(exe, targetPid, action), action))
             return true;
         if (!tray_detail::WaitStep(stopEvent, 20))
             return false;
@@ -707,14 +706,8 @@ DWORD TrayModel::LastSyntheticInput() { return g_syntheticInput; }
 HostSendStatus TrayModel::SendHosted(const std::wstring& key, tray::HostAction action, POINT at, RECT cell)
 {
     DesktopAgentClient* agent = desktopAgent_.load();
-    if (!agent) {
-        std::shared_ptr<TrayHost> host;
-        {
-            std::lock_guard g(mutex_);
-            host = host_;
-        }
-        return host ? (host->Hover(L"", at), host->Send(key, action, at, cell)) : HostSendStatus::NotSent;
-    }
+    if (!agent)
+        return host_ ? (host_->Hover(L"", at), host_->Send(key, action, at, cell)) : HostSendStatus::NotSent;
     bool higher = false;
     const HostSendStatus status = agent->Send(key, action, at, cell, &higher);
     if (status == HostSendStatus::NotSent && higher)
@@ -737,15 +730,8 @@ void TrayModel::Hover(const TrayIcon* icon, RECT cell)
         job.at = at;
         job.cell = cell;
         EnqueueUrgent(std::move(job));
-    } else {
-        std::shared_ptr<TrayHost> host;
-        {
-            std::lock_guard g(mutex_);
-            host = host_;
-        }
-        if (host)
-            host->Hover(key, at, cell);
-    }
+    } else if (host_)
+        host_->Hover(key, at, cell);
 }
 
 void TrayModel::EnqueueUrgent(Job job)
@@ -769,7 +755,7 @@ bool TrayModel::ClickHosted(const TrayIcon& icon, tray::HostAction hostAction, R
     Job job;
     job.icon = icon;
     job.allowProgramWake = allowProgramWake;
-    if (desktopAgent_.load() || hostAction == tray::HostAction::Open) {
+    if (desktopAgent_.load()) {
         job.remote = hostAction;
         job.at = at;
         job.cell = cell;
@@ -788,34 +774,15 @@ bool TrayModel::ClickHosted(const TrayIcon& icon, tray::HostAction hostAction, R
 bool TrayModel::DispatchRemote(Job& job)
 {
     std::lock_guard dispatch(dispatchMutex_);
+    DesktopAgentClient* agent = desktopAgent_.load();
+    if (!agent)
+        return true;
     const auto action = *job.remote;
     if (action == tray::HostAction::HoverIn) {
-        if (DesktopAgentClient* agent = desktopAgent_.load())
-            agent->Hover(job.icon.hostKey, job.at, job.cell);
+        agent->Hover(job.icon.hostKey, job.at, job.cell);
         return true;
     }
-    HostSendStatus status = HostSendStatus::NotSent;
-    if (action == tray::HostAction::Open) {
-        const DWORD targetPid = job.icon.pid ? job.icon.pid : tray::RecordPid(job.icon.recordId);
-        const bool strictPid = targetPid != 0 && IsMultiInstanceMessenger(job.icon.exe);
-        const bool canObserve = !job.icon.exe.empty() || targetPid != 0;
-        const auto before = canObserve ? CaptureResponse(job.icon.exe, targetPid, tray::Action::Left, strictPid) : ResponseState{};
-        status = tray::DispatchHostedOpen(
-            canObserve,
-            [&](tray::HostAction step) {
-                if (step == tray::HostAction::DoubleContinuation && targetPid != 0)
-                    AllowSetForegroundWindow(targetPid);
-                return SendHosted(job.icon.hostKey, step, job.at, job.cell);
-            },
-            [&] {
-                return ObserveTrayResponse(job.icon.exe, targetPid, tray::Action::Left, before, true, stopEvent_, strictPid) ||
-                       (stopEvent_ && WaitForSingleObject(stopEvent_, 0) == WAIT_OBJECT_0);
-            });
-    } else {
-        if (!desktopAgent_.load())
-            return true;
-        status = SendHosted(job.icon.hostKey, action, job.at, job.cell);
-    }
+    const HostSendStatus status = SendHosted(job.icon.hostKey, action, job.at, job.cell);
     if (status != HostSendStatus::NotSent) {
         if (status == HostSendStatus::Unknown)
             Log(L"tray: hosted click outcome uncertain; skipping Explorer fallback to avoid duplicate click");

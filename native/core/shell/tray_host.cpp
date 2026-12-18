@@ -136,7 +136,8 @@ bool StartAllBackDisabled()
            disabled != 0;
 }
 
-void UpdateRecordIconFields(HostIcon& icon, const NotifyIconData32& nid, std::shared_ptr<const IconImage> image, uint64_t& nextImage, uint64_t imageBase)
+void UpdateRecordIconFields(HostIcon& icon, DWORD message, const NotifyIconData32& nid, bool hasVersion, std::shared_ptr<const IconImage> image,
+                            uint64_t& nextImage, uint64_t imageBase)
 {
     icon.uid = nid.uID;
     if (nid.uFlags & NIF_MESSAGE)
@@ -152,6 +153,7 @@ void UpdateRecordIconFields(HostIcon& icon, const NotifyIconData32& nid, std::sh
             icon.tip = std::move(tip);
     }
     icon.showTip = (nid.uFlags & NIF_SHOWTIP) != 0 || icon.showTip;
+    tray::UpdateHostIconVersion(icon.version, icon.versionExplicit, message, nid.uFlags, hasVersion, nid.uVersion);
     if ((nid.uFlags & NIF_STATE) && (nid.dwStateMask & NIS_HIDDEN))
         icon.hidden = (nid.dwState & NIS_HIDDEN) != 0;
 }
@@ -489,6 +491,11 @@ LRESULT TrayHost::OnNotifyIcon(WPARAM w, const COPYDATASTRUCT* cds)
             result ? 1 : 0);
     }
     Record(data->message, cds->cbData, &nid, hwnd, hasGuid, key, std::move(image), result);
+    // Reclaim front before returning from NIM_ADD/NIM_MODIFY so an immediate NIM_SETVERSION
+    // (or NIM_ADD after NIM_MODIFY) does not go past the host to Explorer.
+    if ((data->message == NIM_ADD || data->message == NIM_MODIFY) && result && !yielded_ && !stopping_ && g_hostAside.load(std::memory_order_acquire) == 0 &&
+        FindWindowW(L"Shell_TrayWnd", nullptr) != window_.load())
+        KeepFirst();
     return result;
 }
 
@@ -525,7 +532,8 @@ void TrayHost::Record(DWORD message, DWORD cbData, const void* nidPtr, HWND hwnd
         }
         if (message == NIM_SETVERSION) {
             if (it != icons_.end() && hasVersion) {
-                it->second.version = nid.uVersion, dirty_ = true;
+                tray::UpdateHostIconVersion(it->second.version, it->second.versionExplicit, message, nid.uFlags, hasVersion, nid.uVersion);
+                dirty_ = true;
                 ArmKeepTimer(window_.load(), true);
             }
             return;
@@ -545,7 +553,7 @@ void TrayHost::Record(DWORD message, DWORD cbData, const void* nidPtr, HWND hwnd
         }
         HostIcon& icon = it->second;
         tray::ApplyHostOwnerAndResetStaleArtwork(icon, hwnd, livePid, didQuery, queriedPid, std::move(queriedExe), std::move(queriedFamily));
-        UpdateRecordIconFields(icon, nid, std::move(image), nextImage_, kImageBase);
+        UpdateRecordIconFields(icon, message, nid, hasVersion, std::move(image), nextImage_, kImageBase);
         pendingArt = tray::ApplyFallbackCacheOrEnqueue(icon, fallbackCache_, fallbackInFlight_, kMaxArtworkQueue, nextImage_, kImageBase);
         if (message == NIM_ADD)
             Log(L"tray host: add '%s' (%s) -> %ld", icon.tip.substr(0, icon.tip.find(L'\n')).c_str(),

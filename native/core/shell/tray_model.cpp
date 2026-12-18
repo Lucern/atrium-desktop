@@ -575,17 +575,17 @@ TrayModel::TrayModel(HWND notify, UINT msg, std::function<std::vector<PinnedApp>
 
 TrayModel::~TrayModel()
 {
-    std::shared_ptr<TrayHost> host;
+    std::unique_ptr<TrayHost> host;
     {
         std::lock_guard g(mutex_);
         stop_ = true, std::swap(host, host_);
     }
+    host.reset();
     if (stopEvent_)
         SetEvent(stopEvent_);
     cv_.notify_all();
     if (thread_.joinable())
         thread_.join();
-    host.reset();
     if (stopEvent_)
         CloseHandle(stopEvent_);
 }
@@ -600,14 +600,14 @@ void TrayModel::Refresh()
 
 void TrayModel::SetHosting(bool on)
 {
-    std::shared_ptr<TrayHost> host;
+    std::unique_ptr<TrayHost> host;
     if (DesktopAgentClient* agent = desktopAgent_.load()) {
         agent->SetTrayHosting(on);
     } else {
         if (on == (host_ != nullptr))
             return;
         host =
-            on ? std::make_shared<TrayHost>(notify_, msg_, 3000, 0, [this] { RebuildSnapshot(true), Refresh(); }, [this] { RebuildSnapshot(false); }) : nullptr;
+            on ? std::make_unique<TrayHost>(notify_, msg_, 3000, 0, [this] { RebuildSnapshot(true), Refresh(); }, [this] { RebuildSnapshot(false); }) : nullptr;
         if (host && !host->Running())
             host.reset();
     }
