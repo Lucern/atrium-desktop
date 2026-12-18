@@ -720,8 +720,8 @@ void Settings::Clamp()
         textColor = L"auto";
     if (autoHide != L"never" && autoHide != L"always")
         autoHide = L"fullscreen";
-    if (menuBarAutoHide != L"never" && menuBarAutoHide != L"always")
-        menuBarAutoHide = L"fullscreen";
+    if (menuBarAutoHide != L"fullscreen" && menuBarAutoHide != L"always")
+        menuBarAutoHide = L"never";
     if (barEdge != L"top" && barEdge != L"left" && barEdge != L"right")
         barEdge = L"bottom";
     if (statusStyle != L"icons")

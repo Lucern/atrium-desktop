@@ -118,7 +118,7 @@ internal sealed partial class BarSettings
     public string BarEdge { get; set; } = "bottom"; // bottom | top | left | right
     public string StatusStyle { get; set; } = "ring"; // ring | icons (network, volume, battery as on the Windows taskbar)
     public bool MenuBar { get; set; }                        // the menu bar at the top of the main display
-    public string MenuBarAutoHide { get; set; } = "fullscreen"; // never | fullscreen | always (as the taskbar's AutoHide)
+    public string MenuBarAutoHide { get; set; } = "never"; // never | fullscreen | always (as the taskbar's AutoHide)
     public bool MenuBarDodge { get; set; }                   // also hide whenever a window overlaps the bar (never / fullscreen)
     public bool MenuBarFullscreenHide { get; set; } = true;  // never mode: a full-screen app steps it aside; games always do
     public bool MenuBarMonochrome { get; set; } = true;

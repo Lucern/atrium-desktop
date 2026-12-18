@@ -111,7 +111,7 @@ IconImage MenuBarMask(const IconImage& image);
 
 // When the menu bar steps aside (menuBarAutoHide, menuBarFullscreenHide, menuBarDodge).
 struct MenuBarVisibility {
-    std::wstring autoHide = L"fullscreen"; // never | fullscreen | always
+    std::wstring autoHide = L"never"; // never | fullscreen | always
     bool fullscreenHide = true;            // never mode: a full-screen app in front steps it aside
     bool dodge = false;                    // also when an ordinary window overlaps the bar
     bool operator==(const MenuBarVisibility&) const = default;
@@ -127,7 +127,7 @@ public:
     // On or off, its look, its entries (kMenuBarItems ids), the apps kept on it and when it
     // steps aside (MenuBarVisibility). UI thread.
     void Apply(bool on, MenuBarStyle style, const std::vector<std::wstring>& items, const std::vector<PinnedApp>& apps, bool monochrome,
-               const MenuBarVisibility& visibility);
+               const MenuBarVisibility& visibility = {});
     bool On() const { return on_; }
     const std::wstring& DisplayOverride() const { return displayOverride_; }
     bool SetDisplayOverride(std::wstring display);

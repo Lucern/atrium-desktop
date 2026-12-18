@@ -417,7 +417,7 @@ internal sealed partial class BarSettings
         s.StatusStyle = statusStyle == "icons" ? "icons" : "ring";
         s.MenuBar = Flag("menuBar", f.MenuBar);
         string menuBarAutoHide = Str("menuBarAutoHide", f.MenuBarAutoHide);
-        s.MenuBarAutoHide = menuBarAutoHide is "never" or "always" ? menuBarAutoHide : "fullscreen";
+        s.MenuBarAutoHide = menuBarAutoHide is "fullscreen" or "always" ? menuBarAutoHide : "never";
         s.MenuBarDodge = Flag("menuBarDodge", f.MenuBarDodge);
         s.MenuBarFullscreenHide = Flag("menuBarFullscreenHide", f.MenuBarFullscreenHide);
         s.MenuBarMonochrome = Flag("menuBarMonochrome", f.MenuBarMonochrome);

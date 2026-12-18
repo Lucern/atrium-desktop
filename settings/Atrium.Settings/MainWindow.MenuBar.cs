@@ -206,9 +206,9 @@ public sealed partial class MainWindow
         SideMenuBar.MenuBarSwitch.IsOn = CurrentSettings.MenuBar;
         (CurrentSettings.MenuBarAutoHide switch
         {
-            "never" => SideMenuBar.MenuBarHideNever,
+            "fullscreen" => SideMenuBar.MenuBarHideFullscreen,
             "always" => SideMenuBar.MenuBarHideAlways,
-            _ => SideMenuBar.MenuBarHideFullscreen,
+            _ => SideMenuBar.MenuBarHideNever,
         }).IsChecked = true;
         SideMenuBar.MenuBarDodge.IsOn = CurrentSettings.MenuBarDodge;
         SideMenuBar.MenuBarFullscreenHide.IsOn = CurrentSettings.MenuBarFullscreenHide;

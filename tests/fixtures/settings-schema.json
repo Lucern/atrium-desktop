@@ -40,7 +40,7 @@
     "barEdge": {"type": "enum", "default": "bottom", "values": ["bottom", "top", "left", "right"], "fallback": "bottom"},
     "statusStyle": {"type": "enum", "default": "ring", "values": ["ring", "icons"], "fallback": "ring"},
     "menuBar": {"type": "bool", "default": false},
-    "menuBarAutoHide": {"type": "enum", "default": "fullscreen", "values": ["never", "fullscreen", "always"], "fallback": "fullscreen"},
+    "menuBarAutoHide": {"type": "enum", "default": "never", "values": ["never", "fullscreen", "always"], "fallback": "never"},
     "menuBarDodge": {"type": "bool", "default": false},
     "menuBarFullscreenHide": {"type": "bool", "default": true},
     "menuBarMonochrome": {"type": "bool", "default": true},
