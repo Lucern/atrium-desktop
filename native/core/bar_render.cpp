@@ -849,7 +849,7 @@ struct BarRender {
         if (!anyScreenPaused && snap.settings.showClock && snap.settings.showClockSeconds) {
             SYSTEMTIME t{};
             GetLocalTime(&t);
-            idle = DWORD(1000 - t.wMilliseconds) + 16;
+            idle = NextSecondDelayMs(t.wMilliseconds);
         }
         const bool primaryPolling = capture && !paused && capture->RequiresPolling();
         const bool pollPrimary = primaryPolling && (snap.visible || panelHost.HasVisibleGlassScreenPanelOnCaptureMonitor(snap.panels));
