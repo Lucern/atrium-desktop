@@ -139,6 +139,7 @@ Atrium 的每一个图标都来自同一套母版，按同一套规则画，一�
 | `access-point` | 移动热点 |
 | `world` | 网络、互联网、浏览器（示例应用） |
 | `world-off` | 没有网络 |
+| `vpn` | VPN、虚拟专用网络（远程接入） |
 | `plane` | 飞行模式 |
 | `bolt` | 充电 |
 | `volume` / `volume-2` / `volume-1` / `volume-3` | 音量高 / 中 / 低 / 静音 |

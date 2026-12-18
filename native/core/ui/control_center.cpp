@@ -113,6 +113,7 @@ ControlCenter::~ControlCenter()
     audioWorker_.Stop();
     slowWorker_.Stop();
     wifiWorker_.Stop();
+    vpnWorker_.Stop();
     if (stopEvent_)
         CloseHandle(stopEvent_);
 }
@@ -137,6 +138,8 @@ float ControlCenter::PageHeight(Page page) const
         return kHeader + float(std::clamp(int(displays_.size()), 1, kListRows)) * kRowH + kSection + kModeH + kFooter + design::kSpaceS;
     if (page == Page::Displays)
         return kHeader + float(std::clamp(int(brightDisplays_.size()), 1, kListRows)) * kAppRowH + kFooter + design::kSpaceS;
+    if (page == Page::Vpn) // one row for reading or none found, then the list, at most kListRows
+        return kHeader + float(std::clamp(int(vpns_.size()), 1, kListRows)) * kRowH + kFooter + design::kSpaceS;
     size_t n = page == Page::Wifi ? networks_.size() : devices_.size();
     bool off = page == Page::Wifi ? radiosRead_ && !radios_.wifiOn : !radios_.btOn;
     int rows = off ? 1 : std::clamp(int(n), 1, kListRows);
@@ -217,6 +220,8 @@ void ControlCenter::Open(RECT anchor, RECT bar, Panel panel)
     if (panel != Panel::Weather && panel != Panel::Network) {
         ReadRadios(true);
         ReadModules();
+        if (VpnPlaced())
+            ReadVpns(); // the module's state, ready for its tile and its page
         ReadAudio(true);            // ready for the sound's page
         Scan(panel == Panel::Wifi); // what the adapter already knows, ready for the Wi-Fi page (asked anew when it is all there is)
         SetTimer(surface_.Hwnd(), kStatusTimer, 1500, nullptr);
@@ -296,6 +301,8 @@ void ControlCenter::ShowPage(Page page)
     pageMs_ = ClockMs();
     if (page != Page::Main)
         ResetLists(page); // a page opens at its top, with its current row in view
+    if (page == Page::Vpn)
+        ReadVpns();
     if (page != Page::Wifi)
         wifiOpen_.clear(), wifiKey_.clear(), wifiError_.clear(), Typing(false);
     // The sound page follows the apps' volumes closely (a taskbar wheel, another mixer) while it shows.
@@ -541,7 +548,7 @@ bool ControlCenter::ActivateUri(const std::wstring& id)
         {L"castproject", L"ms-settings:project"}, {L"dispsettings", L"ms-settings:display"}, {L"soundsettings", L"ms-settings:sound"},
         {L"mixer", L"ms-settings:apps-volume"},   {L"netsettings", L"ms-settings:network"},  {L"netstatus", L"ms-settings:network-status"},
         {L"netlist", L"ms-availablenetworks:"},   {L"btsettings", L"ms-settings:bluetooth"}, {L"btadd", L"ms-settings-connectabledevices:devicediscovery"},
-        {L"weatherapp", L"bingweather:"},
+        {L"vpnsettings", L"ms-settings:network-vpn"}, {L"weatherapp", L"bingweather:"},
     };
     for (const auto& [key, uri] : kUris)
         if (id == key)
@@ -823,6 +830,8 @@ bool ControlCenter::HandleWorkerMessage(UINT m, WPARAM w)
     case WM_CC_MON_BRIGHT: OnMonitorBrightResult(); return true;
     case WM_CC_JOINED: OnJoined(); return true;
     case WM_CC_BT_DONE: OnBluetoothDone(); return true;
+    case WM_CC_VPN: OnVpns(); return true;
+    case WM_CC_VPN_OP: OnVpnOp(); return true;
     case WM_WIFI_LIST: OnWifiList(); return true;
     default: return false;
     }
@@ -939,6 +948,8 @@ bool ControlCenter::Message(UINT m, WPARAM w, LPARAM l, LRESULT& /*result*/)
         ReadRadios(page_ == Page::Bluetooth);
         if (page_ == Page::Cast)
             ReadMode();
+        if (VpnPlaced())
+            ReadVpns(); // the tile and its page follow what Windows does to the connection
         return true;
     case WM_MOUSEMOVE: return HandleMouseMove(w, pt);
     case WM_MOUSELEAVE:
@@ -1013,6 +1024,10 @@ bool ControlCenter::OnAsync(UINT m, WPARAM w, LPARAM l)
 
 bool ControlCenter::ActivateSubpage(const std::wstring& id)
 {
+    if (id.starts_with(L"vpn:")) {
+        VpnOp(size_t(std::stoul(id.substr(4))));
+        return true;
+    }
     if (id.starts_with(L"disp:")) {
         size_t i = size_t(std::stoul(id.substr(5)));
         if (i < displays_.size() && connecting_.empty() && displays_[i].id != projecting_) {
@@ -1069,6 +1084,7 @@ ControlCenter::Page ControlCenter::PageOf(List list)
            list == List::Bluetooth      ? Page::Bluetooth :
            list == List::Displays       ? Page::Cast :
            list == List::BrightDisplays ? Page::Displays :
+           list == List::Vpn            ? Page::Vpn :
                                           Page::Sound;
 }
 

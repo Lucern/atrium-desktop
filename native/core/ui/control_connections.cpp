@@ -1,6 +1,7 @@
-// The control centre's Wi-Fi and Bluetooth pages at work: a network's row opens (as on Windows'
+// The control centre's Wi-Fi, Bluetooth and VPN pages at work: a network's row opens (as on Windows'
 // quick settings) to join it, with its password when it has one, to disconnect or to forget it; an
-// audio device's row connects or disconnects it (shell/bluetooth_audio), the rest open Settings.
+// audio device's row connects or disconnects it (shell/bluetooth_audio), a VPN connection's row dials
+// or hangs it up (shell/vpn.h), the rest open Settings.
 #include "ui/control_center.h"
 
 #include "localization.h"
@@ -261,6 +262,68 @@ void ControlCenter::SettleBluetooth()
         if (!there)
             btFailed_ = it->first;
         it = btBusy_.erase(it);
+    }
+}
+
+// The VPN page (shell/vpn.h): the phonebook's connections, dialed and hung up on the VPN worker (a
+// dial waits seconds to tens of seconds; the list read waits behind it and comes again after).
+
+bool ControlCenter::VpnPlaced() const
+{
+    return std::ranges::any_of(places_, [](const ControlPlace& p) { return p.id == L"vpn"; });
+}
+
+void ControlCenter::ReadVpns()
+{
+    vpnWorker_.Post(L"vpnlist", [this] {
+        std::vector<VpnEntry> list = ListVpns();
+        PostResult(WM_CC_VPN, [&] { vpnSlot_ = std::move(list); });
+    });
+}
+
+void ControlCenter::OnVpns()
+{
+    auto list = TakeResult(vpnSlot_);
+    if (!list)
+        return;
+    vpns_ = std::move(*list);
+    vpnRead_ = true;
+    moduleOn_[L"vpn"] = std::ranges::any_of(vpns_, [](const VpnEntry& v) { return v.connected; });
+    if (surface_.Visible())
+        surface_.Invalidate();
+}
+
+void ControlCenter::VpnOp(size_t index)
+{
+    if (index >= vpns_.size() || !vpnBusy_.empty())
+        return; // one at a time, as the page draws it
+    const VpnEntry v = vpns_[index];
+    vpnBusy_ = v.name;
+    vpnBusyConnect_ = !v.connected;
+    vpnFailed_.clear();
+    surface_.Invalidate();
+    vpnWorker_.Post({}, [this, name = v.name, connect = vpnBusyConnect_] {
+        const bool ok = connect ? DialVpn(name, stopEvent_) == VpnDial::Connected : HangupVpn(name);
+        PostResult(WM_CC_VPN_OP, [&] { vpnOpSlot_ = {name, connect, ok}; });
+    });
+}
+
+void ControlCenter::OnVpnOp()
+{
+    auto op = TakeResult(vpnOpSlot_);
+    if (!op)
+        return;
+    const auto& [name, connect, ok] = *op;
+    if (vpnBusy_ == name)
+        vpnBusy_.clear();
+    if (ok)
+        vpnFailed_.clear();
+    else
+        vpnFailed_ = name;
+    Log(L"vpn: %s of %s %s", connect ? L"dial" : L"hang-up", name.c_str(), ok ? L"went through" : L"did not");
+    if (surface_.Visible()) {
+        ReadVpns(); // the list says what the connection became
+        surface_.Invalidate();
     }
 }
 

@@ -132,9 +132,9 @@ internal sealed partial class BarSettings
     public List<string> MenuBarItems { get; set; } = [.. MenuBarDefaultItemIds];
     public const int MaxMenuBarApps = 16;
     public List<PinnedApp> MenuBarApps { get; set; } = []; // apps kept on the menu bar, left of its entries
-    // The control centre's optional modules; kControlModules in native/core/control_rows.h. The switches, then the actions.
+    // The control centre's optional modules; kControlModules in native/core/control_rows.h. The switches, VPN (its own page), then the actions.
     public static readonly string[] ControlModuleIds =
-        ["stage", "energysaver", "darkmode", "hotspot", "dnd", "airplane", "hideicons", "screenshot", "record", "calculator", "settings"];
+        ["stage", "energysaver", "darkmode", "hotspot", "dnd", "airplane", "hideicons", "vpn", "screenshot", "record", "calculator", "settings"];
     public static readonly string[] ControlActionIds = ["screenshot", "record", "calculator", "settings"];
     // The modules in rows (ControlRows.cs): "layout:id,id,…".
     public List<string> ControlRows { get; set; } = ["wide:stage"];

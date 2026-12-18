@@ -21,6 +21,7 @@
 #include "shell/projection.h"
 #include "shell/radios.h"
 #include "shell/system_status.h"
+#include "shell/vpn.h"
 #include "shell/weather.h"
 #include "shell/wifi.h"
 #include "ui/kit.h"
@@ -81,7 +82,8 @@ public:
     void SetDoNotDisturb(bool on);
     // The optional modules under the connections, in their rows (controlRows, control_rows.h): Stage
     // Manager's switch, the system's (energy saver, dark mode, mobile hotspot, Do Not Disturb, airplane
-    // mode, the desktop's icons) and the actions (a screenshot, a recording, the calculator, Settings).
+    // mode, the desktop's icons), VPN (its own page with the phonebook's connections) and the actions
+    // (a screenshot, a recording, the calculator, Settings).
     // buttonSize: a round module's diameter (controlButtonSize).
     void SetModules(std::vector<std::wstring> rows, int buttonSize);
 
@@ -92,7 +94,7 @@ public:
 
 private:
     friend struct ControlCenterAudioProbe;
-    enum class Page { Main, Wifi, Bluetooth, Sound, Cast, Displays, Weather, Network };
+    enum class Page { Main, Wifi, Bluetooth, Sound, Cast, Displays, Weather, Network, Vpn };
     struct Hit {
         D2D1_RECT_F rect;
         std::wstring id;
@@ -101,6 +103,8 @@ private:
     static constexpr UINT WM_CC_MODULES = WM_APP + 0x5A; // the system's switches were read (moduleSlot_)
     static constexpr UINT WM_CC_JOINED = WM_APP + 0x5C;  // a Wi-Fi network was joined, or not (joinSlot_)
     static constexpr UINT WM_CC_BT_DONE = WM_APP + 0x5D; // a Bluetooth device was asked to connect or go (wParam: it answered)
+    static constexpr UINT WM_CC_VPN = WM_APP + 0x5E;     // the VPN list was read (vpnSlot_)
+    static constexpr UINT WM_CC_VPN_OP = WM_APP + 0x5F;  // a VPN was dialed or hung up (vpnOpSlot_)
     static constexpr float kSliderH = design::kRowXl, kHeader = design::kRowL, kFooter = design::kRowM, kSection = design::kRowXs, kAppRowH = design::kRowL,
                            kModeH = design::kRowXl;
     // The weather page: the temperature now, the next hours, a row a day.
@@ -110,7 +114,7 @@ private:
     static constexpr float kNetBodyH = 136, kNetEmptyH = 88;
     // Every page's list shows at most kListRows rows; more scroll within (PaintList).
     static constexpr int kListRows = 6;
-    enum class List { Wifi, Bluetooth, Outputs, Apps, Displays, BrightDisplays, Count };
+    enum class List { Wifi, Bluetooth, Outputs, Apps, Displays, BrightDisplays, Vpn, Count };
     static constexpr double kPageMs = 320;
     struct Worker {
         void Post(std::wstring key, std::function<void()> task)
@@ -173,6 +177,8 @@ private:
     void PaintWifiLocationPrompt(Canvas& c, const Theme& t, float w, float& y);
     void PaintBluetooth(Canvas& c, const Theme& t, D2D1_RECT_F card);
     void PaintBluetoothRow(Canvas& c, const Theme& t, const BluetoothDevice& d, int i, float w, float y);
+    void PaintVpn(Canvas& c, const Theme& t, D2D1_RECT_F card);
+    void PaintVpnRow(Canvas& c, const Theme& t, const VpnEntry& v, int i, float w, float y);
     void PaintWeather(Canvas& c, const Theme& t, D2D1_RECT_F card);
     void PaintWeatherNow(Canvas& c, const Theme& t, float y);
     void PaintWeatherHours(Canvas& c, const Theme& t, float y);
@@ -240,6 +246,12 @@ private:
     void ToggleBluetooth(size_t index);
     void OnBluetoothDone();
     void SettleBluetooth(); // devices read: those on their way that got there (or gave up) are done
+    // The VPN page (shell/vpn.h): the phonebook's connections read, one dialed or hung up.
+    bool VpnPlaced() const; // the module in the rows: its state on the main page, its page opened
+    void ReadVpns();
+    void OnVpns();
+    void VpnOp(size_t index);
+    void OnVpnOp();
     void CastOp(std::wstring t);
     void OnProjected();
     void OnRadiosResult();
@@ -398,9 +410,17 @@ private:
     std::map<std::wstring, std::pair<bool, ULONGLONG>> btBusy_;
     std::wstring btFailed_;
     std::vector<std::pair<std::wstring, bool>> btDone_; // WM_CC_BT_DONE: each device asked, and whether its driver answered
+    // The VPN page's connections (shell/vpn.h): the phonebook read, one on its way (connecting or
+    // not), and the one whose last try did not.
+    std::vector<VpnEntry> vpns_;
+    bool vpnRead_ = false;
+    std::wstring vpnBusy_, vpnFailed_;
+    bool vpnBusyConnect_ = false;
+    std::optional<std::vector<VpnEntry>> vpnSlot_;
+    std::optional<std::tuple<std::wstring, bool, bool>> vpnOpSlot_; // name, dialing (else hanging up), it went through
     Weather weather_;
     NetworkSnapshot network_;
-    Worker fastWorker_, slowWorker_, wifiWorker_, audioWorker_;
+    Worker fastWorker_, slowWorker_, wifiWorker_, audioWorker_, vpnWorker_;
 };
 
 } // namespace atrium
