@@ -92,8 +92,6 @@ void CalendarPanel::Place()
 
 void CalendarPanel::ScheduleTickTimer()
 {
-    if (!surface_.Visible() || !surface_.Hwnd())
-        return;
     SYSTEMTIME now{};
     GetLocalTime(&now);
     SetTimer(surface_.Hwnd(), kTickTimer, NextSecondDelayMs(now.wMilliseconds), nullptr);

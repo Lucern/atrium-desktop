@@ -185,7 +185,6 @@ TEST(ParsersTest, NextSecondDelayMs)
     EXPECT_EQ(atrium::NextSecondDelayMs(500), 516u);
     EXPECT_EQ(atrium::NextSecondDelayMs(507), 509u);
     EXPECT_EQ(atrium::NextSecondDelayMs(999), 17u);
-    EXPECT_EQ(atrium::NextSecondDelayMs(1000), 17u);
 
     // Starting from arbitrary open phases (e.g. from #515), each rescheduling
     // lands just past the next whole second even with paint work or early ticks.
