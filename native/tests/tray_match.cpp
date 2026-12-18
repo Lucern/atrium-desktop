@@ -579,6 +579,9 @@ TEST(TrayMatchTest, HostedArtworkPriorityAndOwnerIdentity)
     hostRec.imageVersion = 42;
     hostRec.imageIsFallback = true;
     hostRec.fallbackAttemptedKey = L"c:\\old\\a.exe\nfam.old";
+    hostRec.version = NOTIFYICON_VERSION_4;
+    hostRec.versionExplicit = true;
+    hostRec.showTip = true;
     atrium::tray::ApplyHostOwnerAndResetStaleArtwork(hostRec, h2, 20, true, 20, L"c:\\new\\b.exe", L"fam.new");
     EXPECT_EQ(hostRec.hwnd, h2) << "same-GUID owner change clears stale fallback image, version, and attempted marker";
     EXPECT_EQ(hostRec.pid, 20u) << "same-GUID owner change clears stale fallback image, version, and attempted marker";
@@ -587,6 +590,9 @@ TEST(TrayMatchTest, HostedArtworkPriorityAndOwnerIdentity)
     EXPECT_EQ(hostRec.imageVersion, 0u) << "same-GUID owner change clears stale fallback image, version, and attempted marker";
     EXPECT_FALSE(hostRec.imageIsFallback) << "same-GUID owner change clears stale fallback image, version, and attempted marker";
     EXPECT_TRUE(hostRec.fallbackAttemptedKey.empty()) << "same-GUID owner change clears stale fallback image, version, and attempted marker";
+    EXPECT_EQ(hostRec.version, 0u) << "same-GUID owner change clears stale protocol version";
+    EXPECT_FALSE(hostRec.versionExplicit) << "same-GUID owner change clears explicit protocol version flag";
+    EXPECT_FALSE(hostRec.showTip) << "same-GUID owner change clears stale showTip flag";
 }
 
 TEST(TrayMatchTest, FallbackArtworkQueueCapAndEvictionConvergence)

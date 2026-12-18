@@ -239,80 +239,66 @@ TEST(TrayProtocolTest, ResolveHostIconRect)
     EXPECT_TRUE(eq(ResolveHostIconRect(L"guid:c", L"guid:a", clicked, L"guid:b", hovered, anchor), anchor)) << "other known icon falls back to bar anchor";
 }
 
-TEST(TrayProtocolTest, DispatchHostedOpenRetriesDoubleClickOnlyWhenUnobserved)
+TEST(TrayProtocolTest, UpdateHostIconVersionInfersV4WhenSetVersionMissedAndHonoursExplicitVersion)
 {
-    using atrium::HostSendStatus;
-    using V = std::vector<HostAction>;
-
-    // Unobserved single open (e.g. WeChat 4 closed to tray) follows with DoubleContinuation.
+    // Qt/v4 icon whose NIM_SETVERSION was missed (or learnt via NIM_MODIFY): NIF_SHOWTIP infers v4.
     {
-        V sent;
-        int observedCalls = 0;
-        const auto status = DispatchHostedOpen(
-            true,
-            [&](HostAction a) {
-                sent.push_back(a);
-                return HostSendStatus::Sent;
-            },
-            [&] {
-                ++observedCalls;
-                return false;
-            });
-        EXPECT_EQ(status, HostSendStatus::Sent);
-        EXPECT_EQ(observedCalls, 1);
-        EXPECT_EQ(sent, (V{HostAction::Open, HostAction::DoubleContinuation}));
+        UINT version = 0;
+        bool explicitVersion = false;
+        UpdateHostIconVersion(version, explicitVersion, NIM_ADD, NIF_MESSAGE | NIF_ICON | NIF_TIP | NIF_SHOWTIP, true, 0);
+        EXPECT_EQ(version, NOTIFYICON_VERSION_4);
+        EXPECT_FALSE(explicitVersion);
+
+        // A later NIM_SETVERSION(0) is authoritative and is not overridden by subsequent NIF_SHOWTIP updates.
+        UpdateHostIconVersion(version, explicitVersion, NIM_SETVERSION, 0, true, 0);
+        EXPECT_EQ(version, 0u);
+        EXPECT_TRUE(explicitVersion);
+        UpdateHostIconVersion(version, explicitVersion, NIM_MODIFY, NIF_TIP | NIF_SHOWTIP, true, NOTIFYICON_VERSION_4);
+        EXPECT_EQ(version, 0u);
+        EXPECT_TRUE(explicitVersion);
     }
 
-    // Observed single open stops immediately without sending a second click.
+    // Icon learnt via NIM_MODIFY carrying uVersion=4 (Qt's initNotifyIconData) without NIF_SHOWTIP or NIF_INFO.
     {
-        V sent;
-        const auto status = DispatchHostedOpen(
-            true,
-            [&](HostAction a) {
-                sent.push_back(a);
-                return HostSendStatus::Sent;
-            },
-            [] { return true; });
-        EXPECT_EQ(status, HostSendStatus::Sent);
-        EXPECT_EQ(sent, (V{HostAction::Open}));
+        UINT version = 0;
+        bool explicitVersion = false;
+        UpdateHostIconVersion(version, explicitVersion, NIM_MODIFY, NIF_ICON | NIF_TIP, true, NOTIFYICON_VERSION_4);
+        EXPECT_EQ(version, NOTIFYICON_VERSION_4);
+        EXPECT_FALSE(explicitVersion);
     }
 
-    // Non-Sent initial results never observe or retry, and preserve the status for fallback decisions.
-    for (const HostSendStatus initial : {HostSendStatus::NotSent, HostSendStatus::Partial, HostSendStatus::Unknown}) {
-        V sent;
-        int observedCalls = 0;
-        const auto status = DispatchHostedOpen(
-            true,
-            [&](HostAction a) {
-                sent.push_back(a);
-                return initial;
-            },
-            [&] {
-                ++observedCalls;
-                return false;
-            });
-        EXPECT_EQ(status, initial);
-        EXPECT_EQ(observedCalls, 0);
-        EXPECT_EQ(sent, (V{HostAction::Open}));
+    // Non-balloon uVersion=3 infers v3; balloon NIF_INFO must not misread uTimeout (even 3 or 4) as a version.
+    {
+        UINT version = 0;
+        bool explicitVersion = false;
+        UpdateHostIconVersion(version, explicitVersion, NIM_MODIFY, NIF_INFO, true, NOTIFYICON_VERSION_4);
+        EXPECT_EQ(version, 0u) << "NIF_INFO uTimeout is never treated as uVersion";
+        UpdateHostIconVersion(version, explicitVersion, NIM_ADD, NIF_MESSAGE | NIF_ICON, true, NOTIFYICON_VERSION);
+        EXPECT_EQ(version, NOTIFYICON_VERSION);
+        EXPECT_FALSE(explicitVersion);
     }
 
-    // Without target identity to observe, never send an unguarded second click.
+    // Plain v0 icon stays v0 across NIM_ADD and NIM_MODIFY.
     {
-        V sent;
-        int observedCalls = 0;
-        const auto status = DispatchHostedOpen(
-            false,
-            [&](HostAction a) {
-                sent.push_back(a);
-                return HostSendStatus::Sent;
-            },
-            [&] {
-                ++observedCalls;
-                return false;
-            });
-        EXPECT_EQ(status, HostSendStatus::Sent);
-        EXPECT_EQ(observedCalls, 0);
-        EXPECT_EQ(sent, (V{HostAction::Open}));
+        UINT version = 0;
+        bool explicitVersion = false;
+        UpdateHostIconVersion(version, explicitVersion, NIM_ADD, NIF_MESSAGE | NIF_ICON | NIF_TIP, true, 0);
+        UpdateHostIconVersion(version, explicitVersion, NIM_MODIFY, NIF_TIP, true, 0);
+        EXPECT_EQ(version, 0u);
+        EXPECT_FALSE(explicitVersion);
+    }
+
+    // Truncated packet (hasVersion == false) ignores uVersion and NIM_SETVERSION, but still honours NIF_SHOWTIP.
+    {
+        UINT version = 0;
+        bool explicitVersion = false;
+        UpdateHostIconVersion(version, explicitVersion, NIM_SETVERSION, 0, false, NOTIFYICON_VERSION_4);
+        EXPECT_EQ(version, 0u);
+        EXPECT_FALSE(explicitVersion);
+        UpdateHostIconVersion(version, explicitVersion, NIM_ADD, NIF_ICON, false, NOTIFYICON_VERSION_4);
+        EXPECT_EQ(version, 0u);
+        UpdateHostIconVersion(version, explicitVersion, NIM_MODIFY, NIF_SHOWTIP, false, 0);
+        EXPECT_EQ(version, NOTIFYICON_VERSION_4);
     }
 }
 

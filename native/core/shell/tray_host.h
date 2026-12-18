@@ -180,9 +180,10 @@ struct HostIcon {
     std::wstring key;  // "guid:{...}" or "hwnd:<hwnd>:<uid>"
     HWND hwnd = nullptr;
     UINT uid = 0;
-    UINT callback = 0; // 0: the app takes no clicks
-    UINT version = 0;  // NOTIFYICON_VERSION; 0 for the oldest protocol
-    bool showTip = false; // NIF_SHOWTIP: a version 4 app wants the standard tooltip, no popup requests
+    UINT callback = 0;       // 0: the app takes no clicks
+    UINT version = 0;        // NOTIFYICON_VERSION; 0 for the oldest protocol
+    bool versionExplicit = false; // true once NIM_SETVERSION set `version`
+    bool showTip = false;    // NIF_SHOWTIP: a version 4 app wants the standard tooltip, no popup requests
     std::wstring tip;
     std::wstring exe;           // lower-case full path of the window's process
     std::wstring packageFamily; // lower-case MSIX package family name when known
@@ -251,6 +252,9 @@ template<class IconT> inline void ApplyHostOwnerAndResetStaleArtwork(IconT& icon
 {
     if (ApplyHostOwnerIdentity(icon.hwnd, icon.pid, icon.exe, icon.packageFamily, msgHwnd, livePid, didQuery, queriedPid, std::move(queriedExe),
                                std::move(queriedFamily))) {
+        icon.version = 0;
+        icon.versionExplicit = false;
+        icon.showTip = false;
         icon.image.reset();
         icon.imageVersion = 0;
         icon.imageIsFallback = false;
@@ -341,18 +345,6 @@ inline const wchar_t* TrayActionName(tray::HostAction action)
            action == tray::HostAction::DoubleContinuation ? L"second click" :
            action == tray::HostAction::Open               ? L"open" :
                                                             L"hover";
-}
-
-// Opens a hosted icon: starts with a single open click, and only follows with
-// DoubleContinuation when that click produced no observable window response
-// (for apps such as WeChat 4 that reopen from the tray only on double-click).
-template<class SendFn, class ObserveFn> HostSendStatus DispatchHostedOpen(bool canObserve, SendFn&& send, ObserveFn&& observe)
-{
-    const HostSendStatus first = send(HostAction::Open);
-    if (first != HostSendStatus::Sent || !canObserve || observe())
-        return first;
-    send(HostAction::DoubleContinuation);
-    return HostSendStatus::Sent;
 }
 
 template<class IconMap> inline std::vector<HostIcon> SortedHostIcons(const IconMap& icons)
