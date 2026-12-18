@@ -4,6 +4,7 @@
 #include "log.h"
 #include "shell/keyboard_hook.h"
 #include "shell/process_integrity.h"
+#include "shell/shell_taskbar.h"
 #include "shell/tray_click.h"
 
 #include <shlwapi.h>
@@ -179,7 +180,9 @@ void CALLBACK MenuShown(HWINEVENTHOOK, DWORD event, HWND hwnd, LONG idObject, LO
     if (!GetClassNameW(hwnd, cls, 64))
         return;
     const bool nativeMenu = wcscmp(cls, L"#32768") == 0;
-    if (!nativeMenu && !IsCustomMenuStyle(hwnd, cls))
+    // Explorer also owns the taskbar, overflow and shell flyouts. Only follow
+    // a native popup menu from the tray process (e.g. Safely Remove Hardware).
+    if (!nativeMenu && (tray::IsShellExplorerExe(g_follow.exe) || !IsCustomMenuStyle(hwnd, cls)))
         return;
     PlaceFollowedMenu(hwnd, pid, PathFindFileNameW(path.c_str()), cls, nativeMenu);
 }
@@ -187,7 +190,10 @@ void CALLBACK MenuShown(HWINEVENTHOOK, DWORD event, HWND hwnd, LONG idObject, LO
 void FollowMenu(POINT at, const std::wstring& exe, DWORD preferredPid)
 {
     StopFollow();
-    if (exe.empty() || _wcsicmp(PathFindFileNameW(exe.c_str()), L"explorer.exe") == 0)
+    if (exe.empty())
+        return;
+    // Hosted icons can have a synthetic shell session. Bind to Explorer's live taskbar.
+    if (tray::IsShellExplorerExe(exe) && !GetWindowThreadProcessId(ShellTaskbar(), &preferredPid))
         return;
     LASTINPUTINFO input{sizeof(input)};
     if (!GetLastInputInfo(&input))

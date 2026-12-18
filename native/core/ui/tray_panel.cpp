@@ -480,9 +480,10 @@ void TrayPanel::ActivateIcon(const TrayIcon& selected, RECT cell, bool right)
         previous_ = GetForegroundWindow(); // from the menu bar: focus comes back to the app in front
     POINT at{};
     GetCursorPos(&at);
+    if (right || tray::IsShellExplorerExe(selected.exe))
+        FollowMenuAt(at, selected.exe, selected.pid ? selected.pid : tray::RecordPid(selected.recordId));
     if (right) {
-        const DWORD menuPid = selected.pid ? selected.pid : tray::RecordPid(selected.recordId);
-        FollowMenuAt(at, selected.exe, menuPid), lastClick_.reset();
+        lastClick_.reset();
         KillTimer(surface_.Hwnd(), kClickTimer), KillTimer(surface_.Hwnd(), kSettleTimer);
         hoverSettle_ = false;
         StartMenuSession(selected), model_.Click(selected, true, cell);

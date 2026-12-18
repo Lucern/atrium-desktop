@@ -755,6 +755,12 @@ TEST(TrayMatchTest, SelectOpenExistingIconStrictPid)
     const atrium::TrayIcon* strictPicked = atrium::tray_detail::SelectOpenExistingIcon(icons, L"c:\\wechat\\wechat.exe", 100, false);
     ASSERT_NE(strictPicked, nullptr);
     EXPECT_EQ(strictPicked->pid, 100u);
+
+    icons.back().fromRecord = true;
+    a.hostKey = L"uid:100:120:1";
+    icons.push_back(a);
+    EXPECT_EQ(atrium::tray_detail::SelectOpenExistingIcon(icons, L"c:\\wechat\\wechat.exe", 100, false), &icons.back());
+    EXPECT_EQ(atrium::tray_detail::SelectOpenExistingIcon(icons, L"c:\\wechat\\wechat.exe", 0), &icons.front());
 }
 
 TEST(TrayMatchTest, CallbackZeroHostedIconDoesNotShadowExplorer)

@@ -444,6 +444,84 @@ bool SetQuietProfile(const wchar_t* profile)
     return ok && QuietProfile() == profile;
 }
 
+QuietProfilePoller::QuietProfilePoller(QueryFn query, bool initCom) : query_(std::move(query)), initCom_(initCom) {}
+
+QuietProfilePoller::~QuietProfilePoller() { Stop(); }
+
+void QuietProfilePoller::Request()
+{
+    {
+        std::lock_guard lock(mutex_);
+        if (stop_ || pending_ || inFlight_)
+            return;
+        pending_ = true;
+        if (!thread_.joinable())
+            thread_ = std::thread([this] { Run(); });
+    }
+    cv_.notify_one();
+}
+
+std::optional<std::wstring> QuietProfilePoller::TakeLatest()
+{
+    std::lock_guard lock(mutex_);
+    std::optional<std::wstring> out = std::move(latest_);
+    latest_.reset();
+    return out;
+}
+
+void QuietProfilePoller::Invalidate()
+{
+    std::lock_guard lock(mutex_);
+    ++generation_;
+    pending_ = false;
+    latest_.reset();
+}
+
+void QuietProfilePoller::Stop()
+{
+    {
+        std::lock_guard lock(mutex_);
+        stop_ = true;
+        pending_ = false;
+        ++generation_;
+        latest_.reset();
+    }
+    cv_.notify_all();
+    if (thread_.joinable())
+        thread_.join();
+}
+
+void QuietProfilePoller::Run()
+{
+    SetThreadDescription(GetCurrentThread(), L"Atrium quiet profile");
+    const HRESULT com = initCom_ ? CoInitializeEx(nullptr, COINIT_MULTITHREADED) : S_OK;
+    if (initCom_ && FAILED(com) && com != RPC_E_CHANGED_MODE) {
+        Log(L"chrome: quiet profile worker CoInitializeEx failed (0x%08X)", unsigned(com));
+        return;
+    }
+    for (;;) {
+        uint64_t gen = 0;
+        {
+            std::unique_lock lock(mutex_);
+            cv_.wait(lock, [this] { return stop_ || pending_; });
+            if (stop_)
+                break;
+            pending_ = false;
+            inFlight_ = true;
+            gen = generation_;
+        }
+        std::wstring profile = query_ ? query_() : std::wstring{};
+        {
+            std::lock_guard lock(mutex_);
+            inFlight_ = false;
+            if (!stop_ && gen == generation_)
+                latest_ = std::move(profile);
+        }
+    }
+    if (initCom_ && SUCCEEDED(com))
+        CoUninitialize();
+}
+
 SystemChrome::SystemChrome()
 {
     g_chrome = this;
@@ -551,9 +629,11 @@ void SystemChrome::RestoreForExit()
         return;
     exiting_ = true;
     g_taskbarVisibility.stopping = true;
+    quietPoller_.Invalidate();
     SetTaskbarHidden(false);
     SetBannersHidden(false);
     StopRefit(true);
+    quietPoller_.Stop();
 }
 
 void SystemChrome::SetTaskbarHidden(bool hidden)
@@ -600,6 +680,9 @@ void SystemChrome::SetBannersHidden(bool hidden)
 {
     if (hidden && exiting_)
         return;
+    const bool wasReady = quietReady_;
+    const bool wasOurs = quietOurs_;
+    const std::wstring wasBefore = quietBefore_;
     BannerChromeState state{bannersHidden_, quietReady_, quietOurs_, quietBefore_, autoPlayBannerOurs_, autoPlayBannerReady_};
     ChromeRecord taskbarRecord{.taskbarHidden = g_taskbarVisibility.hidden.load(), .autoHide = autoHideOurs_.load()};
     BannerChromeOps ops{
@@ -619,6 +702,8 @@ void SystemChrome::SetBannersHidden(bool hidden)
     quietBefore_ = std::move(state.quietBefore);
     autoPlayBannerOurs_ = state.autoPlayBannerOurs;
     autoPlayBannerReady_ = state.autoPlayBannerReady;
+    if (quietReady_ != wasReady || quietOurs_ != wasOurs || quietBefore_ != wasBefore)
+        quietPoller_.Invalidate();
 }
 
 void SystemChrome::OnShellRestart()
@@ -681,16 +766,17 @@ void SystemChrome::Enforce()
         Watch(); // Explorer may have been restarted
     }
     if (quietReady_) {
-        const std::wstring now = QuietProfile();
-        if (!now.empty() && now != quietTarget_ && (quietOurs_ || now != kQuietProfile)) {
+        if (const std::optional<std::wstring> now = quietPoller_.TakeLatest(); now && QuietProfileChangedByUser(*now, quietTarget_, quietOurs_)) {
             // The user turned it off (or chose another mode): theirs from now on.
-            Log(L"chrome: Do Not Disturb changed by the user (%s); no longer hidden by Atrium", now.c_str());
+            Log(L"chrome: Do Not Disturb changed by the user (%s); no longer hidden by Atrium", now->c_str());
             quietReady_ = false;
             quietOurs_ = false;
             quietBefore_.clear();
             if (!SaveRecord(CurrentRecord()))
                 Log(L"chrome: could not update recovery record");
         }
+        if (quietReady_)
+            quietPoller_.Request();
     }
     if (autoPlayBannerOurs_ && AutoPlayBannerShown()) {
         // The user turned AutoPlay banners back on: theirs from now on.
@@ -795,7 +881,7 @@ void CALLBACK SystemChrome::OnShow(HWINEVENTHOOK, DWORD event, HWND w, LONG obj,
         return;
     if (g_chrome) {
         const ULONGLONG now = GetTickCount64();
-        if (g_chrome->enforcePolicy_.InSettlePeriod(now, reinterpret_cast<uintptr_t>(ShellTaskbar())))
+        if (g_taskbarVisibility.clear && g_chrome->enforcePolicy_.InSettlePeriod(now, reinterpret_cast<uintptr_t>(ShellTaskbar())))
             return;
         if (g_chrome->reshowGuard_.ShouldBackOff(now))
             return;
@@ -813,8 +899,11 @@ void CALLBACK SystemChrome::OnShow(HWINEVENTHOOK, DWORD event, HWND w, LONG obj,
     }
     if (event != EVENT_OBJECT_SHOW)
         return;
-    HideTaskbars();
-    Log(L"chrome: Explorer showed its taskbar; hidden again");
+    // Explorer may show its bar again while it is still starting. Only post
+    // a hide for that window here. Enforce handles work-area changes after
+    // settling, without waiting on Explorer inside its show notification.
+    if (g_taskbarVisibility.ShouldHide() && IsWindowVisible(w))
+        ShowWindowAsync(w, SW_HIDE);
 }
 
 void SystemChrome::ScheduleRefit()

@@ -64,6 +64,22 @@ ctest --test-dir native/build/win-x64 -V -R SidebarInteraction
 
 The isolated sidebar test reports WARP paint times and frame intervals, plus handle and memory counts after warmup and five open/close cycles. Package smoke checks report time to the core and Settings ready events. The desktop sampler attaches to the selected process and records CPU time, memory, handles, GPU counters when available and context switches for threads present at both endpoints. Frame intervals measure the paint callback cadence. Context switches are a proxy for scheduling activity. These desktop measurements are advisory.
 
+### Interactive desktop and resource recovery
+
+Use an unlocked, dedicated Windows desktop with no running Atrium or Settings. The opt-in test sends real keyboard and mouse input. Leave the desktop alone until it finishes. The default package check still uses UI Automation and runs on hosted CI.
+
+```powershell
+./tools/verify-package.ps1 -ZipPath <zip> -SmokeStart -DesktopCycles 2
+./tools/verify-package.ps1 -ZipPath <zip> -SmokeStart -DesktopCycles 120 -RecoveryDirectory test-results/recovery
+./tools/measure-desktop.ps1 -ProcessId <indexer-pid> -Scenario idle -IntervalSeconds 5 -Samples 5760 -OutputPath test-results/overnight.json
+```
+
+Each cycle opens Spotlight and the sidebar, types a query, uses Escape to clear and close, then clicks the margin of the full-screen Launchpad. The test checks the receiving process, focus and hit region. It clicks the clock switch in Settings through Windows hit testing, then verifies the saved value after reopening Settings.
+
+Recovery mode warms up for five extra cycles. With the same Core process and all panels closed, it records six samples at five-second intervals after warm-up, every 20 cycles and at the end. Each checkpoint has a JSON file. Compare the medians in `recovery.csv` across repeated runs on the same build, displays and GPU driver. Check whether growth continues in the second half. A warm-up spike alone is inconclusive.
+
+The standalone sampler accepts Core, Settings or Indexer. Runs over 600 samples stream to an adjacent CSV. The JSON includes endpoint medians and, for windows at least ten minutes apart, hourly change when the display configuration matches. Missing counters stay blank. Process write bytes include all files. Inspect the actual cache separately when diagnosing index saves. Keep desktop metrics advisory until a regression repeats on the same hardware.
+
 Production threads and queued jobs must capture inputs explicitly. Keep UI state on the window thread, pass worker inputs by value, and join workers before destroying objects they borrow.
 
 If your change touches `Update.ps1`, `Uninstall.ps1`, or packaging scripts, also run:

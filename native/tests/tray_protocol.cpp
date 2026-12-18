@@ -239,4 +239,81 @@ TEST(TrayProtocolTest, ResolveHostIconRect)
     EXPECT_TRUE(eq(ResolveHostIconRect(L"guid:c", L"guid:a", clicked, L"guid:b", hovered, anchor), anchor)) << "other known icon falls back to bar anchor";
 }
 
+TEST(TrayProtocolTest, DispatchHostedOpenRetriesDoubleClickOnlyWhenUnobserved)
+{
+    using atrium::HostSendStatus;
+    using V = std::vector<HostAction>;
+
+    // Unobserved single open (e.g. WeChat 4 closed to tray) follows with DoubleContinuation.
+    {
+        V sent;
+        int observedCalls = 0;
+        const auto status = DispatchHostedOpen(
+            true,
+            [&](HostAction a) {
+                sent.push_back(a);
+                return HostSendStatus::Sent;
+            },
+            [&] {
+                ++observedCalls;
+                return false;
+            });
+        EXPECT_EQ(status, HostSendStatus::Sent);
+        EXPECT_EQ(observedCalls, 1);
+        EXPECT_EQ(sent, (V{HostAction::Open, HostAction::DoubleContinuation}));
+    }
+
+    // Observed single open stops immediately without sending a second click.
+    {
+        V sent;
+        const auto status = DispatchHostedOpen(
+            true,
+            [&](HostAction a) {
+                sent.push_back(a);
+                return HostSendStatus::Sent;
+            },
+            [] { return true; });
+        EXPECT_EQ(status, HostSendStatus::Sent);
+        EXPECT_EQ(sent, (V{HostAction::Open}));
+    }
+
+    // Non-Sent initial results never observe or retry, and preserve the status for fallback decisions.
+    for (const HostSendStatus initial : {HostSendStatus::NotSent, HostSendStatus::Partial, HostSendStatus::Unknown}) {
+        V sent;
+        int observedCalls = 0;
+        const auto status = DispatchHostedOpen(
+            true,
+            [&](HostAction a) {
+                sent.push_back(a);
+                return initial;
+            },
+            [&] {
+                ++observedCalls;
+                return false;
+            });
+        EXPECT_EQ(status, initial);
+        EXPECT_EQ(observedCalls, 0);
+        EXPECT_EQ(sent, (V{HostAction::Open}));
+    }
+
+    // Without target identity to observe, never send an unguarded second click.
+    {
+        V sent;
+        int observedCalls = 0;
+        const auto status = DispatchHostedOpen(
+            false,
+            [&](HostAction a) {
+                sent.push_back(a);
+                return HostSendStatus::Sent;
+            },
+            [&] {
+                ++observedCalls;
+                return false;
+            });
+        EXPECT_EQ(status, HostSendStatus::Sent);
+        EXPECT_EQ(observedCalls, 0);
+        EXPECT_EQ(sent, (V{HostAction::Open}));
+    }
+}
+
 } // namespace

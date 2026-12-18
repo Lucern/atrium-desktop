@@ -464,7 +464,6 @@ void ApplyEffectiveSettings(Settings s, bool refreshDisplays)
         g_app.barOn = s.bar;
         if (!s.bar)
             CloseBarPopups();
-        ForBars([&](Bar& bar) { bar.SetVisible(s.bar); });
         Log(L"modules: bar %s", s.bar ? L"on" : L"off");
     }
     if (refreshDisplays)
@@ -972,7 +971,8 @@ void SyncDisplayBars(const Settings& settings, bool refresh, bool workAreaOnly)
             bar.RefreshDisplays(workAreaOnly);
         bar.Apply(settings);
         bar.SetItems(items);
-        bar.SetVisible(settings.bar);
+        // At sign-in Explorer keeps its taskbar until ApplyShellSettings can take over.
+        bar.SetVisible(settings.bar && (!settings.hideTaskbar || g_app.shellReady));
     });
     if (remapPanels)
         Surface::SetGlassHost(PublishGlassPanel);

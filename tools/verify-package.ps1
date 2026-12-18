@@ -2,6 +2,8 @@ param(
     [string]$ZipPath,
     [string]$Root = (Split-Path -Parent $PSScriptRoot),
     [switch]$SmokeStart,
+    [ValidateRange(0, 10000)][int]$DesktopCycles = 0,
+    [string]$RecoveryDirectory = '',
     [string]$EvidenceDirectory = '',
     [int]$UiaTimeoutMs = 10000,
     [string]$PipeName = '',
@@ -11,6 +13,8 @@ param(
     [string]$HangUiaStep = ''
 )
 $ErrorActionPreference = 'Stop'
+if ($DesktopCycles -and (!$SmokeStart -or $SkipRunningProcessCheck)) { throw 'Desktop input requires an isolated -SmokeStart.' }
+if ($RecoveryDirectory -and !$DesktopCycles) { throw 'Resource recovery needs -DesktopCycles.' }
 if ($UiaTimeoutMs -lt 100) { throw "UiaTimeoutMs must be >= 100 (got $UiaTimeoutMs)." }
 if (!$ZipPath) {
     $candidates = @(Get-ChildItem -LiteralPath (Join-Path $Root 'dist') -Filter 'Atrium-*-win-x64.zip' -ErrorAction SilentlyContinue)
@@ -613,6 +617,17 @@ namespace AtriumVerify
                     [int64]$conflict.revision -ne $expectedRev -or $null -eq $conflict.saved) {
                     throw "Expected conflict at revision ${expectedRev}: $($conflict | ConvertTo-Json -Compress)"
                 }
+                if ($DesktopCycles) {
+                    $state.saved.launchpadShortcut = 'alt+l'
+                    $state.saved.launchpadLayout = 'fullscreen'
+                    $state.saved.spotlight = $true
+                    $state.saved.spotlightShortcut = 'alt+space'
+                    $state.saved.spotlightWsl = $false
+                    $state.saved.sidebar = $true
+                    $state.saved.sidebarClipboard = $false
+                    $state.saved.sidebarRecent = $false
+                    $state.saved.sidebarShortcut = 'ctrl+alt+v'
+                }
                 $commitReq = @{
                     op = 'commit'
                     instanceId = $expectedInstanceId
@@ -642,7 +657,12 @@ namespace AtriumVerify
                 @('find-window', "$($sProc1.Id)", 'Atrium.Settings.Window')
             $hwnd1 = [IntPtr]([int64]$hwnd1Text)
             [void](Invoke-UiaStep 'first-wait-toggle' 'ClockSecondsSwitch' $hwnd1 @('wait-toggle', "$($hwnd1.ToInt64())", 'ClockSecondsSwitch', '0'))
-            [void](Invoke-UiaStep 'first-toggle' 'ClockSecondsSwitch' $hwnd1 @('toggle', "$($hwnd1.ToInt64())", 'ClockSecondsSwitch'))
+            if ($DesktopCycles) {
+                & "$PSScriptRoot/ci/desktop-interaction.ps1" -CoreId $proc.Id -SettingsWindow $hwnd1 `
+                    -Cycles $DesktopCycles -RecoveryDirectory $RecoveryDirectory
+            } else {
+                [void](Invoke-UiaStep 'first-toggle' 'ClockSecondsSwitch' $hwnd1 @('toggle', "$($hwnd1.ToInt64())", 'ClockSecondsSwitch'))
+            }
             [void](Invoke-UiaStep 'first-wait-toggle-enabled' 'ClockSecondsSwitch,SaveButton' $hwnd1 `
                 @('wait-toggle-enabled', "$($hwnd1.ToInt64())", 'ClockSecondsSwitch', '1', 'SaveButton'))
             if ($BeforeSaveMarkerPath) {

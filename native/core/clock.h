@@ -18,4 +18,7 @@ inline double ClockMs()
     return double(now.QuadPart) * 1000.0 / double(kFreq.QuadPart);
 }
 
+// Delay until just past the next whole second, shared by clocks that show seconds.
+inline UINT NextSecondDelayMs(unsigned milliseconds) { return 1000u - milliseconds + 16u; }
+
 } // namespace atrium

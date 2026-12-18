@@ -177,7 +177,7 @@ void Sidebar::Open(RECT work, HWND previous, RevealMode mode)
     if (!options_.enabled)
         return;
     KillTimer(surface_.Hwnd(), kPasteSendTimer);
-    if (previous && previous != surface_.Hwnd())
+    if (previous != surface_.Hwnd())
         previous_ = previous;
     mode_ = mode;
     retracting_ = false;
@@ -215,7 +215,8 @@ void Sidebar::Open(RECT work, HWND previous, RevealMode mode)
 
     const POINT anchor = onLeft_ ? POINT{rect.left, (rect.top + rect.bottom) / 2} : POINT{rect.right, (rect.top + rect.bottom) / 2};
     const bool activate = mode == RevealMode::Shortcut;
-    surface_.Show(rect, activate, anchor, false);
+    // As in Spotlight, take keyboard focus only after attaching to the foreground queue.
+    surface_.Show(rect, false, anchor, false);
     if (activate) {
         if (const HWND fg = GetForegroundWindow(); fg != surface_.Hwnd()) {
             ForegroundAttach attach(fg);
@@ -283,6 +284,12 @@ void Sidebar::Close(bool animate)
 
 void Sidebar::FinishClose()
 {
+    // Complete the handoff before hiding. Across input queues SetForegroundWindow
+    // alone can return before activation and leave Win10 without a foreground window.
+    if (retracting_ && GetForegroundWindow() == surface_.Hwnd() && IsWindow(previous_)) {
+        ForegroundAttach attach(previous_);
+        SetForegroundWindow(previous_);
+    }
     retracting_ = false;
     animValue_ = 0.f;
     leaveSinceMs_ = 0;

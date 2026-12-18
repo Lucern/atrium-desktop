@@ -403,7 +403,7 @@ private:
     BarScene scene_;
     std::vector<Hit> hits_;
     bool previewShown_ = false; // the hovered app's windows are previewed instead of its tooltip
-    bool visible_ = true;
+    bool visible_ = false; // SyncDisplayBars decides when the first layout may be shown.
     bool tracking_ = false;
     std::wstring pressed_;
     std::wstring touchPressed_;

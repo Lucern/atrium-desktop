@@ -90,6 +90,13 @@ void CalendarPanel::Place()
         surface_.Show(r, true, PopupOrigin(bar_, r, anchor_));
 }
 
+void CalendarPanel::ScheduleTickTimer()
+{
+    SYSTEMTIME now{};
+    GetLocalTime(&now);
+    SetTimer(surface_.Hwnd(), kTickTimer, NextSecondDelayMs(now.wMilliseconds), nullptr);
+}
+
 void CalendarPanel::Open(RECT anchor, RECT bar)
 {
     anchor_ = anchor;
@@ -100,7 +107,7 @@ void CalendarPanel::Open(RECT anchor, RECT bar)
     GetLocalTime(&selected_);
     ShowMonth(selected_.wYear, selected_.wMonth, 0);
     Place();
-    SetTimer(surface_.Hwnd(), kTickTimer, 1000, nullptr);
+    ScheduleTickTimer();
     Log(L"calendar: opened");
 }
 
@@ -306,9 +313,17 @@ bool CalendarPanel::Message(UINT m, WPARAM w, LPARAM l, LRESULT& result)
             Close();
         return false;
     case WM_TIMER:
-        if (w == kTickTimer)
+        if (w == kTickTimer) {
             surface_.Invalidate(); // the seconds
+            ScheduleTickTimer();
+        }
         return w == kTickTimer;
+    case WM_TIMECHANGE:
+        if (surface_.Visible()) {
+            surface_.Invalidate();
+            ScheduleTickTimer();
+        }
+        return false;
     case WM_MOUSEMOVE: {
         if (!tracking_) {
             TRACKMOUSEEVENT tme{sizeof(tme), TME_LEAVE, surface_.Hwnd(), 0};

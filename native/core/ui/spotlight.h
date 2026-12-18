@@ -162,7 +162,7 @@ private:
     std::unique_ptr<filesearch::FileSearch> fileSearch_; // started at the first opening
     uint32_t fileQuery_ = 0;                             // the search whose answer is wanted
     bool includeWsl_ = true, wslInstalled_ = false;
-    bool closing_ = false, opened_ = false;
+    bool closing_ = false;
     ULONGLONG lastClosed_ = 0;
     spotlight::Results results_;
     spotlight::ContentLayout content_;

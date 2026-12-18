@@ -133,7 +133,7 @@ struct TaskModel::Impl {
     void SetShowRunning(bool show);
     IconImage Icon(const std::wstring& key, int px) const;
 
-    void Launch(const std::wstring& key);
+    void Launch(const std::wstring& key, bool newWindow);
     std::optional<detail::LaunchPlan> PlanFor(const std::wstring& key);
     void DeferActivate(HWND h);
     void ProcessPendingRestores();

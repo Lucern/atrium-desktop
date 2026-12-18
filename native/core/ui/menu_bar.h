@@ -258,6 +258,7 @@ private:
     void GuardStacking();
     void UpdateAppBar(bool on, bool reRegister = false);
     void ApplyBackdrop();
+    void ClearBackdrop();
     void UpdateSources(); // the weather and the radios are read while their entries show
     void WeatherChanged(); // a new reading from the weather source
     void StopRadios();

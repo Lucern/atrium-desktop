@@ -1,5 +1,6 @@
 // Task launch, single-instance fallback, window activation, and file opening helpers.
 #include "shell/task_model.h"
+#include "shell/messengers.h"
 #include "shell/shell_icon.h"
 #include "shell/shell_launch.h"
 #include "shell/task_rules.h"
@@ -87,6 +88,10 @@ bool ShowsAppWindow(const std::wstring& exe)
 
 HWND FindHiddenMainWindowForExe(const std::wstring& exe, DWORD targetPid)
 {
+    // WeChat and QQ keep login and internal windows around. Only the app can
+    // reopen a closed chat through its tray callback, even with the right PID.
+    if (IsMultiInstanceMessenger(exe))
+        return nullptr;
     struct Look {
         const std::wstring* exe;
         DWORD targetPid;

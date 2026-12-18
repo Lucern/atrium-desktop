@@ -31,6 +31,7 @@
 #include <optional>
 #include <string>
 #include <thread>
+#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -126,6 +127,12 @@ inline bool IconMatchesTrustedExe(const TrayIcon& icon, const std::wstring& lowe
 
 inline const TrayIcon* SelectOpenExistingIcon(const std::vector<TrayIcon>& current, const std::wstring& lowerExe, DWORD preferredPid, bool allowOtherPid = true)
 {
+    // A stored Explorer registration may have no button. Prefer a live callback
+    // over that record without losing the requested account or attention order.
+    const auto rank = [preferredPid](const TrayIcon& item) {
+        const DWORD pid = item.pid ? item.pid : tray::RecordPid(item.recordId);
+        return std::tuple{preferredPid && pid == preferredPid, item.flashing, !item.hostKey.empty(), !item.fromRecord};
+    };
     const TrayIcon* chosen = nullptr;
     for (const TrayIcon& icon : current) {
         if (!IconMatchesTrustedExe(icon, lowerExe))
@@ -133,11 +140,8 @@ inline const TrayIcon* SelectOpenExistingIcon(const std::vector<TrayIcon>& curre
         const DWORD iconPid = icon.pid ? icon.pid : tray::RecordPid(icon.recordId);
         if (preferredPid && !allowOtherPid && iconPid != preferredPid)
             continue;
-        if (!chosen || (!chosen->flashing && icon.flashing) || (preferredPid && iconPid == preferredPid)) {
+        if (!chosen || rank(icon) > rank(*chosen))
             chosen = &icon;
-            if (preferredPid && iconPid == preferredPid)
-                break;
-        }
     }
     return chosen;
 }
@@ -399,10 +403,17 @@ public:
     void Hover(const TrayIcon* icon, RECT cell = {});
     void SetHostPlaces(RECT anchor)
     {
-        if (DesktopAgentClient* agent = desktopAgent_.load())
+        if (DesktopAgentClient* agent = desktopAgent_.load()) {
             agent->SetPlaces(anchor);
-        else if (host_)
-            host_->SetPlaces(anchor);
+            return;
+        }
+        std::shared_ptr<TrayHost> host;
+        {
+            std::lock_guard g(mutex_);
+            host = host_;
+        }
+        if (host)
+            host->SetPlaces(anchor);
     }
     // The programs whose tray icon flashes now (hosted icons only): a message waiting.
     std::vector<std::wstring> Flashing() const
@@ -461,7 +472,7 @@ private:
     bool loaded_ = false, available_ = false, stop_ = false;
     std::thread thread_;
     std::atomic<DesktopAgentClient*> desktopAgent_{nullptr};
-    std::unique_ptr<TrayHost> host_;
+    std::shared_ptr<TrayHost> host_;
     // Ink for a hosted one-shade glyph, by picture version.
     mutable std::map<uint64_t, std::pair<std::shared_ptr<const IconImage>, bool>> hostInk_;
     mutable std::map<std::wstring, std::pair<std::wstring, std::wstring>> hostNames_; // FileDescription and ProductName, for icons without a tooltip

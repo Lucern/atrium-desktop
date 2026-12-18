@@ -167,14 +167,14 @@ void Spotlight::Open(RECT work, HWND previous)
     surface_.SetRadius(std::max(radius_, design::kRadiusXl));
     Publish();
     field_.SetFocused(true);
-    surface_.Show(rect, true, POINT{cx, top + std::lround(spotlight::kFieldH * s / 2)});
-    // From the shortcut the keys belong to the app in front: borrow its input to take them.
+    // Activate once, after attaching to the foreground input queue. Activating in
+    // Show first can deliver WA_INACTIVE during the attach and close the search.
+    surface_.Show(rect, false, POINT{cx, top + std::lround(spotlight::kFieldH * s / 2)});
     if (const HWND fg = GetForegroundWindow(); fg != surface_.Hwnd()) {
         ForegroundAttach attach(fg);
         SetForegroundWindow(surface_.Hwnd());
         SetFocus(surface_.Hwnd());
     }
-    opened_ = true;
     if (mouseWatcherToken_ <= 0)
         mouseWatcherToken_ = KeyboardHook::Instance().AddMouseDownWatcher(surface_.Hwnd(), kOutsideClickMsg);
     lastPaint_ = ClockMs();
@@ -210,6 +210,13 @@ void Spotlight::Close()
         iconResults_.clear();
     }
     fileIcons_.clear();
+    // Hand the keyboard back before the fade hides our foreground window.
+    const HWND fg = GetForegroundWindow();
+    if ((!fg || fg == surface_.Hwnd()) && IsWindow(previous_)) {
+        ForegroundAttach attach(previous_);
+        SetForegroundWindow(previous_);
+    }
+    previous_ = nullptr;
     surface_.Hide(true);
     SetTimer(surface_.Hwnd(), kCloseTimer, 260, nullptr);
 }
@@ -224,12 +231,6 @@ void Spotlight::Finish()
     sourceRects_ = {};
     sourceHover_ = -1;
     content_ = {};
-    if (previous_ && IsWindow(previous_)) {
-        const HWND fg = GetForegroundWindow();
-        if (!fg || fg == surface_.Hwnd())
-            SetForegroundWindow(previous_);
-    }
-    previous_ = nullptr;
 }
 
 void Spotlight::SetIncludeWsl(bool on)

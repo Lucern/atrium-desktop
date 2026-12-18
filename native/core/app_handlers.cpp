@@ -889,6 +889,8 @@ void ShellIsReady(const wchar_t* why)
     KillTimer(g_app.host, kShellReadyTimer);
     Log(L"core: Explorer ready (%s) after %llu ms; tray host and taskbar take over", why, GetTickCount64() - g_app.shellWaitAt);
     ApplyShellSettings(g_app.displaySettings);
+    if (g_app.displaySettings.bar && g_app.displaySettings.hideTaskbar)
+        SyncDisplayBars(g_app.displaySettings, true);
 }
 
 void HandleTaskbarCreated()

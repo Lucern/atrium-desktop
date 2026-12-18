@@ -24,6 +24,7 @@ struct MenuBarTestAccess {
 
     static HWND Hwnd(const MenuBar& bar) { return bar.surface_.Hwnd(); }
     static int Pressed(const MenuBar& bar) { return bar.pressed_; }
+    static void CallApplyBackdrop(MenuBar& bar) { bar.ApplyBackdrop(); }
 
     static POINT ItemCenterScreen(const MenuBar& bar, const std::wstring& key)
     {
@@ -207,6 +208,27 @@ TEST(MenuBarInteractionTest, TemplatePreservesSilhouettesAndTrimsPadding)
     ASSERT_EQ(diagonal.height, 8);
     EXPECT_EQ(diagonal.Bytes()[3], 255);
     EXPECT_EQ(diagonal.Bytes()[7], 0);
+}
+
+TEST(MenuBarInteractionTest, DisabledAppBarCannotInterceptClicksAfterShellReshow)
+{
+    MenuBar bar(GetModuleHandleW(nullptr), L"disconnected-test-display", false);
+    MenuBarTestAccess::ConfigureHiddenLayout(bar, {L"clock"});
+    MenuBarTestAccess::CallApplyBackdrop(bar);
+    const HWND hwnd = MenuBarTestAccess::Hwnd(bar);
+    ASSERT_NE(hwnd, nullptr);
+    bar.Apply(false, MenuBarStyle::Light, {L"clock"}, {}, false);
+    ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+    EXPECT_FALSE(IsWindowVisible(hwnd));
+    SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
+    EXPECT_FALSE(IsWindowVisible(hwnd));
+    const HRGN region = CreateRectRgn(0, 0, 0, 0);
+    ASSERT_NE(region, nullptr);
+    EXPECT_EQ(GetWindowRgn(hwnd, region), NULLREGION);
+    ShowWindow(hwnd, SW_HIDE);
+    bar.Apply(true, MenuBarStyle::Light, {L"clock"}, {}, false);
+    EXPECT_NE(GetWindowRgn(hwnd, region), NULLREGION);
+    DeleteObject(region);
 }
 
 TEST(MenuBarInteractionTest, LeftClickSurvivesReleaseCaptureSynchronously)
