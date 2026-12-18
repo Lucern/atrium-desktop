@@ -139,6 +139,7 @@ This table is the one mapping between icons and meanings. New interfaces look he
 | `access-point` | Mobile hotspot |
 | `world` | Network, internet, a browser (sample app) |
 | `world-off` | No network |
+| `vpn` | VPN, virtual private network (remote access) |
 | `plane` | Airplane mode |
 | `bolt` | Charging |
 | `volume` / `volume-2` / `volume-1` / `volume-3` | Volume high / medium / low / muted |

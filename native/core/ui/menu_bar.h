@@ -9,7 +9,11 @@
 // has the screen and the bar goes meanwhile. Three looks (menuBarStyle): light and dark (the
 // system's acrylic blur of what is behind, tinted), transparent (no backdrop; the ink follows what is
 // behind it region by region, as the bar's popups do: an invisible piece of the bar's glass measures it).
-// App icons can use the same ink as the controls or keep their original colours.
+// App icons can use the same ink as the controls or keep their original colours. When it steps
+// aside follows menuBarAutoHide, as the taskbar's autoHide: never (its strip stays, maximized
+// windows end below it, a full-screen app takes the screen unless menuBarFullscreenHide is off),
+// fullscreen (a maximized, tiled or full-screen window takes the screen) or always (only the
+// top edge brings it back). menuBarDodge also hides it under an overlapping window.
 #pragma once
 
 #include "icon_image.h"
@@ -105,6 +109,14 @@ inline std::vector<std::wstring> ResolveMenuBarDisplays(bool menuBarOn, const st
 // Trim transparent padding and isolate the mark from a solid icon tile. Source pixels stay untouched.
 IconImage MenuBarMask(const IconImage& image);
 
+// When the menu bar steps aside (menuBarAutoHide, menuBarFullscreenHide, menuBarDodge).
+struct MenuBarVisibility {
+    std::wstring autoHide = L"never"; // never | fullscreen | always
+    bool fullscreenHide = true;            // never mode: a full-screen app in front steps it aside
+    bool dodge = false;                    // also when an ordinary window overlaps the bar
+    bool operator==(const MenuBarVisibility&) const = default;
+};
+
 class MenuBar {
 public:
     explicit MenuBar(HINSTANCE instance, std::wstring display = {}, bool ownsSources = true);
@@ -112,8 +124,10 @@ public:
     MenuBar(const MenuBar&) = delete;
     MenuBar& operator=(const MenuBar&) = delete;
 
-    // On or off, its look, its entries (kMenuBarItems ids) and the apps kept on it. UI thread.
-    void Apply(bool on, MenuBarStyle style, const std::vector<std::wstring>& items, const std::vector<PinnedApp>& apps, bool monochrome);
+    // On or off, its look, its entries (kMenuBarItems ids), the apps kept on it and when it
+    // steps aside (MenuBarVisibility). UI thread.
+    void Apply(bool on, MenuBarStyle style, const std::vector<std::wstring>& items, const std::vector<PinnedApp>& apps, bool monochrome,
+               const MenuBarVisibility& visibility = {});
     bool On() const { return on_; }
     const std::wstring& DisplayOverride() const { return displayOverride_; }
     bool SetDisplayOverride(std::wstring display);
@@ -238,6 +252,9 @@ private:
         bool protectedAbove = false;
     };
     CoverScan ScanCoverAbove(bool scanAll = false) const;
+    // The auto-hide cover scan: a window filling the monitor (maximized, full-screen or tiled),
+    // and with checkOverlap an ordinary window over the bar's strip (menuBarDodge).
+    bool ScanMonitorCover(bool checkFill, bool checkOverlap) const;
     void GuardStacking();
     void UpdateAppBar(bool on, bool reRegister = false);
     void ApplyBackdrop();
@@ -275,6 +292,7 @@ private:
     std::map<HWND, std::pair<int, ULONGLONG>> raises_;
     MenuBarStyle style_ = MenuBarStyle::Light; // as chosen
     bool monochrome_ = true;
+    MenuBarVisibility visibility_; // when to step aside (never keeps its strip of the screen)
     bool systemLight_ = true;                  // Windows' theme, for MenuBarStyle::System
     MenuBarStyle Look() const { return style_ != MenuBarStyle::System ? style_ : systemLight_ ? MenuBarStyle::Light : MenuBarStyle::Dark; }
     std::vector<std::wstring> shownItems_;

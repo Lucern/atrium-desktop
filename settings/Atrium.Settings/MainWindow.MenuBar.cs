@@ -163,6 +163,18 @@ public sealed partial class MainWindow
         MainMenuBar.MenuBarAppList.ItemsSource = _menuBarApps;
         MainMenuBar.MenuBarAppsDragCompleted += OnMenuBarAppsDragCompleted;
         SideMenuBar.MenuBarSwitch.Toggled += OnMenuBarToggled;
+        foreach (var radio in new[] { SideMenuBar.MenuBarHideNever, SideMenuBar.MenuBarHideFullscreen, SideMenuBar.MenuBarHideAlways })
+            radio.Checked += OnMenuBarAutoHideChecked;
+        SideMenuBar.MenuBarDodge.Toggled += (_, _) =>
+        {
+            if (_loading) return;
+            Set(x => x.MenuBarDodge = SideMenuBar.MenuBarDodge.IsOn);
+        };
+        SideMenuBar.MenuBarFullscreenHide.Toggled += (_, _) =>
+        {
+            if (_loading) return;
+            Set(x => x.MenuBarFullscreenHide = SideMenuBar.MenuBarFullscreenHide.IsOn);
+        };
         SideMenuBar.MenuBarMonochrome.Toggled += (_, _) =>
         {
             if (_loading) return;
@@ -192,6 +204,15 @@ public sealed partial class MainWindow
         }
         RefreshMenuBarApps();
         SideMenuBar.MenuBarSwitch.IsOn = CurrentSettings.MenuBar;
+        (CurrentSettings.MenuBarAutoHide switch
+        {
+            "fullscreen" => SideMenuBar.MenuBarHideFullscreen,
+            "always" => SideMenuBar.MenuBarHideAlways,
+            _ => SideMenuBar.MenuBarHideNever,
+        }).IsChecked = true;
+        SideMenuBar.MenuBarDodge.IsOn = CurrentSettings.MenuBarDodge;
+        SideMenuBar.MenuBarFullscreenHide.IsOn = CurrentSettings.MenuBarFullscreenHide;
+        UpdateMenuBarVisibilityRows();
         SideMenuBar.MenuBarMonochrome.IsOn = CurrentSettings.MenuBarMonochrome;
         (CurrentSettings.MenuBarStyle switch
         {
@@ -307,6 +328,21 @@ public sealed partial class MainWindow
         new[] { TrayMenuBarSwitch, ImeMenuBarSwitch, StatusMenuBarSwitch, ClockMenuBarSwitch, _npMenuBarSwitch, _spMenuBarSwitch }.OfType<ToggleTile>();
 
     private void OnMenuBarToggled(object s, RoutedEventArgs e) => Set(x => x.MenuBar = SideMenuBar.MenuBarSwitch.IsOn);
+
+    // The show mode, as the taskbar's: dodge also applies to never/fullscreen, "Hide for full-screen apps" only to never.
+    private void OnMenuBarAutoHideChecked(object s, RoutedEventArgs e)
+    {
+        if (_loading || s is not RadioButton { Tag: string tag }) return;
+        Set(x => x.MenuBarAutoHide = tag);
+        UpdateMenuBarVisibilityRows();
+    }
+
+    private void UpdateMenuBarVisibilityRows()
+    {
+        string mode = CurrentSettings.MenuBarAutoHide;
+        SideMenuBar.MenuBarDodge.Visibility = mode != "always" ? Visibility.Visible : Visibility.Collapsed;
+        SideMenuBar.MenuBarFullscreenHide.Visibility = mode == "never" ? Visibility.Visible : Visibility.Collapsed;
+    }
 
     private void OnMenuBarStyleChecked(object s, RoutedEventArgs e)
     {

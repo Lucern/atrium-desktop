@@ -84,6 +84,9 @@ internal sealed partial class BarSettings
             ["barEdge"] = BarEdge,
             ["statusStyle"] = StatusStyle,
             ["menuBar"] = MenuBar,
+            ["menuBarAutoHide"] = MenuBarAutoHide,
+            ["menuBarDodge"] = MenuBarDodge,
+            ["menuBarFullscreenHide"] = MenuBarFullscreenHide,
             ["menuBarMonochrome"] = MenuBarMonochrome,
             ["menuBarStyle"] = MenuBarStyle,
             ["dockDisplayMode"] = DockDisplayMode,
@@ -413,6 +416,10 @@ internal sealed partial class BarSettings
         string statusStyle = Str("statusStyle", f.StatusStyle);
         s.StatusStyle = statusStyle == "icons" ? "icons" : "ring";
         s.MenuBar = Flag("menuBar", f.MenuBar);
+        string menuBarAutoHide = Str("menuBarAutoHide", f.MenuBarAutoHide);
+        s.MenuBarAutoHide = menuBarAutoHide is "fullscreen" or "always" ? menuBarAutoHide : "never";
+        s.MenuBarDodge = Flag("menuBarDodge", f.MenuBarDodge);
+        s.MenuBarFullscreenHide = Flag("menuBarFullscreenHide", f.MenuBarFullscreenHide);
         s.MenuBarMonochrome = Flag("menuBarMonochrome", f.MenuBarMonochrome);
         string menuBarStyle = Str("menuBarStyle", f.MenuBarStyle);
         s.MenuBarStyle = menuBarStyle is "dark" or "transparent" or "system" ? menuBarStyle : "light";

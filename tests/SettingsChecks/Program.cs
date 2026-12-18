@@ -116,6 +116,17 @@ var visibleOff = BarSettings.FromJson(JsonNode.Parse("""{"barReserve":false,"bar
 Require(new BarSettings().BarReserve && new BarSettings().BarFullscreenHide && !visibleOff.BarReserve && !visibleOff.BarFullscreenHide &&
         BarSettings.FromJson(visibleOff.ToJson(), new()) is { BarReserve: false, BarFullscreenHide: false } && !new BarSettings().SameAs(visibleOff),
     "The always-shown bar keeps room and hides for full-screen apps by default; both off survive a round trip and mark the settings dirty.");
+var menuBarFsOff = BarSettings.FromJson(JsonNode.Parse("""{"menuBarFullscreenHide":false}""")!.AsObject(), new());
+Require(new BarSettings().MenuBarFullscreenHide && !menuBarFsOff.MenuBarFullscreenHide &&
+        BarSettings.FromJson(menuBarFsOff.ToJson(), new()) is { MenuBarFullscreenHide: false } && !new BarSettings().SameAs(menuBarFsOff),
+    "The menu bar hides for full-screen apps by default, and off survives a round trip and marks the settings dirty.");
+Require(new BarSettings().MenuBarAutoHide == "never" &&
+        BarSettings.FromJson(JsonNode.Parse("""{"menuBarAutoHide":"fullscreen"}""")!.AsObject(), new()) is { MenuBarAutoHide: "fullscreen" } &&
+        BarSettings.FromJson(JsonNode.Parse("""{"menuBarAutoHide":"always"}""")!.AsObject(), new()) is { MenuBarAutoHide: "always" } &&
+        BarSettings.FromJson(JsonNode.Parse("""{"menuBarAutoHide":"__invalid__"}""")!.AsObject(), new()) is { MenuBarAutoHide: "never" } &&
+        BarSettings.FromJson(JsonNode.Parse("""{"menuBarDodge":true}""")!.AsObject(), new()) is { MenuBarDodge: true } &&
+        !new BarSettings().MenuBarDodge,
+    "The menu bar stays visible by default; fullscreen/always and dodge survive round trips and invalid modes fall back to never.");
 var dodgeOn = BarSettings.FromJson(JsonNode.Parse("""{"barDodge":true}""")!.AsObject(), new());
 Require(!new BarSettings().BarDodge && dodgeOn.BarDodge &&
         BarSettings.FromJson(dodgeOn.ToJson(), new()).BarDodge && !new BarSettings().SameAs(dodgeOn) &&
