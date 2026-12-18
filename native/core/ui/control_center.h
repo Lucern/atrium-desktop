@@ -29,6 +29,7 @@
 #include "ui/surface.h"
 
 #include <array>
+#include <atomic>
 #include <condition_variable>
 #include <deque>
 #include <functional>
@@ -112,6 +113,8 @@ private:
     static constexpr int kDays = 5;
     // The menu bar's network speed card (matching the medium Network widget body).
     static constexpr float kNetBodyH = 136, kNetEmptyH = 88;
+    // The VPN empty state: 32 icon + gaps + title + two-line note + 24 vertical padding each side.
+    static constexpr float kVpnEmptyH = 148;
     // Every page's list shows at most kListRows rows; more scroll within (PaintList).
     static constexpr int kListRows = 6;
     enum class List { Wifi, Bluetooth, Outputs, Apps, Displays, BrightDisplays, Vpn, Count };
@@ -156,6 +159,19 @@ private:
         std::mutex lock;
         std::condition_variable cv;
         std::deque<std::pair<std::wstring, std::function<void()>>> tasks;
+        bool stop = false;
+        std::thread thread;
+    };
+    // Single-threaded VPN worker that waits on both queued tasks and a RAS connect/disconnect
+    // notification handle (WatchVpnChanges) so VPN state updates live without polling.
+    struct VpnWorker {
+        void Post(std::wstring key, std::function<void()> task, std::function<void()> onChange);
+        void Stop();
+        void Run();
+        std::mutex lock;
+        std::deque<std::pair<std::wstring, std::function<void()>>> tasks;
+        std::function<void()> onRasChange;
+        HANDLE wake = nullptr;
         bool stop = false;
         std::thread thread;
     };
@@ -411,16 +427,25 @@ private:
     std::wstring btFailed_;
     std::vector<std::pair<std::wstring, bool>> btDone_; // WM_CC_BT_DONE: each device asked, and whether its driver answered
     // The VPN page's connections (shell/vpn.h): the phonebook read, one on its way (connecting or
-    // not), and the one whose last try did not.
+    // not), and the one whose last try did not (with its plain failure reason).
+    struct VpnOpResult {
+        std::wstring name;
+        bool connect = false;
+        VpnDial status = VpnDial::Failed;
+        VpnFailure failure = VpnFailure::None;
+    };
     std::vector<VpnEntry> vpns_;
     bool vpnRead_ = false;
     std::wstring vpnBusy_, vpnFailed_;
+    VpnFailure vpnFailure_ = VpnFailure::None;
     bool vpnBusyConnect_ = false;
+    std::atomic<bool> vpnPlaced_{false};
     std::optional<std::vector<VpnEntry>> vpnSlot_;
-    std::optional<std::tuple<std::wstring, bool, bool>> vpnOpSlot_; // name, dialing (else hanging up), it went through
+    std::optional<VpnOpResult> vpnOpSlot_;
     Weather weather_;
     NetworkSnapshot network_;
-    Worker fastWorker_, slowWorker_, wifiWorker_, audioWorker_, vpnWorker_;
+    Worker fastWorker_, slowWorker_, wifiWorker_, audioWorker_;
+    VpnWorker vpnWorker_;
 };
 
 } // namespace atrium

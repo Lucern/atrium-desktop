@@ -138,8 +138,9 @@ float ControlCenter::PageHeight(Page page) const
         return kHeader + float(std::clamp(int(displays_.size()), 1, kListRows)) * kRowH + kSection + kModeH + kFooter + design::kSpaceS;
     if (page == Page::Displays)
         return kHeader + float(std::clamp(int(brightDisplays_.size()), 1, kListRows)) * kAppRowH + kFooter + design::kSpaceS;
-    if (page == Page::Vpn) // one row for reading or none found, then the list, at most kListRows
-        return kHeader + float(std::clamp(int(vpns_.size()), 1, kListRows)) * kRowH + kFooter + design::kSpaceS;
+    if (page == Page::Vpn) // reading row, the empty state with icon and note, or the list (at most kListRows)
+        return kHeader + (vpns_.empty() ? (vpnRead_ ? kVpnEmptyH : kRowH) : float(std::clamp(int(vpns_.size()), 1, kListRows)) * kRowH) + kFooter +
+               design::kSpaceS;
     size_t n = page == Page::Wifi ? networks_.size() : devices_.size();
     bool off = page == Page::Wifi ? radiosRead_ && !radios_.wifiOn : !radios_.btOn;
     int rows = off ? 1 : std::clamp(int(n), 1, kListRows);
@@ -206,6 +207,8 @@ void ControlCenter::Open(RECT anchor, RECT bar, Panel panel)
                                                     Page::Main;
     wifiOpen_.clear(), wifiKey_.clear(), wifiError_.clear();
     btFailed_.clear();
+    vpnFailed_.clear();
+    vpnFailure_ = VpnFailure::None;
     pageMs_ = ClockMs();
     pageDir_ = 0;
     shownH_ = fromH_ = toH_ = alone_ ? PageHeight(page_) : MainHeight();
@@ -545,9 +548,9 @@ void ControlCenter::SetMonitorBrightnessAsync(size_t index, int percent)
 bool ControlCenter::ActivateUri(const std::wstring& id)
 {
     static constexpr std::pair<const wchar_t*, const wchar_t*> kUris[] = {
-        {L"castproject", L"ms-settings:project"}, {L"dispsettings", L"ms-settings:display"}, {L"soundsettings", L"ms-settings:sound"},
-        {L"mixer", L"ms-settings:apps-volume"},   {L"netsettings", L"ms-settings:network"},  {L"netstatus", L"ms-settings:network-status"},
-        {L"netlist", L"ms-availablenetworks:"},   {L"btsettings", L"ms-settings:bluetooth"}, {L"btadd", L"ms-settings-connectabledevices:devicediscovery"},
+        {L"castproject", L"ms-settings:project"},     {L"dispsettings", L"ms-settings:display"}, {L"soundsettings", L"ms-settings:sound"},
+        {L"mixer", L"ms-settings:apps-volume"},       {L"netsettings", L"ms-settings:network"},  {L"netstatus", L"ms-settings:network-status"},
+        {L"netlist", L"ms-availablenetworks:"},       {L"btsettings", L"ms-settings:bluetooth"}, {L"btadd", L"ms-settings-connectabledevices:devicediscovery"},
         {L"vpnsettings", L"ms-settings:network-vpn"}, {L"weatherapp", L"bingweather:"},
     };
     for (const auto& [key, uri] : kUris)
@@ -948,8 +951,6 @@ bool ControlCenter::Message(UINT m, WPARAM w, LPARAM l, LRESULT& /*result*/)
         ReadRadios(page_ == Page::Bluetooth);
         if (page_ == Page::Cast)
             ReadMode();
-        if (VpnPlaced())
-            ReadVpns(); // the tile and its page follow what Windows does to the connection
         return true;
     case WM_MOUSEMOVE: return HandleMouseMove(w, pt);
     case WM_MOUSELEAVE:

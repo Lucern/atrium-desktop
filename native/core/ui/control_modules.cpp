@@ -141,6 +141,7 @@ void ControlCenter::SetModules(std::vector<std::wstring> rows, int buttonSize)
     places_ = PlaceControlRows(moduleRowsText_, &count);
     std::erase_if(places_, [](const ControlPlace& p) { return !Spec(p.id); });
     moduleRows_ = count;
+    vpnPlaced_.store(VpnPlaced(), std::memory_order_relaxed);
     if (surface_.Visible())
         Close(); // its size changes: the next opening lays it out anew
 }

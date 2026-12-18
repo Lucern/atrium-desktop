@@ -538,7 +538,7 @@ A 24-tall strip along the top of the screen. On the left sit the three titles At
 | Light | Acrylic #F0F0F0 (44%), 0.5 bottom Divider | Dark ink |
 | Dark | Acrylic #1E1E20 (44%), 0.5 bottom Divider | Light ink |
 
-Optional monochrome mode desaturates app and tray icons to match text ink. The menu bar steps aside while a full-screen app runs; resting the pointer at the top edge slides it out, retracting 450 ms after the pointer leaves by more than 8.
+Optional monochrome mode desaturates app and tray icons to match text ink. Visibility follows three settings: `menuBarAutoHide` defaults to always visible (`never`, reserving the top strip so maximised windows end below it), with `fullscreen` (steps aside for maximised, tiled or full-screen windows without reserving a strip) and `always` (always hidden); in `never` mode `menuBarFullscreenHide` (on by default) steps the bar aside for full-screen apps such as video or F11, while games and exclusive full-screen always hide it; `menuBarDodge` (off by default) also steps aside in `never` or `fullscreen` mode whenever an ordinary window overlaps the strip. While stepped aside, resting the pointer at the top edge slides it out, retracting 450 ms after the pointer leaves by more than 8.
 
 #### Popups
 
@@ -661,6 +661,7 @@ Popups sit 12 above the bar and stay within the workspace. The start menu aligns
 | Sub-pages | Header 56, footer 44, section 32, list row 44, per-app volume row 56; switching between home and sub-pages takes 320 ms Ease Out as panes of glass merge into one |
 | Wi‑Fi | Selecting a secured network expands a card below with the control library's password field and a "Connect" button; errors use an inline notice |
 | Cast | One tile (height 72) for each of the four projection modes, illustrating two displays |
+| VPN | The tile and round button are not switches — clicking opens the VPN sub-page; fills with Accent when any connection is up, with "Connected" or "Not connected" on the tile's state line. Each sub-page row (height 44) shows the connection name and state (Connected, Not connected, Connecting…, Disconnecting… or a plain failure reason) with a small "Connect" or "Disconnect" button on hover; when none exist, uses the control library's empty state (`vpn` icon, "No VPN connections", and a note that only VPNs added in Windows Settings appear here), keeping the "VPN settings" footer link |
 
 #### Calendar
 

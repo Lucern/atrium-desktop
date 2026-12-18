@@ -601,6 +601,22 @@ void ControlCenter::PaintBluetooth(Canvas& c, const Theme& t, D2D1_RECT_F card)
     Link(c, t, L"btsettings", Tr(L"Bluetooth & devices settings"), w / 2 - 22, w - kPad + 4, y, 2);
 }
 
+namespace {
+
+std::wstring VpnFailureText(VpnFailure failure)
+{
+    switch (failure) {
+    case VpnFailure::Auth: return Tr(L"Wrong user name or password");
+    case VpnFailure::ServerUnreachable: return Tr(L"Server not reachable");
+    case VpnFailure::NoCredentials: return Tr(L"No saved credentials — Windows will ask");
+    case VpnFailure::Other: return Tr(L"Couldn't connect");
+    case VpnFailure::None: return {};
+    }
+    return Tr(L"Couldn't connect");
+}
+
+} // namespace
+
 // One VPN connection from the phonebook: its name and state; hovering offers the other of connecting
 // and hanging up, while it is on its way nothing is offered (VpnOp takes one at a time).
 void ControlCenter::PaintVpnRow(Canvas& c, const Theme& t, const VpnEntry& v, int i, float w, float y)
@@ -612,20 +628,23 @@ void ControlCenter::PaintVpnRow(Canvas& c, const Theme& t, const VpnEntry& v, in
     s.selected = v.connected;
     const kit::RowParts parts = kit::Row(c, t, row, (row.bottom - row.top) / 2, {Icon::Vpn, {}, {}}, s);
     const float cy = (row.top + row.bottom) / 2, tx = parts.lead.right + design::kControlRowTextGap, right = parts.trailRight;
-    const std::wstring state = busy        ? (vpnBusyConnect_ ? Tr(L"Connecting…") : Tr(L"Disconnecting…")) :
-                               vpnFailed_ == v.name ? Tr(L"Couldn't connect") :
+    const std::wstring state = busy                 ? (vpnBusyConnect_ ? Tr(L"Connecting…") : Tr(L"Disconnecting…")) :
                                v.connected          ? Tr(L"Connected") :
+                               vpnFailed_ == v.name ? VpnFailureText(vpnFailure_) :
                                                       Tr(L"Not connected");
+    const bool showAction = s.hover > 0.05f && !busy;
+    const std::wstring action = showAction ? (v.connected ? Tr(L"Disconnect") : Tr(L"Connect")) : std::wstring{};
+    const float bw = showAction ? kit::ButtonWidth(c, action, std::nullopt, true, kit::Style::Tinted) : 0.f;
+    const float textRight = showAction ? right - bw - design::kSpaceS : right;
     const bool halo = c.halo;
     if (v.connected)
         c.halo = false;
     const std::wstring name = private_ ? TrFormat(L"VPN connection %d", i + 1) : v.name;
-    c.Text(name, D2D1::RectF(tx, cy - 17, right - 90, cy + 1), design::kTypeBody, v.connected ? t.accentText : t.text,
+    c.Text(name, D2D1::RectF(tx, cy - 17, textRight, cy + 1), design::kTypeBody, v.connected ? t.accentText : t.text,
            v.connected ? DWRITE_FONT_WEIGHT_SEMI_BOLD : DWRITE_FONT_WEIGHT_NORMAL);
-    c.Text(state, D2D1::RectF(tx, cy, right - 90, cy + 16), design::kTypeCaption, v.connected ? t.accentText : t.subtext);
-    if (s.hover > 0.05f && !busy) {
-        const std::wstring action = v.connected ? Tr(L"Disconnect") : Tr(L"Connect");
-        const float bw = kit::ButtonWidth(c, action, std::nullopt, true, kit::Style::Tinted), bh = design::kControlButtonHeightSmall;
+    c.Text(state, D2D1::RectF(tx, cy, textRight, cy + 16), design::kTypeCaption, v.connected ? t.accentText : t.subtext);
+    if (showAction) {
+        const float bh = design::kControlButtonHeightSmall;
         const D2D1_RECT_F b = D2D1::RectF(right - bw, cy - bh / 2, right, cy + bh / 2);
         c.BeginGroup(s.hover, 1, (b.left + b.right) / 2, cy);
         kit::Button(c, t, b, action, std::nullopt, kit::Style::Tinted, kit::State{0.f, s.press});
@@ -641,16 +660,17 @@ void ControlCenter::PaintVpn(Canvas& c, const Theme& t, D2D1_RECT_F card)
     PaintHeader(c, t, card, Tr(L"VPN"), false, L"");
     float y = card.top + kHeader;
     if (vpns_.empty()) {
-        const std::wstring text = vpnRead_ ? Tr(L"No VPN connections") : Tr(L"Reading…");
-        if (vpnRead_)
-            kit::EmptyState(c, t, D2D1::RectF(0, y, w, y + kRowH), {std::nullopt, text});
-        else
-            kit::ActivityLabel(c, t, D2D1::RectF(0, y, w, y + kRowH), text, pageMs_);
-        y += kRowH;
+        if (vpnRead_) {
+            kit::EmptyState(c, t, D2D1::RectF(0, y, w, y + kVpnEmptyH),
+                            {Icon::Vpn, Tr(L"No VPN connections"), Tr(L"Only VPNs added in Windows Settings appear here.")});
+            y += kVpnEmptyH;
+        } else {
+            kit::ActivityLabel(c, t, D2D1::RectF(0, y, w, y + kRowH), Tr(L"Reading…"), pageMs_);
+            y += kRowH;
+        }
     } else {
         const int rows = std::clamp(int((card.bottom - y - kFooter - 6) / kRowH), 1, kListRows);
-        y = PaintList(c, t, List::Vpn, y, int(vpns_.size()), kRowH, rows, -1,
-                      [&](int i, float ry) { PaintVpnRow(c, t, vpns_[size_t(i)], i, w, ry); });
+        y = PaintList(c, t, List::Vpn, y, int(vpns_.size()), kRowH, rows, -1, [&](int i, float ry) { PaintVpnRow(c, t, vpns_[size_t(i)], i, w, ry); });
     }
     c.Line(kPad + 4, y + 2, w - kPad - 4, y + 2, t.divider);
     Link(c, t, L"vpnsettings", Tr(L"VPN settings"), kPad - 4, w - kPad + 4, y, 1);

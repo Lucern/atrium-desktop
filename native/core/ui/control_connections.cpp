@@ -265,8 +265,87 @@ void ControlCenter::SettleBluetooth()
     }
 }
 
-// The VPN page (shell/vpn.h): the phonebook's connections, dialed and hung up on the VPN worker (a
-// dial waits seconds to tens of seconds; the list read waits behind it and comes again after).
+// The VPN page (shell/vpn.h): the phonebook's connections, dialed and hung up on the VPN worker.
+// The worker also subscribes with RasConnectionNotification so external connect/disconnect events
+// (Windows quick settings, rasdial, rasphone) refresh the list off the UI thread without polling.
+
+void ControlCenter::VpnWorker::Post(std::wstring key, std::function<void()> task, std::function<void()> onChange)
+{
+    std::lock_guard lk(lock);
+    if (stop)
+        return;
+    if (!wake) {
+        wake = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+        if (!wake)
+            return;
+    }
+    if (!thread.joinable()) {
+        onRasChange = std::move(onChange);
+        thread = std::thread([this] { Run(); });
+    }
+    if (!key.empty())
+        std::erase_if(tasks, [&key](const auto& e) { return e.first == key; });
+    tasks.emplace_back(std::move(key), std::move(task));
+    SetEvent(wake);
+}
+
+void ControlCenter::VpnWorker::Stop()
+{
+    HANDLE wakeHandle = nullptr;
+    {
+        std::lock_guard lk(lock);
+        stop = true;
+        wakeHandle = wake;
+    }
+    if (wakeHandle)
+        SetEvent(wakeHandle);
+    if (thread.joinable())
+        thread.join();
+    if (wake) {
+        CloseHandle(wake);
+        wake = nullptr;
+    }
+}
+
+void ControlCenter::VpnWorker::Run()
+{
+    winrt::init_apartment(winrt::apartment_type::multi_threaded);
+    HANDLE rasEvent = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+    const bool watching = rasEvent && WatchVpnChanges(rasEvent);
+    for (;;) {
+        std::function<void()> fn;
+        bool stopping = false;
+        {
+            std::lock_guard lk(lock);
+            stopping = stop;
+            if (!stopping && !tasks.empty()) {
+                fn = std::move(tasks.front().second);
+                tasks.pop_front();
+            }
+        }
+        if (stopping)
+            break;
+        if (fn) {
+            fn();
+            continue;
+        }
+        const VpnWake wakeKind = WaitForVpnWake(wake, watching ? rasEvent : nullptr);
+        if (wakeKind == VpnWake::Changed) {
+            bool stillRunning = false;
+            {
+                std::lock_guard lk(lock);
+                stillRunning = !stop;
+            }
+            if (stillRunning && onRasChange)
+                onRasChange();
+        } else if (wakeKind != VpnWake::Task) {
+            break;
+        }
+    }
+    if (rasEvent)
+        CloseHandle(rasEvent);
+    winrt::uninit_apartment();
+}
 
 bool ControlCenter::VpnPlaced() const
 {
@@ -275,10 +354,17 @@ bool ControlCenter::VpnPlaced() const
 
 void ControlCenter::ReadVpns()
 {
-    vpnWorker_.Post(L"vpnlist", [this] {
+    auto refresh = [this] {
         std::vector<VpnEntry> list = ListVpns();
         PostResult(WM_CC_VPN, [&] { vpnSlot_ = std::move(list); });
-    });
+    };
+    auto onRasChange = [this] {
+        if (!vpnPlaced_.load(std::memory_order_relaxed))
+            return;
+        std::vector<VpnEntry> list = ListVpns();
+        PostResult(WM_CC_VPN, [&] { vpnSlot_ = std::move(list); });
+    };
+    vpnWorker_.Post(L"vpnlist", std::move(refresh), std::move(onRasChange));
 }
 
 void ControlCenter::OnVpns()
@@ -288,6 +374,13 @@ void ControlCenter::OnVpns()
         return;
     vpns_ = std::move(*list);
     vpnRead_ = true;
+    if (!vpnFailed_.empty()) {
+        const auto it = std::ranges::find_if(vpns_, [&](const VpnEntry& v) { return v.name == vpnFailed_; });
+        if (it == vpns_.end() || it->connected) {
+            vpnFailed_.clear();
+            vpnFailure_ = VpnFailure::None;
+        }
+    }
     moduleOn_[L"vpn"] = std::ranges::any_of(vpns_, [](const VpnEntry& v) { return v.connected; });
     if (surface_.Visible())
         surface_.Invalidate();
@@ -301,11 +394,30 @@ void ControlCenter::VpnOp(size_t index)
     vpnBusy_ = v.name;
     vpnBusyConnect_ = !v.connected;
     vpnFailed_.clear();
+    vpnFailure_ = VpnFailure::None;
     surface_.Invalidate();
-    vpnWorker_.Post({}, [this, name = v.name, connect = vpnBusyConnect_] {
-        const bool ok = connect ? DialVpn(name, stopEvent_) == VpnDial::Connected : HangupVpn(name);
-        PostResult(WM_CC_VPN_OP, [&] { vpnOpSlot_ = {name, connect, ok}; });
-    });
+    auto onRasChange = [this] {
+        if (!vpnPlaced_.load(std::memory_order_relaxed))
+            return;
+        std::vector<VpnEntry> list = ListVpns();
+        PostResult(WM_CC_VPN, [&] { vpnSlot_ = std::move(list); });
+    };
+    vpnWorker_.Post(
+        {},
+        [this, name = v.name, connect = vpnBusyConnect_] {
+            VpnOpResult res{name, connect, VpnDial::Failed, VpnFailure::None};
+            if (connect) {
+                const VpnDialResult dial = DialVpn(name, stopEvent_);
+                res.status = dial.status;
+                res.failure = dial.failure;
+            } else {
+                const bool ok = HangupVpn(name);
+                res.status = ok ? VpnDial::Connected : VpnDial::Failed;
+                res.failure = ok ? VpnFailure::None : VpnFailure::Other;
+            }
+            PostResult(WM_CC_VPN_OP, [&] { vpnOpSlot_ = std::move(res); });
+        },
+        std::move(onRasChange));
 }
 
 void ControlCenter::OnVpnOp()
@@ -313,14 +425,26 @@ void ControlCenter::OnVpnOp()
     auto op = TakeResult(vpnOpSlot_);
     if (!op)
         return;
-    const auto& [name, connect, ok] = *op;
-    if (vpnBusy_ == name)
+    if (vpnBusy_ == op->name)
         vpnBusy_.clear();
-    if (ok)
+    if (op->connect) {
+        if (op->status == VpnDial::Connected) {
+            vpnFailed_.clear();
+            vpnFailure_ = VpnFailure::None;
+        } else if (op->status == VpnDial::Failed) {
+            vpnFailed_ = op->name;
+            vpnFailure_ = op->failure;
+            if (VpnFailureNeedsDialer(op->failure))
+                OpenVpnDialer(op->name);
+        }
+    } else {
         vpnFailed_.clear();
-    else
-        vpnFailed_ = name;
-    Log(L"vpn: %s of %s %s", connect ? L"dial" : L"hang-up", name.c_str(), ok ? L"went through" : L"did not");
+        vpnFailure_ = VpnFailure::None;
+    }
+    Log(L"vpn: %s of %s %s", op->connect ? L"dial" : L"hang-up", op->name.c_str(),
+        op->status == VpnDial::Connected ? L"went through" :
+        op->status == VpnDial::Canceled  ? L"canceled" :
+                                           L"did not");
     if (surface_.Visible()) {
         ReadVpns(); // the list says what the connection became
         surface_.Invalidate();
