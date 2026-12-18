@@ -90,10 +90,6 @@ add_executable(atrium_unit_tests
     win32_path.cpp
     window_snapshot.cpp)
 target_link_libraries(atrium_unit_tests PRIVATE atrium_core_lib GTest::gtest_main)
-if(MSVC AND NOT ATRIUM_ASAN)
-    # Retain relocations for native coverage instrumentation of the test binary only.
-    target_link_options(atrium_unit_tests PRIVATE "$<$<CONFIG:Release>:/PROFILE>")
-endif()
 add_dependencies(atrium_unit_tests atrium_indexer)
 gtest_discover_tests(atrium_unit_tests
     DISCOVERY_MODE PRE_TEST
@@ -193,6 +189,13 @@ gtest_discover_tests(desktop_widgets_lifecycle_tests
     EXTRA_ARGS --development --data-dir "${CMAKE_CURRENT_BINARY_DIR}/test_data/desktop_widgets_lifecycle"
     PROPERTIES LABELS "integration" TIMEOUT 30 RESOURCE_LOCK desktop_shell)
 
+add_executable(sidebar_interaction_tests sidebar_interaction.cpp)
+target_link_libraries(sidebar_interaction_tests PRIVATE atrium_core_lib GTest::gtest_main)
+gtest_discover_tests(sidebar_interaction_tests
+    DISCOVERY_MODE PRE_TEST
+    EXTRA_ARGS --development --data-dir "${CMAKE_CURRENT_BINARY_DIR}/test_data/sidebar_interaction"
+    PROPERTIES LABELS "integration" TIMEOUT 30 RESOURCE_LOCK desktop_shell)
+
 add_executable(core_exit_tests gtest_mta_env.cpp core_exit.cpp)
 target_link_libraries(core_exit_tests PRIVATE atrium_core_lib GTest::gtest_main)
 gtest_discover_tests(core_exit_tests
@@ -290,3 +293,13 @@ gtest_discover_tests(atrium_index_tests
 # Read-only NTFS MFT indexing and query latency benchmark (not run by ctest).
 add_executable(atrium_index_bench index_bench.cpp)
 target_link_libraries(atrium_index_bench PRIVATE atrium_index psapi)
+
+# Keep relocations for coverage of Release test programs only.
+if(MSVC AND NOT ATRIUM_ASAN)
+    get_property(test_targets DIRECTORY PROPERTY BUILDSYSTEM_TARGETS)
+    foreach(target IN LISTS test_targets)
+        if(target MATCHES "_tests$")
+            target_link_options(${target} PRIVATE "$<$<CONFIG:Release>:/PROFILE>")
+        endif()
+    endforeach()
+endif()

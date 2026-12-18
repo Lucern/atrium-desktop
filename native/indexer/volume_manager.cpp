@@ -78,12 +78,6 @@ std::string LowerAscii(std::string_view s)
     return out;
 }
 
-bool SameVolumeIdentity(const VolumeInfo& a, const VolumeInfo& b)
-{
-    return UpperDriveLetter(a.driveLetter) == UpperDriveLetter(b.driveLetter) && a.serialNumber == b.serialNumber && a.isNtfs == b.isNtfs &&
-           a.isRemovable == b.isRemovable && EqualsFolded(a.rootPath, b.rootPath);
-}
-
 bool RemovableNtfsHasActiveJournal(wchar_t driveLetter)
 {
     const ScopedWinHandle h(OpenNtfsVolumeRead(driveLetter, false));
@@ -94,6 +88,12 @@ bool RemovableNtfsHasActiveJournal(wchar_t driveLetter)
 }
 
 } // namespace
+
+bool SameVolumeIdentity(const VolumeInfo& a, const VolumeInfo& b)
+{
+    return UpperDriveLetter(a.driveLetter) == UpperDriveLetter(b.driveLetter) && a.serialNumber == b.serialNumber && a.isNtfs == b.isNtfs &&
+           a.isRemovable == b.isRemovable && CompareStringOrdinal(a.rootPath.c_str(), -1, b.rootPath.c_str(), -1, TRUE) == CSTR_EQUAL;
+}
 
 IndexerServiceConfig LoadIndexerServiceConfig(std::wstring_view cacheDir)
 {

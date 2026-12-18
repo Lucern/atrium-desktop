@@ -490,7 +490,7 @@ foreach ($rel in $native) {
     if ($rel -match '^native/(core|indexer)/') {
         $source = $codeLines -join "`n"
         $thread = '\bstd::j?thread\s*(?:\w+\s*)?[({]'
-        $post = '(?:\.|->)Post\s*\(\s*(?:\{\s*\}\s*,\s*)?'
+        $post = '(?:(?:\.|->)Post|\bQueueShellJob)\s*\(\s*(?:\{\s*\}\s*,\s*)?'
         $worker = "(?:$thread|$post)\s*\[\s*&\s*(?=,|\])"
         foreach ($hit in [regex]::Matches($source, $worker)) {
             $lineNumber = 1 + [regex]::Matches($source.Substring(0, $hit.Index), "`n").Count

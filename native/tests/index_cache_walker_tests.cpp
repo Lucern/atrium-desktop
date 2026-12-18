@@ -465,6 +465,22 @@ TEST(VolumeManagerTest, ServiceConfigParsesRemovableFlagWithDefaultOn)
     EXPECT_FALSE(LoadIndexerServiceConfig(tmp.dir.wstring()).indexRemovableVolumes);
 }
 
+TEST(VolumeManagerTest, KeepsUnchangedMountsAcrossDriveLetterAndPathCasing)
+{
+    const VolumeInfo fixed{L'C', L"C:\\", L"NTFS", 0x1001u, true, true, false};
+    EXPECT_TRUE(SameVolumeIdentity(fixed, fixed));
+    auto next = fixed;
+    next.driveLetter = L'c';
+    next.rootPath = L"c:\\";
+    EXPECT_TRUE(SameVolumeIdentity(fixed, next));
+    EXPECT_TRUE(SameVolumeIdentity(next, fixed));
+    next.serialNumber++;
+    EXPECT_FALSE(SameVolumeIdentity(fixed, next));
+    next = fixed;
+    next.rootPath = L"C:\\Mount\\";
+    EXPECT_FALSE(SameVolumeIdentity(fixed, next));
+}
+
 TEST(VolumeManagerTest, HandlesLateMountQueryRemoveHandleReleaseFailedEjectAndSerialSwap)
 {
     const TempDirGuard tmp(L"hotplug");

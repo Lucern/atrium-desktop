@@ -15,9 +15,28 @@
 
 #include <algorithm>
 #include <cmath>
+#include <type_traits>
 #include <utility>
 
 namespace atrium {
+
+namespace {
+
+// Once the producer has joined, reclaim any values the window has not yet received.
+template<class T = void> void DiscardPending(HWND hwnd, UINT id)
+{
+    MSG msg{};
+    while (PeekMessageW(&msg, hwnd, id, id, PM_REMOVE)) {
+        if (msg.message == WM_QUIT) {
+            PostQuitMessage(static_cast<int>(msg.wParam));
+            break;
+        }
+        if constexpr (!std::is_void_v<T>)
+            TakePosted<T>(msg.lParam);
+    }
+}
+
+} // namespace
 
 Sidebar::Sidebar(HINSTANCE instance) : surface_(instance, L"Atrium Sidebar", true), search_(surface_, kSearchCaretTimer, {})
 {
@@ -53,7 +72,7 @@ Sidebar::~Sidebar()
     dropTarget_.reset();
     recentSizer_.reset();
     shelfSizer_.reset();
-    clipboard_.reset();
+    StopClipboard();
     recentWatcher_.reset();
     {
         std::lock_guard lock(workerMu_);
@@ -65,6 +84,28 @@ Sidebar::~Sidebar()
     workerCv_.notify_all();
     if (workerThread_.joinable())
         workerThread_.join();
+    DiscardPending<RecentSnapshot>(surface_.Hwnd(), kRecentReadyMsg);
+    DiscardPending<file_sizes::SizeResult>(surface_.Hwnd(), kRecentSizeMsg);
+    DiscardPending<file_sizes::SizeResult>(surface_.Hwnd(), kShelfSizeMsg);
+}
+
+void Sidebar::StopClipboard()
+{
+    if (!clipboard_)
+        return;
+    clipboard_.reset();
+    DiscardPending<clipboard::Snapshot>(surface_.Hwnd(), kClipboardReadyMsg);
+    DiscardPending(surface_.Hwnd(), kClipboardPasteMsg);
+    KillTimer(surface_.Hwnd(), kPasteSendTimer);
+    pasteTarget_ = nullptr;
+    if (press_.sec == static_cast<int>(sidebar::Section::Clipboard))
+        OnMouseUp(false);
+    for (const auto& item : clipSnap_.items)
+        if (item.kind == clipboard::ItemKind::Image)
+            surface_.ForgetImage(L"sbc|" + item.id);
+    clipSnap_ = {};
+    clipCards_.clear();
+    pendingThumbnails_.clear();
 }
 
 void Sidebar::Configure(const Options& o)
@@ -82,7 +123,7 @@ void Sidebar::Configure(const Options& o)
         edgeDwell_.Reset();
         edgeMonitor_ = nullptr;
         edgeCooldown_ = false;
-        clipboard_.reset();
+        StopClipboard();
         recentWatcher_.reset();
         Close(false);
         return;
@@ -90,10 +131,8 @@ void Sidebar::Configure(const Options& o)
 
     const bool clipOn = SectionOn(sidebar::Section::Clipboard);
     if (!clipOn || was.atriumClipboard != o.atriumClipboard)
-        clipboard_.reset();
+        StopClipboard();
     if (clipOn && !clipboard_) {
-        clipSnap_ = {};
-        pendingThumbnails_.clear();
         if (o.atriumClipboard)
             clipboard_ =
                 std::make_unique<clipboard::AtriumClipboard>(surface_.Hwnd(), kClipboardReadyMsg, kClipboardPasteMsg, o.clipboardLimit, o.clipboardPaused);
@@ -218,6 +257,8 @@ void Sidebar::Close(bool animate)
 {
     if (!surface_.Visible())
         return;
+    if (press_.Item())
+        OnMouseUp(false);
     if (scrollDraggingSec_ >= 0 || splitterDragging_ >= 0) {
         scrollDraggingSec_ = -1;
         splitterDragging_ = -1;

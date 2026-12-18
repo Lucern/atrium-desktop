@@ -22,6 +22,9 @@
 
 namespace atrium::index {
 
+// Determines whether a mount can keep its live index when the volume list changes.
+bool SameVolumeIdentity(const VolumeInfo& a, const VolumeInfo& b);
+
 struct IndexerServiceConfig {
     bool indexRemovableVolumes = true; // default ON for NTFS/exFAT USB disks
 };

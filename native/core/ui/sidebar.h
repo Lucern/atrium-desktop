@@ -64,6 +64,8 @@ public:
     std::function<void(RECT work)> onEdgeSummon;
 
 private:
+    friend struct SidebarTestAccess;
+    void StopClipboard();
     static constexpr UINT_PTR kEdgePollTimer = 0x5401;
     static constexpr UINT_PTR kLeaveCheckTimer = 0x5402;
     static constexpr UINT_PTR kScrollFadeTimer = 0x5403;
@@ -132,6 +134,7 @@ private:
         uint64_t bytes = 0;
         bool approximate = false;
         bool known = false;
+        uint64_t request = 0;
     };
 
     struct IconJob {

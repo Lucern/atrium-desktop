@@ -147,6 +147,7 @@ try {
         @('native/core/a.cpp', 'void F(std::thread& t) { t.detach(); }', ': detach:'),
         @('native/core/a.cpp', 'void F() { worker = std::thread([&] { Run(); }); }', ': thread-capture:'),
         @('native/core/a.cpp', 'void F() { worker.Post({}, [&] { Run(); }); }', ': thread-capture:'),
+        @('native/core/ui/a.cpp', 'void F() { QueueShellJob([&] { Run(); }); }', ': thread-capture:'),
         @('native/core/a.cpp', "void F() { std::jthread worker{`n[&, id] { Run(id); }}; }", ': thread-capture:'),
         @('native/core/a.cpp', "void F()`n{`n    try {`n        Foo();`n    } catch (const std::exception&) {`n    }`n}", ': try:'),
         @('native/core/a.cpp', "void F()`n{`n    try {`n        Foo();`n    } catch (...) {`n    }`n}", ': try:'),

@@ -200,6 +200,8 @@ void Sidebar::RebuildShelfTiles()
 
 void Sidebar::RebuildAll()
 {
+    if (press_.Item())
+        OnMouseUp(false);
     RebuildClipboardMetrics();
     RebuildRecentRows();
     RebuildShelfTiles();
@@ -208,11 +210,18 @@ void Sidebar::RebuildAll()
 
 void Sidebar::OnClipboardSnapshot(std::unique_ptr<clipboard::Snapshot> snap)
 {
+    // A thumbnail refresh keeps the press. Removing or reordering its card must not
+    // turn button-up into a paste of another item (or an access past the last card).
+    const bool pressed = press_.sec == static_cast<int>(sidebar::Section::Clipboard);
+    const auto index = static_cast<size_t>(press_.index);
+    const auto id = pressed ? clipSnap_.items[clipCards_[index].itemIndex].id : std::wstring{};
     for (const clipboard::Item& old : clipSnap_.items)
         if (old.kind == clipboard::ItemKind::Image)
             surface_.ForgetImage(L"sbc|" + old.id);
     clipSnap_ = std::move(*snap);
     RebuildClipboardMetrics();
+    if (pressed && (index >= clipCards_.size() || clipSnap_.items[clipCards_[index].itemIndex].id != id))
+        OnMouseUp(false);
     UpdateLayout();
     if (surface_.Visible())
         surface_.Invalidate();
@@ -220,6 +229,8 @@ void Sidebar::OnClipboardSnapshot(std::unique_ptr<clipboard::Snapshot> snap)
 
 void Sidebar::OnRecentSnapshot(std::unique_ptr<RecentSnapshot> snap)
 {
+    if (press_.sec == static_cast<int>(sidebar::Section::Recent))
+        OnMouseUp(false);
     recent_ = std::move(*snap);
     RebuildRecentRows();
     UpdateLayout();
@@ -227,8 +238,8 @@ void Sidebar::OnRecentSnapshot(std::unique_ptr<RecentSnapshot> snap)
     paths.reserve(recent_.entries.size());
     for (const recent::Entry& e : recent_.entries)
         paths.push_back(e.path);
-    recentSize_.known = false;
-    recentSizer_->Request(std::move(paths));
+    recentSize_ = {};
+    recentSize_.request = recentSizer_->Request(std::move(paths));
     if (surface_.Visible())
         surface_.Invalidate();
 }
@@ -236,7 +247,9 @@ void Sidebar::OnRecentSnapshot(std::unique_ptr<RecentSnapshot> snap)
 void Sidebar::OnSize(sidebar::Section sec, std::unique_ptr<file_sizes::SizeResult> result)
 {
     Size& size = sec == sidebar::Section::Recent ? recentSize_ : shelfSize_;
-    size = {result->bytes, result->approximate, true};
+    if (result->requestId != size.request)
+        return;
+    size = {result->bytes, result->approximate, true, result->requestId};
     if (surface_.Visible())
         surface_.Invalidate();
 }
@@ -362,6 +375,8 @@ void Sidebar::Shelve(const Hit& item)
 
 void Sidebar::ShelfChanged()
 {
+    if (press_.sec == static_cast<int>(sidebar::Section::Shelf))
+        OnMouseUp(false);
     RebuildShelfTiles();
     UpdateLayout();
     std::vector<std::wstring> paths;
@@ -369,7 +384,7 @@ void Sidebar::ShelfChanged()
     for (const shelf::Item& it : shelf_.Items())
         paths.push_back(it.path);
     shelfSize_ = {};
-    shelfSizer_->Request(std::move(paths));
+    shelfSize_.request = shelfSizer_->Request(std::move(paths));
     surface_.Invalidate();
 }
 

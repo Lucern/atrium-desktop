@@ -34,7 +34,7 @@ Run these from the repository root before opening a pull request:
 
 # Native unit tests & settings / localization checks
 ctest --test-dir native/build/win-x64 --output-on-failure --timeout 60
-./tools/ci/native-quality.ps1
+./tools/ci/native-quality.ps1 -Base origin/main
 dotnet run --project tests/SettingsChecks/SettingsChecks.csproj -c Release -- --core-normalizer native/build/win-x64/tests/display_settings_tests.exe
 dotnet run --project tests/LocalizationChecks -c Release
 ./tools/check-localization.ps1
@@ -45,9 +45,24 @@ dotnet run --project tests/LocalizationChecks -c Release
 ./tools/tests/lint.tests.ps1
 ```
 
-The Release quality check uses Visual Studio's Microsoft.CodeCoverage.Console. It counts unique executable lines in `native/core` and `native/indexer` linked into `atrium_unit_tests`. It excludes test code, dependencies and code absent from that binary. CI publishes the raw Cobertura file and a filtered summary. The initial minimums are 58% and 10,500 covered lines.
+The Release quality check uses Visual Studio's Microsoft.CodeCoverage.Console. It runs CTest, SettingsChecks and LocalizationChecks under instrumentation. The report counts each executable product line once across programs. It covers linked sources in `native/core`, `native/indexer` and `settings/Atrium.Settings`. The C# checks exercise only the Settings sources linked into them. Files without data appear separately in `test-results/coverage-files.csv`, alongside missed line numbers for the diff from the merge base. Omit `-Base` to skip the diff.
 
-The same check measures the median time to search 1,000 applications (2 ms budget) and to run each of five queries against a synthetic million-file index (75 ms budget). The index store has a 56-byte budget per record. Reproduce regressions in Release and inspect the measured workload before changing a budget.
+CI retains the unit-only floor of 58% and 10,500 covered lines. The combined report checks for missing suites and at least 20,000 covered native lines and 1,400 covered C# lines. Module trends and changed-line coverage guide review. Prefer tests that reproduce a user-visible failure.
+
+### Performance checks
+
+Run `./tools/ci/benchmarks.ps1` after a Release build to measure the CPU workloads without instrumentation. Catalog matching has a 2 ms budget for 1,000 apps. Five queries against a synthetic million-file index each have a 75 ms budget. An overrun triggers two more runs and CI checks each workload's median. Incorrect results and index storage over 56 bytes per file fail immediately.
+
+For Spotlight assembly and layout, clipboard loading, filtering and thumbnails, icon eviction and Stage Manager occlusion, CI reports timings for review. It uses the last five successful main pushes and requires three matching CPU models, logical processor counts, OS builds and architectures. Slowdowns exceeding both 35% and 0.2 ms trigger repeat measurements. An empty history is valid. CI publishes the JSON, raw coverage reports and logs in the `native-quality` artifact.
+
+Use a fixed machine and display setup for desktop comparisons. Run the same workload at idle and during an interaction.
+
+```powershell
+ctest --test-dir native/build/win-x64 -V -R SidebarInteraction
+./tools/measure-desktop.ps1 -ProcessId <core-pid> -Samples 30 -OutputPath test-results/idle.json
+```
+
+The isolated sidebar test reports WARP paint times and frame intervals, plus handle and memory counts after warmup and five open/close cycles. Package smoke checks report time to the core and Settings ready events. The desktop sampler attaches to the selected process and records CPU time, memory, handles, GPU counters when available and context switches for threads present at both endpoints. Frame intervals measure the paint callback cadence. Context switches are a proxy for scheduling activity. These desktop measurements are advisory.
 
 Production threads and queued jobs must capture inputs explicitly. Keep UI state on the window thread, pass worker inputs by value, and join workers before destroying objects they borrow.
 

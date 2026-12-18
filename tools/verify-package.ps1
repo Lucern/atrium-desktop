@@ -551,9 +551,11 @@ namespace AtriumVerify
         try {
             $coreArgs = "--development --data-dir $(Format-ProcessArg $smokeDataDir) --ready-event $eventName"
             if ($PipeName) { $coreArgs += " --pipe-name $(Format-ProcessArg $PipeName)" }
+            $startup = [Diagnostics.Stopwatch]::StartNew()
             $proc = Start-Process -FilePath $core -ArgumentList $coreArgs -WorkingDirectory $temp -WindowStyle Hidden -PassThru
             Add-JobProcess $job $proc
             $readyOk = $ready.WaitOne(15000)
+            $coreMs = $startup.ElapsedMilliseconds
             $exited = $proc.HasExited
             if (!$readyOk -or $exited) {
                 throw "Atrium.exe failed smoke startup (ready=$readyOk, exited=$exited" + $(if ($exited) { ", exitCode=$($proc.ExitCode)" } else { '' }) + ').'
@@ -630,10 +632,12 @@ namespace AtriumVerify
             $settingsWaitHandles.Add($sReady1)
             $sArgs1 = "--development --data-dir $(Format-ProcessArg $smokeDataDir) --page clock --require-core-ready --ready-event $sEvent1"
             if ($PipeName) { $sArgs1 += " --pipe-name $(Format-ProcessArg $PipeName)" }
+            $startup.Restart()
             $sProc1 = Start-Process -FilePath $settingsExe -ArgumentList $sArgs1 -WorkingDirectory $temp -PassThru
             $settingsProcs.Add($sProc1)
             Add-JobProcess $job $sProc1
             if (!$sReady1.WaitOne(20000) -or $sProc1.HasExited) { throw 'Atrium.Settings.exe failed first smoke startup.' }
+            $settingsMs = $startup.ElapsedMilliseconds
             $hwnd1Text = Invoke-UiaStep 'first-find-window' 'Atrium.Settings.Window' ([IntPtr]::Zero) `
                 @('find-window', "$($sProc1.Id)", 'Atrium.Settings.Window')
             $hwnd1 = [IntPtr]([int64]$hwnd1Text)
@@ -683,10 +687,14 @@ namespace AtriumVerify
             $settingsWaitHandles.Add($sReady2)
             $sArgs2 = "--development --data-dir $(Format-ProcessArg $smokeDataDir) --page clock --require-core-ready --ready-event $sEvent2"
             if ($PipeName) { $sArgs2 += " --pipe-name $(Format-ProcessArg $PipeName)" }
+            $startup.Restart()
             $sProc2 = Start-Process -FilePath $settingsExe -ArgumentList $sArgs2 -WorkingDirectory $temp -PassThru
             $settingsProcs.Add($sProc2)
             Add-JobProcess $job $sProc2
             if (!$sReady2.WaitOne(20000) -or $sProc2.HasExited) { throw 'Atrium.Settings.exe failed second smoke startup.' }
+            $timing = "Package launch to ready (advisory): core $coreMs ms, Settings $settingsMs ms, Settings reopen $($startup.ElapsedMilliseconds) ms."
+            Write-Host $timing
+            if ($env:GITHUB_STEP_SUMMARY) { Add-Content $env:GITHUB_STEP_SUMMARY $timing }
             $hwnd2Text = Invoke-UiaStep 'second-find-window' 'Atrium.Settings.Window' ([IntPtr]::Zero) `
                 @('find-window', "$($sProc2.Id)", 'Atrium.Settings.Window')
             $hwnd2 = [IntPtr]([int64]$hwnd2Text)
