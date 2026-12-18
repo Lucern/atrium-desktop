@@ -8,6 +8,7 @@
 #include "posted.h"
 #include "settings.h"
 #include "settings_server.h"
+#include "shell/app_catalog_rules.h"
 #include "shell/folder_stacks.h"
 #include "shell/jump_list.h"
 #include "shell/quick_links.h"
@@ -614,7 +615,7 @@ void ShowCatalogAppMenu(const AppMenuEnv& env, const CatalogApp& app, POINT pt, 
     t.pin = AppCatalog::PinFor(app);
     if (app.id.find(L'\\') != std::wstring::npos)
         t.pinTarget = app.id;
-    t.location = AppCatalog::FileLocation(app);
+    t.location = CatalogFileLocationCandidate(app);
     t.launch = [app] { AppCatalog::Launch(app); };
     if (env.server)
         if (const auto& pins = env.server->Current().pins)

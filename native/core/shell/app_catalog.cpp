@@ -455,8 +455,8 @@ bool AppCatalog::Launch(const CatalogApp& app)
 
 std::wstring AppCatalog::FileLocation(const CatalogApp& app)
 {
-    for (const std::wstring& file : {app.target, IsPath(app.id) ? app.id : std::wstring()})
-        if (!file.empty() && GetFileAttributesW(file.c_str()) != INVALID_FILE_ATTRIBUTES)
+    for (const std::wstring& file : {app.target, app.id})
+        if (IsPath(file) && GetFileAttributesW(file.c_str()) != INVALID_FILE_ATTRIBUTES)
             return file;
     return {};
 }
