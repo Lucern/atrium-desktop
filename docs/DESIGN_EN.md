@@ -487,6 +487,7 @@ Words on screen are part of the design language just as icons are: one thing has
 | 系统剪贴板 | System clipboard | Windows clipboard history (as the source's name in Settings) |
 | Atrium 剪贴板 | Atrium clipboard | Own clipboard, local clipboard |
 | 存入中转站 | Add to Shelf | Pin, favourite |
+| 打开新窗口 | Open New Window | Open new instance, launch another instance (the setting "Allow multiple windows" aside) |
 
 ---
 
@@ -722,6 +723,8 @@ Weather graphics and range bar colours match the weather widget (§18); today's 
 #### Context Menu
 
 The control library's menu: width 200–320, corner radius 20, padding 4, menu items 32-tall capsules.
+
+An app icon's menu starts with the app's name (a header, not clickable). With no window open the next item is "Open"; with a window open it is "Open New Window", which always starts the app again, whether or not it allows multiple windows. "Allow multiple windows" decides only whether a middle click or Shift+click opens another window or brings the running one forward.
 
 #### File Stacks
 

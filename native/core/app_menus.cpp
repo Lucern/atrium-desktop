@@ -184,7 +184,7 @@ struct AppCommandContext {
 void ExecuteAppMenuCommand(const AppCommandContext& ctx, int cmd)
 {
     switch (cmd) {
-    case CmdNewWindow: ctx.target.launch(); break;
+    case CmdNewWindow: (ctx.target.windows.empty() || !ctx.target.launchNew ? ctx.target.launch : ctx.target.launchNew)(); break;
     case CmdStageAdd:
         if (ctx.env.stage && ctx.env.stage->Enabled())
             ctx.env.stage->OpenInCurrentGroup(ctx.target.key, ctx.target.launch, ctx.env.activeBar().Monitor());
@@ -390,7 +390,8 @@ std::vector<MenuEntry> BuildAppMenuEntries(const AppMenuEnv& env, const AppMenuT
 {
     outListed.clear();
     std::vector<MenuEntry> entries = {{target.name, 0, false, false, true}, {L"", 0}};
-    entries.push_back({target.windows.empty() || !target.multipleWindows ? Tr(L"Open") : Tr(L"Open New Window"), CmdNewWindow});
+    // Chosen from the menu, another window is meant: it opens even where a click would bring the app forward.
+    entries.push_back({target.windows.empty() ? Tr(L"Open") : Tr(L"Open New Window"), CmdNewWindow});
     if (env.stage && !env.stage->Excluded(target.key))
         entries.push_back({Tr(L"Open / Add to Current Group"), CmdStageAdd});
     AppendJumpEntries(sections, entries, outListed);
@@ -419,6 +420,7 @@ AppMenuTarget MenuTargetOf(TaskModel& tasks, const TaskItem& item)
     t.pinTarget = tasks.PinTarget(item.key);
     t.location = tasks.FileLocation(item.key);
     t.launch = [&tasks, key = item.key] { tasks.Launch(key); };
+    t.launchNew = [&tasks, key = item.key] { tasks.Launch(key, true); };
     return t;
 }
 

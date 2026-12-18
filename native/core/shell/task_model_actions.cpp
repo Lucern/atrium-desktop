@@ -41,10 +41,10 @@ struct ComScope {
 
 } // namespace
 
-void TaskModel::Impl::Launch(const std::wstring& key)
+void TaskModel::Impl::Launch(const std::wstring& key, bool newWindow)
 {
     const TaskItem* task = Find(key);
-    if (task && !task->multipleWindows) {
+    if (task && !task->multipleWindows && !newWindow) {
         for (HWND window : task->windows)
             if (IsWindowVisible(window)) {
                 BringToFront(window);
@@ -241,7 +241,7 @@ void TaskModel::Impl::Activate(const std::wstring& key, HMONITOR monitor)
         // Only an ordinary click with no existing folder on any monitor (#418).
         if (t && t->pinned && t->windows.empty() && key == L"microsoft.windows.explorer" && pins[static_cast<size_t>(t->pinIndex)].plainExplorer)
             explorerFocus = {ForegroundRoot(), GetTickCount64() + kRestoreWaitMs};
-        Launch(key);
+        Launch(key, false);
         return;
     }
     HWND fg = ForegroundRoot();

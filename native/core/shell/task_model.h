@@ -82,8 +82,9 @@ public:
     // minimize if it is the foreground window, otherwise restore and activate;
     // several windows -> activate the next one in turn.
     void Activate(const std::wstring& key, HMONITOR monitor = nullptr); // monitor restricts cycling to this taskbar's windows
-    // Middle click / "new window": start another instance.
-    void Launch(const std::wstring& key);
+    // Middle click / Shift+click: start another instance, or bring the running one forward unless
+    // multiple windows are allowed. `newWindow` (the menu's Open New Window) always starts another.
+    void Launch(const std::wstring& key, bool newWindow = false);
     // Audio sessions follow the actual app behind a pinned launcher, including tray apps.
     // Web apps sharing a browser's audio identity cannot safely be controlled independently.
     std::vector<AppProcessIdentity> AudioTargets(const std::wstring& key) const;

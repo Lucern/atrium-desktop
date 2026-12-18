@@ -818,7 +818,7 @@ IconImage TaskModel::Icon(const std::wstring& key, int sizePx) { return impl_->I
 
 void TaskModel::Activate(const std::wstring& key, HMONITOR monitor) { impl_->Activate(key, monitor); }
 
-void TaskModel::Launch(const std::wstring& key) { impl_->Launch(key); }
+void TaskModel::Launch(const std::wstring& key, bool newWindow) { impl_->Launch(key, newWindow); }
 
 bool TaskModel::CanTerminate(const std::wstring& key) const { return std::ranges::any_of(impl_->TerminationTargets(key), CanTerminateApp); }
 
