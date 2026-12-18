@@ -198,8 +198,9 @@ void MenuBar::Apply(bool on, MenuBarStyle style, const std::vector<std::wstring>
     tracking_ = false;
     raises_.clear();
     UpdateSources();
+    ClearBackdrop();
     // The AppBar HWND survives removal. Even if Explorer shows it again
-    // during a work-area change, it must not cover the top of other apps.
+    // during a work-area change, it must not show or cover other apps.
     surface_.SetRegionNone();
     UpdateAppBar(false);
     surface_.Hide(false);
@@ -438,6 +439,7 @@ void MenuBar::Place(bool reRegister)
     HMONITOR monitor = ResolveMonitor(mi);
     if (!monitor) {
         monitor_ = nullptr;
+        ClearBackdrop();
         UpdateAppBar(false);
         surface_.Hide(false);
         shown_ = false;
@@ -563,6 +565,7 @@ void MenuBar::UpdateShown()
             onTrayHover(nullptr, {});
         hover_ = pressed_ = -1;
         tracking_ = false;
+        ClearBackdrop();
         surface_.Hide(false);
         HWND fg = GetForegroundWindow();
         HWND root = fg ? GetAncestor(fg, GA_ROOT) : nullptr;
@@ -815,6 +818,11 @@ bool MenuBar::Message(UINT m, WPARAM w, LPARAM l, LRESULT& result)
 {
     if (m == AppBarNotice() && AppBarNotice())
         return HandleAppBarNotice(w, l);
+    if (m == WM_WINDOWPOSCHANGING && (!on_ || !shown_)) {
+        if (auto* wp = reinterpret_cast<WINDOWPOS*>(l))
+            wp->flags &= ~SWP_SHOWWINDOW;
+        return false;
+    }
     if (m == WM_SYSCOMMAND && (w & 0xFFF0) == SC_MINIMIZE) {
         result = 0;
         return true;
