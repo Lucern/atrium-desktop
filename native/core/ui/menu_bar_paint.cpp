@@ -216,6 +216,12 @@ void MenuBar::ApplyBackdrop()
     }
 }
 
+void MenuBar::ClearBackdrop()
+{
+    surface_.SetGlassless(true);
+    SetAccent(surface_.Hwnd(), kAccentDisabled, 0);
+}
+
 // The advance, as the entries are spaced by: tabular digits keep a changing number's width.
 float MenuBar::TextWidth(const std::wstring& s, bool bold) const
 {
