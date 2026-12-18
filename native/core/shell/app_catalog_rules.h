@@ -9,6 +9,7 @@
 #include <algorithm>
 #include <cwctype>
 #include <functional>
+#include <optional>
 #include <set>
 #include <string>
 #include <string_view>
@@ -167,6 +168,34 @@ inline bool IsCatalogUncPath(std::wstring_view id)
 }
 
 inline bool IsCatalogFilesystemPath(std::wstring_view id) { return IsCatalogDrivePath(id) || IsCatalogUncPath(id); }
+
+inline std::wstring CatalogFileLocationCandidate(const CatalogApp& app)
+{
+    if (IsCatalogFilesystemPath(app.target))
+        return app.target;
+    if (IsCatalogFilesystemPath(app.id))
+        return app.id;
+    return {};
+}
+
+enum class CustomTileDisposition {
+    Keep,
+    ProbeLocal,
+    Drop,
+};
+
+inline CustomTileDisposition ClassifyUnresolvedCustomTile(std::wstring_view id, bool catalogLoaded, bool isRemote, std::optional<bool> cachedExists)
+{
+    if (!catalogLoaded || id.starts_with(L"::{"))
+        return CustomTileDisposition::Keep;
+    if (!IsCatalogFilesystemPath(id))
+        return CustomTileDisposition::Drop;
+    if (isRemote)
+        return CustomTileDisposition::Keep;
+    if (cachedExists.has_value())
+        return *cachedExists ? CustomTileDisposition::Keep : CustomTileDisposition::Drop;
+    return CustomTileDisposition::ProbeLocal;
+}
 
 inline std::wstring CatalogParentDir(std::wstring_view path) { return ParentDirectoryPath(path); }
 
