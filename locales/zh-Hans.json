@@ -931,6 +931,8 @@
   "Maximized windows end above the taskbar. Off: they fill the whole screen and the taskbar floats over them.": "最大化的窗口停在任务栏上方。关闭后窗口铺满整个屏幕，任务栏浮在窗口上面。",
   "Hide for full-screen apps": "全屏应用时隐藏",
   "A full-screen video or app (F11) has the whole screen; the taskbar comes back when it leaves full screen. Games always hide it.": "全屏视频或全屏应用（F11）独占整个屏幕，退出全屏后任务栏回来。游戏始终会隐藏任务栏。",
+  "A full-screen video or app (F11) has the whole screen; the menu bar steps aside until it leaves full screen. Games always hide it.": "全屏视频或全屏应用（F11）独占整个屏幕时菜单栏让开，退出全屏后回来。游戏始终会隐藏菜单栏。",
+  "Hide the menu bar whenever a window overlaps it; move the pointer to the top edge to bring it back.": "有窗口盖住菜单栏时先让开，指针移到屏幕顶边再把它唤出来。",
   "Peek at windows": "速览窗口",
   "Rest the pointer on a window's picture in the bar's preview to see that window where it is, with the other windows faded.": "指针停在任务栏窗口预览的画面上，会在原位置显示该窗口，其他窗口淡化。",
   "As on macOS, a window being minimized pours into its icon on the Atrium bar.": "和 macOS 一样，窗口最小化时像被吸进瓶子一样流入它在 Atrium 任务栏上的图标。",

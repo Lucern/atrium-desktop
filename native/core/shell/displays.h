@@ -33,6 +33,14 @@ std::optional<bool> WindowCoverOnMonitor(HMONITOR windowMonitor, const RECT& fra
 // when no point is left uncovered, seams of up to `slack` pixels allowed.
 bool IsTile(const RECT& frame, const RECT& work, int slack);
 bool TilesFill(const std::vector<RECT>& tiles, const RECT& work, int slack);
+// Shared cover scans for the bars' auto-hide (Bar and MenuBar): invisible, own-process, cloaked
+// and shell desktop/taskbar windows never count as cover.
+bool ShouldSkipCoverWindow(HWND window, DWORD selfPid);
+// A window on `monitor` that fills it (maximized or whole frame) or, with `tiles`, snaps side by
+// side to fill the work area together — the "a maximized, full-screen or tiled window is in front" test.
+bool WindowCoversMonitorTileOrFrame(HWND window, HMONITOR monitor, const RECT& boundsMonitor, const RECT& workRect, std::vector<RECT>& tiles);
+// The DWM extended frame, falling back to the plain window rect.
+bool TryGetWindowExtendedOrRect(HWND window, RECT& out);
 bool AtDisplayEdge(BarEdge edge, POINT pointer, const RECT& bounds); // 2 px strip on `edge`, strictly inside this display
 bool AtDisplayEdge(BarEdge edge, POINT pointer, const RECT& bounds, LONG margin);
 inline LONG FollowEdgeMargin(bool armed, bool remote = false, float scale = 1.f)
@@ -65,6 +73,9 @@ inline bool IsFullscreenWindowBounds(const RECT& windowRect, const RECT& extende
 // screen's edges brings nothing up over it (a full-screen game losing the top drops to the desktop).
 bool IsShellChromeWindow(HWND w);
 bool FullScreenInFront(HMONITOR monitor);
+// A game or an exclusive full-screen app holds the screen: unlike a full-screen video or F11
+// window, the bars always step aside for these (menuBarFullscreenHide, barFullscreenHide off).
+bool GameOrExclusiveInFront(HMONITOR monitor);
 // True when an auto-hidden bar or menu bar must stay hidden at the monitor's edge (an exclusive
 // or fullscreen game, or a topmost capture/screenshot overlay covering the monitor).
 bool BlocksEdgeReveal(HMONITOR monitor);

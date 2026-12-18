@@ -127,7 +127,8 @@ bool MenuBar::SetDisplayOverride(std::wstring display)
     return true;
 }
 
-void MenuBar::Apply(bool on, MenuBarStyle style, const std::vector<std::wstring>& items, const std::vector<PinnedApp>& apps, bool monochrome)
+void MenuBar::Apply(bool on, MenuBarStyle style, const std::vector<std::wstring>& items, const std::vector<PinnedApp>& apps, bool monochrome,
+                    const MenuBarVisibility& visibility)
 {
     const bool iconsChanged = monochrome_ != monochrome;
     if (iconsChanged) {
@@ -136,6 +137,8 @@ void MenuBar::Apply(bool on, MenuBarStyle style, const std::vector<std::wstring>
         for (auto& cache : slotBitmapCache_)
             cache = {};
     }
+    const bool visibilityChanged = visibility_ != visibility;
+    visibility_ = visibility;
     const bool appsChanged = apps != apps_;
     const bool changed = style != style_ || items != shownItems_ || appsChanged;
     style_ = style;
@@ -155,6 +158,10 @@ void MenuBar::Apply(bool on, MenuBarStyle style, const std::vector<std::wstring>
     if (on == on_) {
         if (!on_ && appBar_.Active())
             UpdateAppBar(false);
+        if (on && visibilityChanged) {
+            UpdateAppBar(true, false); // never keeps its strip; fullscreen and always release it
+            UpdateShown();             // step aside or come back under the new rule at once
+        }
         if (on && changed) {
             UpdateSources();
             ApplyBackdrop();
@@ -502,7 +509,21 @@ void MenuBar::UpdateFullscreenStepping()
         if (root != shellFullscreenHwnd_ || !IsShellFullscreenCandidate(shellFullscreenHwnd_, monitor_))
             shellFullscreenHwnd_ = nullptr;
     }
-    const bool fs = FullScreenInFront(monitor_) || shellFullscreenHwnd_ != nullptr;
+    // As the taskbar's autoHide: "always" never shows without the edge, "fullscreen" steps aside
+    // for a maximized, tiled or full-screen window on this display, "never" keeps its strip and
+    // only a full-screen app (or, with menuBarFullscreenHide off, a game or exclusive app) takes it.
+    const std::wstring& mode = visibility_.autoHide;
+    const bool dodge = visibility_.dodge && mode != L"always";
+    bool fs = false;
+    if (mode == L"always") {
+        fs = true;
+    } else if (mode == L"fullscreen") {
+        fs = GameInFront(monitor_) || shellFullscreenHwnd_ != nullptr || ScanMonitorCover(true, dodge);
+    } else if (visibility_.fullscreenHide) {
+        fs = FullScreenInFront(monitor_) || shellFullscreenHwnd_ != nullptr || (dodge && ScanMonitorCover(false, true));
+    } else {
+        fs = GameOrExclusiveInFront(monitor_) || (dodge && ScanMonitorCover(false, true));
+    }
     if (fs != steppedAside_) {
         steppedAside_ = fs;
         if (steppedAside_) {
@@ -565,7 +586,7 @@ void MenuBar::UpdateShown()
         wchar_t cls[64] = {};
         if (root)
             GetClassNameW(root, cls, 64);
-        Log(L"menubar: steps aside (a full-screen app; shell=%p fg=%p cls=%s)", shellFullscreenHwnd_, root, cls);
+        Log(L"menubar: steps aside (autoHide=%s; shell=%p fg=%p cls=%s)", visibility_.autoHide.c_str(), shellFullscreenHwnd_, root, cls);
         return;
     }
     ShowOrRaiseSurface(hwnd, surface_.Visible(), osVisible);
@@ -668,7 +689,9 @@ MenuBar::CoverScan MenuBar::ScanCoverAbove(bool scanAll) const
         const bool coversMon = CoversMonitor(w, r);
         const LONG_PTR style = GetWindowLongPtrW(w, GWL_STYLE);
         const bool allowlistedTopmost = revealed_ && (ex & WS_EX_TOPMOST) && coversMon && IsEdgeSummonAllowlistedWindow(w);
-        const bool fgFullscreen = !revealed_ && fg && (w == fg || GetWindow(w, GW_OWNER) == fg) && coversMon && !IsShellChromeWindow(w);
+        // When the bar stays over a full-screen app (menuBarFullscreenHide off) it is no protected cover.
+        const bool fgFullscreen =
+            visibility_.fullscreenHide && !revealed_ && fg && (w == fg || GetWindow(w, GW_OWNER) == fg) && coversMon && !IsShellChromeWindow(w);
         const bool isProtected = ((ex & WS_EX_TOPMOST) && coversMon && !allowlistedTopmost) || fgFullscreen || IsGameWindow(w) ||
                                  IsRemoteDesktopConnectionBarClass(cls) ||
                                  ShouldIgnoreTopmostOverlayWindow(cls, style, ex, fg && w == fg, fg && GetWindow(w, GW_OWNER) == fg, coversMon);
@@ -680,6 +703,38 @@ MenuBar::CoverScan MenuBar::ScanCoverAbove(bool scanAll) const
         }
     }
     return scan;
+}
+
+// The auto-hide cover scan, as the taskbar's: any ordinary window on this display that fills it
+// (maximized, full-screen or snapped tiles together), and with checkOverlap any over the strip.
+bool MenuBar::ScanMonitorCover(bool checkFill, bool checkOverlap) const
+{
+    if (!monitor_ || (!checkFill && !checkOverlap))
+        return false;
+    MONITORINFO mi{sizeof(mi)};
+    if (checkFill && !GetMonitorInfoW(monitor_, &mi))
+        return false;
+    std::vector<RECT> tiles;
+    const DWORD selfPid = GetCurrentProcessId();
+    for (HWND w = GetTopWindow(nullptr); w; w = GetWindow(w, GW_HWNDNEXT)) {
+        if (ShouldSkipCoverWindow(w, selfPid))
+            continue;
+        const LONG_PTR ex = GetWindowLongPtrW(w, GWL_EXSTYLE);
+        if ((ex & WS_EX_TRANSPARENT) && (ex & WS_EX_LAYERED))
+            continue;
+        const bool nonAppTransient = !(ex & WS_EX_APPWINDOW) && ((ex & (WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE)) || GetWindow(w, GW_OWNER));
+        if (checkOverlap && !nonAppTransient) {
+            RECT r{};
+            if (TryGetWindowExtendedOrRect(w, r)) {
+                RECT overlap{};
+                if (IntersectRect(&overlap, &r, &rect_) && overlap.right > overlap.left && overlap.bottom > overlap.top)
+                    return true;
+            }
+        }
+        if (checkFill && !nonAppTransient && WindowCoversMonitorTileOrFrame(w, monitor_, mi.rcMonitor, mi.rcWork, tiles))
+            return true;
+    }
+    return false;
 }
 
 void MenuBar::GuardStacking()
@@ -706,12 +761,14 @@ void MenuBar::ReleaseAppBar()
         appBar_.Release(surface_.Hwnd(), kRemoveRetryTimer, kRemoveRetryMs, true);
 }
 
-// The strip at the top of the screen is the bar's: maximized windows end below it.
+// The strip at the top of the screen is the bar's: maximized windows end below it. Only the
+// always-visible mode keeps it — "fullscreen" and "always" leave the whole screen to the windows.
 void MenuBar::UpdateAppBar(bool on, bool reRegister)
 {
     const HWND hwnd = surface_.Hwnd();
     if (!hwnd)
         return;
+    on = on && visibility_.autoHide == L"never";
     if (!on) {
         appBar_.Release(hwnd, kRemoveRetryTimer, kRemoveRetryMs);
         return;

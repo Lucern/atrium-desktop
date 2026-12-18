@@ -147,6 +147,9 @@ struct Settings {
     std::wstring statusStyle = L"ring"; // the status entry: ring (a ring round the Wi-Fi fan) | icons (network, volume, battery)
     // The menu bar at the top of the main display (ui/menu_bar.h), as macOS's: light | dark (acrylic) | transparent.
     bool menuBar = false;
+    std::wstring menuBarAutoHide = L"fullscreen"; // never | fullscreen | always: when it steps aside (as the taskbar's autoHide)
+    bool menuBarDodge = false;            // also step aside whenever a window overlaps the bar (never / fullscreen)
+    bool menuBarFullscreenHide = true;    // never mode: a full-screen app in front (a video, F11) steps it aside; games always do
     bool menuBarMonochrome = true; // single-colour app icons on the top bar only
     std::wstring menuBarStyle = L"light";
     std::vector<std::wstring> menuBarItems{std::begin(kMenuBarDefaultItems), std::end(kMenuBarDefaultItems)}; // shown on its right (kMenuBarItems)

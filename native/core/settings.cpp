@@ -525,6 +525,9 @@ void WriteSystemJson(const json::JsonObject& o, const Settings& s)
     str(L"barEdge", s.barEdge);
     str(L"statusStyle", s.statusStyle);
     flag(L"menuBar", s.menuBar);
+    str(L"menuBarAutoHide", s.menuBarAutoHide);
+    flag(L"menuBarDodge", s.menuBarDodge);
+    flag(L"menuBarFullscreenHide", s.menuBarFullscreenHide);
     flag(L"menuBarMonochrome", s.menuBarMonochrome);
     str(L"menuBarStyle", s.menuBarStyle);
     WriteStringArrayJson(o, L"menuBarItems", s.menuBarItems);
@@ -717,6 +720,8 @@ void Settings::Clamp()
         textColor = L"auto";
     if (autoHide != L"never" && autoHide != L"always")
         autoHide = L"fullscreen";
+    if (menuBarAutoHide != L"never" && menuBarAutoHide != L"always")
+        menuBarAutoHide = L"fullscreen";
     if (barEdge != L"top" && barEdge != L"left" && barEdge != L"right")
         barEdge = L"bottom";
     if (statusStyle != L"icons")
@@ -813,6 +818,9 @@ bool Settings::FromJson(const std::wstring& text, const Settings& base, Settings
     str(L"barEdge", s.barEdge);
     str(L"statusStyle", s.statusStyle);
     flag(L"menuBar", s.menuBar);
+    str(L"menuBarAutoHide", s.menuBarAutoHide);
+    flag(L"menuBarDodge", s.menuBarDodge);
+    flag(L"menuBarFullscreenHide", s.menuBarFullscreenHide);
     flag(L"menuBarMonochrome", s.menuBarMonochrome);
     str(L"menuBarStyle", s.menuBarStyle);
     ReadStringArrayJson(o, L"menuBarItems", s.menuBarItems);

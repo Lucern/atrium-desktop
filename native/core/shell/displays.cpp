@@ -330,6 +330,52 @@ bool TilesFill(const std::vector<RECT>& tiles, const RECT& work, int slack)
     return true;
 }
 
+bool ShouldSkipCoverWindow(HWND window, DWORD selfPid)
+{
+    if (!IsWindowVisible(window) || IsIconic(window))
+        return true;
+    DWORD pid = 0;
+    GetWindowThreadProcessId(window, &pid);
+    if (pid == selfPid)
+        return true;
+    BOOL cloaked = FALSE;
+    DwmGetWindowAttribute(window, DWMWA_CLOAKED, &cloaked, sizeof(cloaked));
+    if (cloaked)
+        return true;
+    wchar_t cls[64] = {};
+    GetClassNameW(window, cls, 64);
+    return wcscmp(cls, L"Shell_TrayWnd") == 0 || wcscmp(cls, L"Shell_SecondaryTrayWnd") == 0 || wcscmp(cls, L"Progman") == 0 || wcscmp(cls, L"WorkerW") == 0;
+}
+
+bool WindowCoversMonitorTileOrFrame(HWND window, HMONITOR monitor, const RECT& boundsMonitor, const RECT& workRect, std::vector<RECT>& tiles)
+{
+    const HMONITOR windowMonitor = MonitorFromWindow(window, MONITOR_DEFAULTTONEAREST);
+    if (windowMonitor != monitor)
+        return false;
+    RECT frame{};
+    if (!GetWindowRect(window, &frame))
+        return false;
+    const std::optional<bool> covered = WindowCoverOnMonitor(windowMonitor, frame, IsZoomed(window) != FALSE, monitor, boundsMonitor);
+    if (!covered)
+        return false;
+    if (*covered)
+        return true;
+    // Snapped side by side, the windows fill the screen as a maximized one does.
+    RECT bounds = frame; // without the invisible resize borders
+    DwmGetWindowAttribute(window, DWMWA_EXTENDED_FRAME_BOUNDS, &bounds, sizeof(bounds));
+    const int slack = MulDiv(8, int(GetDpiForWindow(window)), 96);
+    if (IsTile(bounds, workRect, slack)) {
+        tiles.push_back(bounds);
+        return TilesFill(tiles, workRect, slack);
+    }
+    return false;
+}
+
+bool TryGetWindowExtendedOrRect(HWND window, RECT& out)
+{
+    return SUCCEEDED(DwmGetWindowAttribute(window, DWMWA_EXTENDED_FRAME_BOUNDS, &out, sizeof(out))) || GetWindowRect(window, &out);
+}
+
 bool AtDisplayEdge(BarEdge edge, POINT pointer, const RECT& bounds, LONG margin)
 {
     if (margin <= 0 || !PtInRect(&bounds, pointer))
@@ -363,6 +409,13 @@ bool FullScreenInFront(HMONITOR monitor)
     if (!fills && MonitorFromWindow(root, MONITOR_DEFAULTTONULL) != monitor)
         return false;
     return IsFullscreenGameWindow(root, monitor) || fills;
+}
+
+bool GameOrExclusiveInFront(HMONITOR monitor)
+{
+    if (!monitor)
+        return false;
+    return GameInFront(monitor) || IsExclusiveD3dOnMonitor(monitor);
 }
 
 bool BlocksEdgeReveal(HMONITOR monitor)
