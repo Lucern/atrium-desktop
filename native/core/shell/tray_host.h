@@ -343,6 +343,18 @@ inline const wchar_t* TrayActionName(tray::HostAction action)
                                                             L"hover";
 }
 
+// Opens a hosted icon: starts with a single open click, and only follows with
+// DoubleContinuation when that click produced no observable window response
+// (for apps such as WeChat 4 that reopen from the tray only on double-click).
+template<class SendFn, class ObserveFn> HostSendStatus DispatchHostedOpen(bool canObserve, SendFn&& send, ObserveFn&& observe)
+{
+    const HostSendStatus first = send(HostAction::Open);
+    if (first != HostSendStatus::Sent || !canObserve || observe())
+        return first;
+    send(HostAction::DoubleContinuation);
+    return HostSendStatus::Sent;
+}
+
 template<class IconMap> inline std::vector<HostIcon> SortedHostIcons(const IconMap& icons)
 {
     std::vector<HostIcon> out;
