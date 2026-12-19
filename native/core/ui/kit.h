@@ -38,6 +38,8 @@ class States {
 public:
     State Of(Canvas& c, const std::wstring& id, bool hovered, bool pressed = false);
     float Hover(Canvas& c, const std::wstring& id, bool on);
+    // A switch's position (0..1): starts settled at its initial state, then eases on change.
+    float Toggle(Canvas& c, const std::wstring& id, bool on);
     void Clear();
 
 private:

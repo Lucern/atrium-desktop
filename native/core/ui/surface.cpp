@@ -686,8 +686,11 @@ void Surface::Hide(bool animate)
 {
     KillTimer(hwnd_, kGlassWaitTimer);
     KillTimer(hwnd_, kPresentFallbackTimer);
-    if (!visible_)
+    if (!visible_) {
+        if (!animate && hiding_)
+            FinishHide();
         return;
+    }
     visible_ = false;
     presentPending_ = false;
     presentedWindow_ = {};

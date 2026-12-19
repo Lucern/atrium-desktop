@@ -32,12 +32,20 @@ namespace atrium {
 
 namespace {
 
+template<class Panel> void ClosePanel(Panel& panel, bool animate)
+{
+    if constexpr (requires { panel.Close(animate); })
+        panel.Close(animate);
+    else
+        panel.Close();
+}
+
 // A click on an entry while its panel is open closes it; the press that closed it must not open it again on the same bar.
 template<class Panel, class OpenFn> void TogglePanel(Panel& panel, MenuBar& bar, OpenFn open, bool sameEntry = true)
 {
     const bool same = g_app.activeMenuBar == &bar && sameEntry;
     if (panel.Visible()) {
-        panel.Close();
+        ClosePanel(panel, same);
         if (same)
             return;
     } else if (same && GetTickCount64() - panel.LastClosed() < 400) {
@@ -211,7 +219,16 @@ void ConfigureMenuBar(MenuBar& bar)
     };
     bar.onControl = control(ControlCenter::Panel::All);
     bar.onWifi = control(ControlCenter::Panel::Wifi);
-    bar.onBluetooth = control(ControlCenter::Panel::Bluetooth);
+    bar.onBluetooth = [&bar](RECT anchor, RECT strip) {
+        TogglePanel(
+            *g_app.control, bar,
+            [&] {
+                if (bar.BtPresent())
+                    g_app.control->SetBluetoothRadio(bar.BtPresent(), bar.BtOn());
+                g_app.control->Open(anchor, strip, ControlCenter::Panel::Bluetooth);
+            },
+            g_app.control->CurrentPanel() == ControlCenter::Panel::Bluetooth);
+    };
     bar.onClock = [&bar](RECT anchor, RECT strip) { TogglePanel(*g_app.calendar, bar, [&] { g_app.calendar->Open(anchor, strip); }); };
     // The bar's tray and now-playing entries: the same panel and card, below the clicked menu bar.
     bar.onTray = [&bar](RECT anchor, RECT strip) {
@@ -274,6 +291,8 @@ void ConfigureMenuBar(MenuBar& bar)
                 secondary->SetWeather(weather);
         };
         bar.onRadioChanged = [](bool btPresent, bool btOn) {
+            if (g_app.control)
+                g_app.control->SetBluetoothRadio(btPresent, btOn);
             for (const auto& secondary : g_app.secondaryMenuBars)
                 secondary->SetRadio(btPresent, btOn);
         };

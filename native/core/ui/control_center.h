@@ -48,6 +48,9 @@ struct AudioRead;
 
 std::wstring WifiTileSubtitle(const SystemStatus& status, bool radiosRead, bool wifiPresent, bool wifiOn, bool privateMode);
 
+enum class BluetoothOp { Connect, Disconnect, Forget };
+bool BluetoothOpSettled(BluetoothOp op, const BluetoothDevice* current);
+
 class ControlCenter {
 public:
     explicit ControlCenter(HINSTANCE instance);
@@ -60,7 +63,7 @@ public:
     enum class Panel { All, Wifi, Bluetooth, Weather, Network };
     // anchor: the status ring on screen; bar: the bar's glass shape.
     void Open(RECT anchor, RECT bar, Panel panel = Panel::All);
-    void Close();
+    void Close(bool animate = true);
     bool Visible() const { return surface_.Visible(); }
     Panel CurrentPanel() const { return panel_; }
     ULONGLONG LastClosed() const { return lastClosed_; }
@@ -71,6 +74,8 @@ public:
     }
     void SetBarHeight(float dip) { barH_ = dip; }
     void SetStatus(const SystemStatus& status);
+    // Bluetooth radio state already known to the menu bar, so the first open does not flash off.
+    void SetBluetoothRadio(bool present, bool on);
     // The weather the menu bar shows, for the weather page.
     void SetWeather(const Weather& weather);
     // Live network throughput and 60-second history, for the menu bar's network speed page.
@@ -178,6 +183,7 @@ private:
     };
 
     void Paint(Canvas& c);
+    std::vector<ShapeDip> InitialShapes(const RECT& r) const;
     std::vector<ShapeDip> BuildMorphShapes(D2D1_RECT_F card, float e) const;
     void PaintMain(Canvas& c, const Theme& t);
     void PaintMainConnections(Canvas& c, const Theme& t, D2D1_RECT_F conn, float modR);
@@ -194,6 +200,7 @@ private:
     void PaintWifiLocationPrompt(Canvas& c, const Theme& t, float w, float& y);
     void PaintBluetooth(Canvas& c, const Theme& t, D2D1_RECT_F card);
     void PaintBluetoothRow(Canvas& c, const Theme& t, const BluetoothDevice& d, int i, float w, float y);
+    void PaintBluetoothOpen(Canvas& c, const Theme& t, const BluetoothDevice& d, D2D1_RECT_F room);
     void PaintVpn(Canvas& c, const Theme& t, D2D1_RECT_F card);
     void PaintVpnRow(Canvas& c, const Theme& t, const VpnEntry& v, int i, float w, float y);
     void PaintWeather(Canvas& c, const Theme& t, D2D1_RECT_F card);
@@ -260,9 +267,15 @@ private:
     bool WantsKeys() const; // the open row asks for a password
     void Typing(bool on);   // the password field takes the keys (no input method), its caret blinks
     void PasteKey();
-    void ToggleBluetooth(size_t index);
+    // Bluetooth's open row (btOpen_): its device, the height it adds, and connect / disconnect / forget actions.
+    const BluetoothDevice* OpenBluetoothDevice() const;
+    float BtOpenH() const;
+    void OpenBluetoothRow(const std::wstring& name);
+    bool ActivateBluetooth(const std::wstring& id);
+    void RunBluetoothOp(const BluetoothDevice& d, BluetoothOp op);
     void OnBluetoothDone();
     void SettleBluetooth(); // devices read: those on their way that got there (or gave up) are done
+    bool BluetoothKnown() const { return radiosRead_ || btRadioKnown_; }
     // The VPN page (shell/vpn.h): the phonebook's connections read, one dialed or hung up.
     bool VpnPlaced() const; // the module in the rows: its state on the main page, its page opened
     void ReadVpns();
@@ -334,6 +347,7 @@ private:
     SystemStatus status_;
     RadioState radios_;
     bool radiosRead_ = false;
+    bool btRadioKnown_ = false;
     bool brightRead_ = false; // the brightness, once per opening (WMI is slow)
     std::vector<BluetoothDevice> devices_;
     bool devicesRead_ = false;
@@ -424,10 +438,19 @@ private:
     std::wstring wifiOpen_, wifiKey_, wifiJoining_, wifiError_;
     bool wifiKeyShown_ = false, wifiAuto_ = true, wifiAskKey_ = false, typing_ = false, caretOn_ = true;
     std::optional<std::pair<std::wstring, WifiJoinResult>> joinSlot_;
-    // Bluetooth devices on their way (by name): connecting (true) or not, since when; one that did not.
-    std::map<std::wstring, std::pair<bool, ULONGLONG>> btBusy_;
-    std::wstring btFailed_;
-    std::vector<std::pair<std::wstring, bool>> btDone_; // WM_CC_BT_DONE: each device asked, and whether its driver answered
+    // Bluetooth's open row (by name), in-flight operations, and the last failure to display.
+    struct BtBusyState {
+        BluetoothOp op = BluetoothOp::Connect;
+        ULONGLONG since = 0;
+    };
+    struct BtDoneItem {
+        std::wstring name;
+        BluetoothOp op = BluetoothOp::Connect;
+        bool ok = false;
+    };
+    std::wstring btOpen_, btFailed_, btError_;
+    std::map<std::wstring, BtBusyState> btBusy_;
+    std::vector<BtDoneItem> btDone_; // WM_CC_BT_DONE: each device asked, and whether its driver answered
     // The VPN page's connections (shell/vpn.h): the phonebook read, one on its way (connecting or
     // not), and the one whose last try did not (with its plain failure reason).
     struct VpnOpResult {

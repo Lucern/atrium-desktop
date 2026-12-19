@@ -81,6 +81,14 @@ State States::Of(Canvas& c, const std::wstring& id, bool hovered, bool pressed)
 
 float States::Hover(Canvas& c, const std::wstring& id, bool on) { return Step(c, hover_[id], on, motion::kHoverIn, motion::kHoverOut); }
 
+float States::Toggle(Canvas& c, const std::wstring& id, bool on)
+{
+    auto [it, inserted] = hover_.try_emplace(id, Eased{on ? 1.f : 0.f, c.now});
+    if (inserted)
+        return it->second.value;
+    return Step(c, it->second, on, motion::kHoverIn, motion::kHoverOut);
+}
+
 void States::Clear()
 {
     hover_.clear();

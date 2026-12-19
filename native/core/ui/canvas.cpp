@@ -478,6 +478,9 @@ void Canvas::Icon(atrium::Icon icon, D2D1_RECT_F r, IconSize size, D2D1_COLOR_F 
 {
     D2D1_COLOR_F haloInk;
     c = InkAt(r, c, haloInk);
+    c.a *= alpha_;
+    if (c.a <= 0.f)
+        return;
     const D2D1_RECT_F p = Px(r);
     const float cx = (p.left + p.right) / 2, cy = (p.top + p.bottom) / 2;
     const IconSize px{size.live * scale, size.stroke * scale};

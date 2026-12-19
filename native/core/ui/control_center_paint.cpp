@@ -125,6 +125,29 @@ void ControlCenter::PaintPage(Canvas& c, const Theme& t, Page page)
         PaintCast(c, t, card);
 }
 
+std::vector<ShapeDip> ControlCenter::InitialShapes(const RECT& r) const
+{
+    const float scale = std::max(PopupScale(r), 0.01f);
+    const float winH = r.bottom > r.top ? float(r.bottom - r.top) / scale : Size().height;
+    const float h = std::min(shownH_, winH);
+    const BarEdge edge = EdgeOf(bar_);
+    float top = edge == BarEdge::Top ? 0.f : winH - h;
+    if (Vertical(edge) && anchor_.bottom > anchor_.top) {
+        const float anchorY = (float(anchor_.top) + float(anchor_.bottom - anchor_.top) * 0.5f - float(r.top)) / scale;
+        top = std::clamp(anchorY - h * 0.5f, 0.f, std::max(0.f, winH - h));
+    }
+    const D2D1_RECT_F card = D2D1::RectF(0, top, kW, top + h);
+    if (page_ != Page::Main)
+        return {{card, radius_}};
+    std::vector<ShapeDip> shapes;
+    for (ShapeDip piece : MainShapes()) {
+        piece.rect.top += card.top;
+        piece.rect.bottom += card.top;
+        shapes.push_back(piece);
+    }
+    return shapes;
+}
+
 std::vector<ShapeDip> ControlCenter::BuildMorphShapes(D2D1_RECT_F card, float e) const
 {
     // One piece of glass melting from the main page's pieces (k 0) into the card (k 1): the gaps close,
@@ -192,9 +215,11 @@ void ControlCenter::Paint(Canvas& c)
     c.Clip(card);
     if (morph) {
         // The old page goes quickly; the new one comes once it has.
-        c.BeginGroup(1 - motion::EaseOut(std::min(1.f, e / 0.4f)), 1, kW / 2, card.top, -float(pageDir_) * 18 * e, card.top);
-        PaintPage(c, t, fromPage_);
-        c.EndGroup();
+        if (const float out = 1 - motion::EaseOut(std::min(1.f, e / 0.4f)); out > 0.001f) {
+            c.BeginGroup(out, 1, kW / 2, card.top, -float(pageDir_) * 18 * e, card.top);
+            PaintPage(c, t, fromPage_);
+            c.EndGroup();
+        }
     }
     hits_.clear();
     const float in = morph ? motion::EaseOut(std::clamp((e - 0.18f) / 0.82f, 0.f, 1.f)) : e;
@@ -248,12 +273,13 @@ void ControlCenter::PaintMainConnections(Canvas& c, const Theme& t, D2D1_RECT_F 
     const bool wifiOn = radiosRead_ ? radios_.wifiOn : status_.wifi && status_.connected;
     row(0, L"wifi", std::nullopt, L"Wi-Fi", wifiSub, wifiOn, !radiosRead_ || radios_.wifiPresent);
     const int connected = int(std::count_if(devices_.begin(), devices_.end(), [](const BluetoothDevice& d) { return d.connected; }));
-    const std::wstring btSub = !radiosRead_       ? L"…" :
+    const bool btKnown = BluetoothKnown();
+    const std::wstring btSub = !btKnown           ? L"…" :
                                !radios_.btPresent ? Tr(L"Unavailable") :
                                !radios_.btOn      ? Tr(L"Off") :
                                connected          ? TrFormat(L"%d devices connected", connected) :
                                                     Tr(L"On");
-    row(1, L"bt", Icon::Bluetooth, Tr(L"Bluetooth"), btSub, radios_.btOn, radios_.btPresent);
+    row(1, L"bt", Icon::Bluetooth, Tr(L"Bluetooth"), btSub, radios_.btOn, !btKnown || radios_.btPresent);
 }
 
 void ControlCenter::PaintMainBattery(Canvas& c, const Theme& t, D2D1_RECT_F batt, float modR)
@@ -382,7 +408,7 @@ float ControlCenter::PaintHeader(Canvas& c, const Theme& t, D2D1_RECT_F card, co
     const D2D1_RECT_F sw = D2D1::RectF(card.right - design::kSpaceL - design::kControlSwitchWidth, cy - design::kControlSwitchHeight / 2,
                                        card.right - design::kSpaceL, cy + design::kControlSwitchHeight / 2);
     const kit::State ss = states_.Of(c, toggleId, hover_ == toggleId, pressed_ == toggleId);
-    kit::Switch(c, t, D2D1::Point2F(sw.left, sw.top), states_.Hover(c, toggleId + L"#on", on), ss);
+    kit::Switch(c, t, D2D1::Point2F(sw.left, sw.top), states_.Toggle(c, toggleId + L"#on", on), ss);
     hits_.push_back({sw, toggleId});
     return sw.left;
 }
@@ -504,8 +530,9 @@ void ControlCenter::PaintWifiOpen(Canvas& c, const Theme& t, const WifiNetwork& 
 void ControlCenter::PaintWifi(Canvas& c, const Theme& t, D2D1_RECT_F card)
 {
     const float w = card.right - card.left;
-    const float swLeft = PaintHeader(c, t, card, L"Wi-Fi", radios_.wifiOn, L"wifi");
-    if (radios_.wifiOn) {
+    const bool wifiOn = radiosRead_ ? radios_.wifiOn : status_.wifi && status_.connected;
+    const float swLeft = PaintHeader(c, t, card, L"Wi-Fi", wifiOn, L"wifi");
+    if (wifiOn) {
         const float d = design::kControlIconButtonSmall, cy = card.top + kHeader / 2;
         const D2D1_RECT_F rescan = D2D1::RectF(swLeft - 12 - d, cy - d / 2, swLeft - 12, cy + d / 2);
         const D2D1_POINT_2F centre = D2D1::Point2F((rescan.left + rescan.right) / 2, cy);
@@ -537,10 +564,38 @@ void ControlCenter::PaintWifi(Canvas& c, const Theme& t, D2D1_RECT_F card)
     Link(c, t, L"netlist", Tr(L"More Wi-Fi networks"), w / 2 + 28, w - kPad + 4, y, 2);
 }
 
+void ControlCenter::PaintBluetoothOpen(Canvas& c, const Theme& t, const BluetoothDevice& d, D2D1_RECT_F room)
+{
+    float y = room.top;
+    const auto busy = btBusy_.find(d.name);
+    if (!btError_.empty() && btFailed_ == d.name) {
+        c.Text(btError_, D2D1::RectF(room.left + 14, y - 2, room.right - 12, y + 18), design::kTypeFootnote, kit::Red(t), DWRITE_FONT_WEIGHT_SEMI_BOLD);
+        y += 20;
+    }
+    const float cy = y + kRowH / 2, right = room.right - 12;
+    if (busy != btBusy_.end()) {
+        const wchar_t* label = busy->second.op == BluetoothOp::Connect    ? Tr(L"Connecting…") :
+                               busy->second.op == BluetoothOp::Disconnect ? Tr(L"Disconnecting…") :
+                                                                            Tr(L"Forgetting…");
+        kit::ActivityLabel(c, t, D2D1::RectF(room.left + 14, y, right, y + kRowH), label, pageMs_);
+    } else if (d.connected) {
+        Button(c, t, L"b:forget", Tr(L"Forget"), Button(c, t, L"b:disconnect", Tr(L"Disconnect"), right, cy, true) - 8, cy, false);
+    } else if (d.audio) {
+        Button(c, t, L"b:forget", Tr(L"Forget"), Button(c, t, L"b:connect", Tr(L"Connect"), right, cy, true) - 8, cy, false);
+    } else {
+        Button(c, t, L"b:forget", Tr(L"Forget"), Button(c, t, L"b:settings", Tr(L"Settings…"), right, cy, true) - 8, cy, false);
+    }
+    hits_.push_back({room, L"b:panel"});
+}
+
 void ControlCenter::PaintBluetoothRow(Canvas& c, const Theme& t, const BluetoothDevice& d, int i, float w, float y)
 {
     const D2D1_RECT_F row = D2D1::RectF(kPad - 4, y + 2, w - kPad + 4, y + kRowH - 2);
     const std::wstring id = L"bt:" + std::to_wstring(i);
+    const bool open = d.name == btOpen_;
+    const float openH = open ? BtOpenH() : 0;
+    if (open) // the row and what opened under it on one plate
+        kit::Card(c, t, D2D1::RectF(row.left, row.top, row.right, y + kRowH + openH - 2), design::kRadiusL);
     static constexpr std::pair<BluetoothKind, Icon> kIcons[] = {
         {BluetoothKind::Headset, Icon::Headphones},     {BluetoothKind::Keyboard, Icon::Keyboard},  {BluetoothKind::Mouse, Icon::Mouse},
         {BluetoothKind::Gamepad, Icon::DeviceGamepad2}, {BluetoothKind::Phone, Icon::DeviceMobile}, {BluetoothKind::Pen, Icon::Ballpen},
@@ -552,42 +607,48 @@ void ControlCenter::PaintBluetoothRow(Canvas& c, const Theme& t, const Bluetooth
     const float cy = (row.top + row.bottom) / 2, tx = parts.lead.right + design::kControlRowTextGap, right = parts.trailRight;
     const std::wstring name = private_ ? TrFormat(L"Bluetooth device %d", i + 1) : d.name;
     const auto busy = btBusy_.find(d.name);
-    const std::wstring state = busy != btBusy_.end() ? (busy->second.first ? Tr(L"Connecting…") : Tr(L"Disconnecting…")) :
-                               btFailed_ == d.name   ? Tr(L"Couldn't connect") :
-                               !d.connected          ? Tr(L"Not connected") :
-                               d.battery >= 0        ? TrFormat(L"Connected · %d%%", d.battery) :
-                                                       Tr(L"Connected");
+    const bool isBusy = busy != btBusy_.end();
+    const std::wstring state = isBusy                                            ? (busy->second.op == BluetoothOp::Connect    ? Tr(L"Connecting…") :
+                                                                                    busy->second.op == BluetoothOp::Disconnect ? Tr(L"Disconnecting…") :
+                                                                                                                                 Tr(L"Forgetting…")) :
+                               !open && btFailed_ == d.name && !btError_.empty() ? btError_ :
+                               !d.connected                                      ? Tr(L"Not connected") :
+                               d.battery >= 0                                    ? TrFormat(L"Connected · %d%%", d.battery) :
+                                                                                   Tr(L"Connected");
+    const bool showHint = !open && !isBusy && !d.connected && d.audio && s.hover > 0.05f;
+    const float textRight = isBusy && !open ? right - design::kControlActivitySmall - design::kSpaceS : showHint ? right - 84 : right;
     const bool halo = c.halo;
     if (d.connected)
         c.halo = false;
-    c.Text(name, D2D1::RectF(tx, cy - 17, right - 90, cy + 1), design::kTypeBody, d.connected ? t.accentText : t.text,
+    c.Text(name, D2D1::RectF(tx, cy - 17, textRight, cy + 1), design::kTypeBody, d.connected ? t.accentText : t.text,
            d.connected ? DWRITE_FONT_WEIGHT_SEMI_BOLD : DWRITE_FONT_WEIGHT_NORMAL);
-    c.Text(state, D2D1::RectF(tx, cy, right - 90, cy + 16), design::kTypeCaption, d.connected ? t.accentText : t.subtext);
-    // Audio devices connect and disconnect here; the rest show Settings' page for them.
-    if (s.hover > 0.05f && busy == btBusy_.end()) {
-        const std::wstring action = !d.audio ? Tr(L"Settings…") : d.connected ? Tr(L"Disconnect") : Tr(L"Connect");
-        const float bw = kit::ButtonWidth(c, action, std::nullopt, true, kit::Style::Tinted), bh = design::kControlButtonHeightSmall;
-        const D2D1_RECT_F b = D2D1::RectF(right - bw, cy - bh / 2, right, cy + bh / 2);
-        c.BeginGroup(s.hover, 1, (b.left + b.right) / 2, cy);
-        kit::Button(c, t, b, action, std::nullopt, kit::Style::Tinted, kit::State{0.f, s.press});
-        c.EndGroup();
+    c.Text(state, D2D1::RectF(tx, cy, textRight, cy + 16), design::kTypeCaption, d.connected ? t.accentText : t.subtext);
+    if (isBusy && !open) {
+        kit::Activity(c, t, D2D1::Point2F(right - design::kControlActivitySmall / 2, cy), design::kControlActivitySmall, pageMs_);
+    } else if (showHint) {
+        c.Text(Tr(L"Connect"), D2D1::RectF(right - 84, row.top, right, row.bottom), design::kTypeFootnote, Alpha(t.subtext, s.hover), DWRITE_FONT_WEIGHT_NORMAL,
+               2);
     }
     c.halo = halo;
     hits_.push_back({row, id});
+    if (open)
+        PaintBluetoothOpen(c, t, d, D2D1::RectF(row.left, y + kRowH - 2, row.right, y + kRowH - 2 + openH));
 }
 
 void ControlCenter::PaintBluetooth(Canvas& c, const Theme& t, D2D1_RECT_F card)
 {
     const float w = card.right - card.left;
+    const bool btKnown = BluetoothKnown();
     PaintHeader(c, t, card, Tr(L"Bluetooth"), radios_.btOn, L"bt");
     float y = card.top + kHeader;
     auto empty = [&](const wchar_t* text) {
         kit::EmptyState(c, t, D2D1::RectF(0, y, w, y + kRowH), {std::nullopt, text});
         y += kRowH;
     };
-    if (radiosRead_ && !radios_.btPresent)
+    const bool on = !btKnown || radios_.btOn;
+    if (btKnown && !radios_.btPresent)
         empty(Tr(L"This PC has no Bluetooth"));
-    else if (!radios_.btOn)
+    else if (!on)
         empty(Tr(L"Bluetooth is off"));
     else if (devices_.empty()) {
         if (devicesRead_)
@@ -597,11 +658,14 @@ void ControlCenter::PaintBluetooth(Canvas& c, const Theme& t, D2D1_RECT_F card)
             y += kRowH;
         }
     }
-    const int rows = std::clamp(int((card.bottom - y - kFooter - 6) / kRowH), 1, kListRows);
+    const float openH = on ? BtOpenH() : 0.f;
+    const int rows = std::clamp(int((card.bottom - y - openH - kFooter - 6) / kRowH), 1, kListRows);
     const auto connected = std::ranges::find_if(devices_, [](const BluetoothDevice& d) { return d.connected; });
-    y = PaintList(c, t, List::Bluetooth, y, radios_.btOn ? int(devices_.size()) : 0, kRowH, rows,
-                  connected == devices_.end() ? -1 : int(connected - devices_.begin()),
-                  [&](int i, float ry) { PaintBluetoothRow(c, t, devices_[size_t(i)], i, w, ry); });
+    const auto open = std::ranges::find_if(devices_, [&](const BluetoothDevice& d) { return d.name == btOpen_; });
+    const int grown = open == devices_.end() || openH <= 0 ? -1 : int(open - devices_.begin());
+    y = PaintList(
+        c, t, List::Bluetooth, y, on ? int(devices_.size()) : 0, kRowH, rows, connected == devices_.end() ? -1 : int(connected - devices_.begin()),
+        [&](int i, float ry) { PaintBluetoothRow(c, t, devices_[size_t(i)], i, w, ry); }, grown, openH);
     c.Line(kPad + 4, y + 2, w - kPad - 4, y + 2, t.divider);
     Link(c, t, L"btadd", Tr(L"Add device"), kPad - 4, w / 2 - 30, y, 0);
     Link(c, t, L"btsettings", Tr(L"Bluetooth & devices settings"), w / 2 - 22, w - kPad + 4, y, 2);
