@@ -69,6 +69,7 @@ template<class Panel, class OpenFn> void TogglePopup(Panel& panel, OpenFn open)
     }
     if (GetTickCount64() - panel.LastClosed() < 400 && panel.LastClosed() > g_app.switchedBarAt)
         return;
+    g_app.activeMenuBar = nullptr;
     open();
     g_app.notes->PanelsChanged();
 }
@@ -384,6 +385,7 @@ void OpenTray()
 void OpenSystem(const std::wstring& what)
 {
     if (what == L"network" || what == L"volume" || what == L"battery") {
+        g_app.activeMenuBar = nullptr;
         g_app.control->Open(ActiveBar().EntryRect(L"#status"), ActiveBar().BarRect());
         g_app.notes->PanelsChanged();
         Log(L"start: system entry %s (control centre)", what.c_str());
@@ -394,6 +396,7 @@ void OpenSystem(const std::wstring& what)
         return;
     }
     if (what == L"tray") {
+        g_app.activeMenuBar = nullptr;
         g_app.trayPanel->Open(ActiveBar().EntryRect(L"#tray"), ActiveBar().BarRect(), ActiveBar().PreviousForeground());
         g_app.notes->PanelsChanged();
         Log(L"start: system entry tray (tray panel)");

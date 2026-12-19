@@ -114,7 +114,7 @@ D2D1_RECT_F TrayPanel::CellRect(size_t i) const
 
 void TrayPanel::Place()
 {
-    RECT r = PopupRect(bar_, Size(), PopupAlign::Right);
+    RECT r = PopupRect(bar_, Size(), PopupAlign::Right, anchor_);
     if (surface_.Visible())
         surface_.Move(r, sessionMode_ != SessionMode::None || yieldedTopmost_); // keep open popups/overflow above panel
     else

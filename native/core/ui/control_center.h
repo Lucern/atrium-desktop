@@ -62,6 +62,7 @@ public:
     void Open(RECT anchor, RECT bar, Panel panel = Panel::All);
     void Close();
     bool Visible() const { return surface_.Visible(); }
+    Panel CurrentPanel() const { return panel_; }
     ULONGLONG LastClosed() const { return lastClosed_; }
     void SetRadius(float dip)
     {
@@ -357,6 +358,7 @@ private:
     unsigned audioGen_ = 0;
     std::wstring outputIntent_;
     Page page_ = Page::Main;
+    Panel panel_ = Panel::All;
     bool alone_ = false; // opened on one page (Panel), without the rest
     double pageMs_ = 0;
     int pageDir_ = 0;

@@ -33,14 +33,14 @@ namespace atrium {
 namespace {
 
 // A click on an entry while its panel is open closes it; the press that closed it must not open it again on the same bar.
-template<class Panel, class OpenFn> void TogglePanel(Panel& panel, MenuBar& bar, OpenFn open)
+template<class Panel, class OpenFn> void TogglePanel(Panel& panel, MenuBar& bar, OpenFn open, bool sameEntry = true)
 {
-    const bool sameBar = g_app.activeMenuBar == &bar;
+    const bool same = g_app.activeMenuBar == &bar && sameEntry;
     if (panel.Visible()) {
         panel.Close();
-        if (sameBar)
+        if (same)
             return;
-    } else if (sameBar && GetTickCount64() - panel.LastClosed() < 400) {
+    } else if (same && GetTickCount64() - panel.LastClosed() < 400) {
         return;
     }
     g_app.activeMenuBar = &bar;
@@ -205,7 +205,9 @@ void PickAppsForSettings(uint64_t id, PickPurpose purpose)
 void ConfigureMenuBar(MenuBar& bar)
 {
     auto control = [&bar](ControlCenter::Panel panel) {
-        return [&bar, panel](RECT anchor, RECT strip) { TogglePanel(*g_app.control, bar, [&] { g_app.control->Open(anchor, strip, panel); }); };
+        return [&bar, panel](RECT anchor, RECT strip) {
+            TogglePanel(*g_app.control, bar, [&] { g_app.control->Open(anchor, strip, panel); }, g_app.control->CurrentPanel() == panel);
+        };
     };
     bar.onControl = control(ControlCenter::Panel::All);
     bar.onWifi = control(ControlCenter::Panel::Wifi);
@@ -247,13 +249,23 @@ void ConfigureMenuBar(MenuBar& bar)
     };
     // The weather's own page (the centre's glass), which opens Windows' Weather (MSN Weather) at its foot.
     bar.onWeather = [&bar](RECT anchor, RECT strip) {
-        g_app.control->SetWeather(bar.CurrentWeather());
-        TogglePanel(*g_app.control, bar, [&] { g_app.control->Open(anchor, strip, ControlCenter::Panel::Weather); });
+        TogglePanel(
+            *g_app.control, bar,
+            [&] {
+                g_app.control->SetWeather(bar.CurrentWeather());
+                g_app.control->Open(anchor, strip, ControlCenter::Panel::Weather);
+            },
+            g_app.control->CurrentPanel() == ControlCenter::Panel::Weather);
     };
     bar.onNetSpeed = [&bar](RECT anchor, RECT strip) {
-        if (g_app.menuBar)
-            g_app.control->SetNetwork(g_app.menuBar->CurrentNetwork());
-        TogglePanel(*g_app.control, bar, [&] { g_app.control->Open(anchor, strip, ControlCenter::Panel::Network); });
+        TogglePanel(
+            *g_app.control, bar,
+            [&] {
+                if (g_app.menuBar)
+                    g_app.control->SetNetwork(g_app.menuBar->CurrentNetwork());
+                g_app.control->Open(anchor, strip, ControlCenter::Panel::Network);
+            },
+            g_app.control->CurrentPanel() == ControlCenter::Panel::Network);
     };
     if (bar.OwnsSources()) {
         bar.onWeatherChanged = [](const Weather& weather) {

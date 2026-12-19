@@ -182,7 +182,7 @@ std::vector<ShapeDip> ControlCenter::MainShapes() const
 
 void ControlCenter::Place()
 {
-    RECT r = PopupRect(bar_, Size(), PopupAlign::Right);
+    RECT r = PopupRect(bar_, Size(), PopupAlign::Right, anchor_);
     if (surface_.Visible())
         surface_.Move(r);
     else
@@ -199,6 +199,7 @@ void ControlCenter::Open(RECT anchor, RECT bar, Panel panel)
     dragging_.clear();
     states_.Clear();
     ResetLists(Page::Main);
+    panel_ = panel;
     alone_ = panel != Panel::All;
     page_ = fromPage_ = panel == Panel::Wifi      ? Page::Wifi :
                         panel == Panel::Bluetooth ? Page::Bluetooth :

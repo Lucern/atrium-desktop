@@ -166,7 +166,13 @@ void ControlCenter::Paint(Canvas& c)
     if (he < 1 || e < 1)
         c.Continue();
     const bool morph = e < 1 && fromPage_ != page_ && (fromPage_ == Page::Main || page_ == Page::Main);
-    const D2D1_RECT_F card = EdgeOf(bar_) == BarEdge::Top ? D2D1::RectF(0, 0, kW, shownH_) : D2D1::RectF(0, winH - shownH_, kW, winH);
+    const BarEdge edge = EdgeOf(bar_);
+    float top = edge == BarEdge::Top ? 0.f : winH - shownH_;
+    if (Vertical(edge) && anchor_.bottom > anchor_.top) {
+        const float anchorY = (float(anchor_.top) + float(anchor_.bottom - anchor_.top) * 0.5f - float(surface_.Rect().top)) / std::max(c.scale, 0.01f);
+        top = std::clamp(anchorY - shownH_ * 0.5f, 0.f, std::max(0.f, winH - shownH_));
+    }
+    const D2D1_RECT_F card = D2D1::RectF(0, top, kW, top + shownH_);
     cardTop_ = card.top;
 
     std::vector<ShapeDip> shapes;

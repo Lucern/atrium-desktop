@@ -83,7 +83,7 @@ D2D1_SIZE_F CalendarPanel::Size() const { return D2D1::SizeF(kW, kMonthH + kWeek
 
 void CalendarPanel::Place()
 {
-    RECT r = PopupRect(bar_, Size(), PopupAlign::Right);
+    RECT r = PopupRect(bar_, Size(), PopupAlign::Right, anchor_);
     if (surface_.Visible())
         surface_.Move(r); // pops out of its entry on the bar
     else

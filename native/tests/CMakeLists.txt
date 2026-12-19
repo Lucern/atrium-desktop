@@ -53,6 +53,7 @@ add_executable(atrium_unit_tests
     panel_capture_crop.cpp
     parsers.cpp
     persistence_recovery.cpp
+    popup_rect.cpp
     power_card_hit.cpp
     quick_toggles.cpp
     quiet_profile.cpp
