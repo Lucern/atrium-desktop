@@ -173,6 +173,36 @@ std::shared_ptr<const TrayIcon> KeptAppTrayIcon(const std::wstring& exe, const s
     return chosen;
 }
 
+// Propagate live source updates from the owning menu bar to the control centre and secondary bars.
+void ConfigureMenuBarSources(MenuBar& bar)
+{
+    if (!bar.OwnsSources())
+        return;
+    bar.onWeatherChanged = [](const Weather& weather) {
+        g_app.control->SetWeather(weather);
+        for (const auto& secondary : g_app.secondaryMenuBars)
+            secondary->SetWeather(weather);
+    };
+    bar.onRadioChanged = [](bool btPresent, bool btOn) {
+        if (g_app.control)
+            g_app.control->SetBluetoothRadio(btPresent, btOn);
+        for (const auto& secondary : g_app.secondaryMenuBars)
+            secondary->SetRadio(btPresent, btOn);
+    };
+    bar.onNetSpeedChanged = [](const MenuBarNetSpeed& speed) {
+        for (const auto& secondary : g_app.secondaryMenuBars)
+            secondary->SetNetSpeed(speed);
+    };
+    bar.onNetSampled = [] {
+        if (g_app.control && g_app.control->Visible() && g_app.menuBar)
+            g_app.control->SetNetwork(g_app.menuBar->CurrentNetwork());
+    };
+    bar.onSysMonChanged = [](const MenuBarSysMon& usage) {
+        for (const auto& secondary : g_app.secondaryMenuBars)
+            secondary->SetSysMon(usage);
+    };
+}
+
 } // namespace
 
 void ToggleIme()
@@ -284,31 +314,7 @@ void ConfigureMenuBar(MenuBar& bar)
             },
             g_app.control->CurrentPanel() == ControlCenter::Panel::Network);
     };
-    if (bar.OwnsSources()) {
-        bar.onWeatherChanged = [](const Weather& weather) {
-            g_app.control->SetWeather(weather);
-            for (const auto& secondary : g_app.secondaryMenuBars)
-                secondary->SetWeather(weather);
-        };
-        bar.onRadioChanged = [](bool btPresent, bool btOn) {
-            if (g_app.control)
-                g_app.control->SetBluetoothRadio(btPresent, btOn);
-            for (const auto& secondary : g_app.secondaryMenuBars)
-                secondary->SetRadio(btPresent, btOn);
-        };
-        bar.onNetSpeedChanged = [](const MenuBarNetSpeed& speed) {
-            for (const auto& secondary : g_app.secondaryMenuBars)
-                secondary->SetNetSpeed(speed);
-        };
-        bar.onNetSampled = [] {
-            if (g_app.control && g_app.control->Visible() && g_app.menuBar)
-                g_app.control->SetNetwork(g_app.menuBar->CurrentNetwork());
-        };
-        bar.onSysMonChanged = [](const MenuBarSysMon& usage) {
-            for (const auto& secondary : g_app.secondaryMenuBars)
-                secondary->SetSysMon(usage);
-        };
-    }
+    ConfigureMenuBarSources(bar);
     bar.onSpotlight = [&bar] {
         g_app.activeMenuBar = &bar;
         if (g_app.extras)
