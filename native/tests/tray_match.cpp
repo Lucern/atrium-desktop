@@ -1012,3 +1012,65 @@ TEST(TrayMatchTest, FiltersBuiltInWin11StatusPlaceholders)
     EXPECT_EQ(res.items[0].record, 3u) << "Safely Remove Hardware remains visible";
     EXPECT_EQ(res.items[1].record, 4u) << "non-explorer record remains visible";
 }
+
+TEST(TrayMatchTest, GlyphToneSkipsColoredAppTilesAndKeepsMonochromeGlyphs)
+{
+    constexpr int kSize = 16;
+    auto makeIcon = [](auto paint) {
+        std::vector<uint8_t> px(size_t(kSize) * kSize * 4, 0);
+        for (int y = 0; y < kSize; ++y)
+            for (int x = 0; x < kSize; ++x)
+                paint(x, y, px.data() + (size_t(y) * kSize + x) * 4);
+        return atrium::IconImage::FromBgra(kSize, kSize, std::move(px));
+    };
+    auto setBgra = [](uint8_t* p, uint8_t b, uint8_t g, uint8_t r, uint8_t a) { p[0] = b, p[1] = g, p[2] = r, p[3] = a; };
+
+    // Pure white monochrome glyph (outline): adapts on light glass.
+    const auto whiteGlyph = makeIcon([&](int x, int y, uint8_t* p) {
+        if ((x == 4 || x == 11) && y >= 2 && y <= 13)
+            setBgra(p, 250, 250, 250, 255);
+        else if ((y == 2 || y == 13) && x >= 4 && x <= 11)
+            setBgra(p, 250, 250, 250, 255);
+    });
+    EXPECT_EQ(atrium::tray_detail::GlyphTone(whiteGlyph), 1);
+
+    // White monochrome glyph with a tiny colored status dot (~8% colorful): still adapts.
+    const auto badgedGlyph = makeIcon([&](int x, int y, uint8_t* p) {
+        if (x >= 11 && x <= 12 && y >= 11 && y <= 12)
+            setBgra(p, 40, 200, 40, 255);
+        else if ((x == 4 || x == 11 || y == 2 || y == 13) && x >= 4 && x <= 11 && y >= 2 && y <= 13)
+            setBgra(p, 250, 250, 250, 255);
+    });
+    EXPECT_EQ(atrium::tray_detail::GlyphTone(badgedGlyph), 1);
+
+    // Pure dark monochrome glyph: adapts on dark glass.
+    const auto darkGlyph = makeIcon([&](int x, int y, uint8_t* p) {
+        if ((x == 4 || x == 11 || y == 2 || y == 13) && x >= 4 && x <= 11 && y >= 2 && y <= 13)
+            setBgra(p, 20, 20, 20, 255);
+    });
+    EXPECT_EQ(atrium::tray_detail::GlyphTone(darkGlyph), -1);
+
+    // Padded white squircle tile + saturated blue mark (~66% opaque, ~22% colorful, like atrium.ico):
+    // must stay full-colour so its white tile is never inverted to black on light glass.
+    const auto whiteColorTile = makeIcon([&](int x, int y, uint8_t* p) {
+        if (x < 2 || x >= 14 || y < 2 || y >= 14)
+            return;
+        if (x >= 5 && x <= 10 && y >= 5 && y <= 10)
+            setBgra(p, 245, 160, 45, 255);
+        else
+            setBgra(p, 248, 248, 248, 255);
+    });
+    EXPECT_EQ(atrium::tray_detail::GlyphTone(whiteColorTile), 0);
+    EXPECT_EQ(atrium::tray_detail::MakeInked(whiteColorTile).first, nullptr);
+
+    // Padded dark tile + colored mark: also stays full-colour.
+    const auto darkColorTile = makeIcon([&](int x, int y, uint8_t* p) {
+        if (x < 2 || x >= 14 || y < 2 || y >= 14)
+            return;
+        if (x >= 5 && x <= 10 && y >= 5 && y <= 10)
+            setBgra(p, 50, 210, 80, 255);
+        else
+            setBgra(p, 24, 24, 24, 255);
+    });
+    EXPECT_EQ(atrium::tray_detail::GlyphTone(darkColorTile), 0);
+}

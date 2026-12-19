@@ -173,7 +173,7 @@ inline HostedArtworkSource ChooseHostedArtwork(bool hasHostImage, bool hostImage
 
 inline int GlyphTone(const IconImage& img)
 {
-    size_t opaque = 0, light = 0, dark = 0;
+    size_t opaque = 0, light = 0, dark = 0, colorful = 0;
     const auto& data = img.Bytes();
     for (size_t i = 0; i + 3 < data.size(); i += 4) {
         const int a = data[i + 3];
@@ -182,12 +182,16 @@ inline int GlyphTone(const IconImage& img)
         ++opaque;
         const int b = data[i] * 255 / a, g = data[i + 1] * 255 / a, r = data[i + 2] * 255 / a;
         const int chroma = std::max({r, g, b}) - std::min({r, g, b}), lum = (54 * r + 183 * g + 19 * b) >> 8;
-        if (chroma < 40 && lum > 200)
+        if (chroma >= 48)
+            ++colorful;
+        else if (chroma < 40 && lum > 200)
             ++light;
         else if (chroma < 40 && lum < 60)
             ++dark;
     }
-    if (opaque < 8 || opaque * 4 > data.size() / 4 * 3)
+    // Skip full-bleed tiles and padded light/dark tiles carrying a coloured mark (e.g. Atrium's
+    // own white squircle + blue A) so their background is never inverted as a monochrome glyph.
+    if (opaque < 8 || opaque * 4 > data.size() / 4 * 3 || colorful * 100 >= opaque * 15)
         return 0;
     return light * 10 >= opaque * 6 ? 1 : dark * 10 >= opaque * 6 ? -1 : 0;
 }
