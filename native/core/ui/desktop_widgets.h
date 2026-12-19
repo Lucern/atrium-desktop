@@ -52,6 +52,7 @@ struct WidgetDisplay {
     int stageSide = 0;
     std::optional<BarEdge> barEdge = BarEdge::Bottom;
     float scale = 0.f; // <= 0: resolved via PopupScale(work)
+    bool menuBar = false; // top menu bar enabled on this display: keep 24 DIP top strip across all visibility modes
 };
 
 struct WidgetRecord {

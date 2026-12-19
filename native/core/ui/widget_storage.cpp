@@ -296,7 +296,7 @@ IconImage ReadPhoto(const std::wstring& path, UINT w, UINT h)
 bool SameWidgetDisplay(const WidgetDisplay& a, const WidgetDisplay& b)
 {
     return a.id == b.id && a.monitor == b.monitor && EqualRect(&a.bounds, &b.bounds) && EqualRect(&a.work, &b.work) && a.primary == b.primary &&
-           a.stageSide == b.stageSide && a.barEdge == b.barEdge && a.scale == b.scale;
+           a.stageSide == b.stageSide && a.barEdge == b.barEdge && a.scale == b.scale && a.menuBar == b.menuBar;
 }
 
 bool SameDisplayGeometry(const std::vector<WidgetDisplay>& a, const std::vector<WidgetDisplay>& b)
@@ -338,19 +338,30 @@ bool DesktopWidgets::ParseNames(const std::wstring& kind, const std::wstring& si
 RECT WidgetDisplayWorkArea(const WidgetDisplay& display)
 {
     RECT wa = display.work;
-    if (IsRectEmpty(&wa) && display.monitor) {
+    RECT bounds = display.bounds;
+    if ((IsRectEmpty(&wa) || IsRectEmpty(&bounds)) && display.monitor) {
         MONITORINFO mi{sizeof(mi)};
-        if (GetMonitorInfoW(display.monitor, &mi))
-            wa = mi.rcWork;
+        if (GetMonitorInfoW(display.monitor, &mi)) {
+            if (IsRectEmpty(&wa))
+                wa = mi.rcWork;
+            if (IsRectEmpty(&bounds))
+                bounds = mi.rcMonitor;
+        }
     }
+    if (IsRectEmpty(&bounds))
+        bounds = wa;
     const float s = display.scale > 0.f ? display.scale : PopupScale(wa);
+    if (display.menuBar) {
+        const LONG menuH = LONG(std::lround(design::kMenuBarHeight * s));
+        wa.top = std::min(wa.bottom, std::max(wa.top, bounds.top + menuH));
+    }
     if (display.barEdge) {
         const LONG room = LONG(std::lround(90 * s));
         switch (*display.barEdge) {
-        case BarEdge::Top: wa.top = std::min(wa.bottom, wa.top + room); break;
-        case BarEdge::Left: wa.left = std::min(wa.right, wa.left + room); break;
-        case BarEdge::Right: wa.right = std::max(wa.left, wa.right - room); break;
-        default: wa.bottom = std::max(wa.top, wa.bottom - room); break;
+        case BarEdge::Top: wa.top = std::min(wa.bottom, std::max(wa.top, bounds.top + room)); break;
+        case BarEdge::Left: wa.left = std::min(wa.right, std::max(wa.left, bounds.left + room)); break;
+        case BarEdge::Right: wa.right = std::max(wa.left, std::min(wa.right, bounds.right - room)); break;
+        default: wa.bottom = std::max(wa.top, std::min(wa.bottom, bounds.bottom - room)); break;
         }
     }
     const LONG strip = LONG(std::lround(kStageStripW * s));

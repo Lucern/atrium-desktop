@@ -794,7 +794,7 @@ void DesktopWidgets::OnDisplayChanged()
     updated.reserve(connected.size());
     for (const DisplayInfo& d : connected) {
         if (const WidgetDisplay* prev = FindDisplay(d.id))
-            updated.push_back({d.id, d.monitor, d.bounds, d.work, d.primary, prev->stageSide, prev->barEdge, 0.f});
+            updated.push_back({d.id, d.monitor, d.bounds, d.work, d.primary, prev->stageSide, prev->barEdge, 0.f, prev->menuBar});
     }
     if (!updated.empty())
         displays_ = std::move(updated);

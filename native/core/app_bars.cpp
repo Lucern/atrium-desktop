@@ -214,12 +214,14 @@ std::vector<WidgetDisplay> BuildWidgetDisplays(const Settings& s, const std::vec
 {
     const HMONITOR fixed = s.dockDisplayMode == L"fixed" ? ResolveDisplay(displays, s.dockDisplay) : nullptr;
     const BarEdge edge = ParseBarEdge(s.barEdge);
+    const std::vector<std::wstring> menuBarDisplays = ResolveMenuBarDisplays(s.menuBar, displays, s.dockDisplayMode, s.dockDisplay);
     std::vector<WidgetDisplay> out;
     out.reserve(displays.size());
     for (const DisplayInfo& d : displays) {
         const bool hasBar = s.bar && (s.dockDisplayMode != L"primary" || d.primary) && (!fixed || d.monitor == fixed);
+        const bool hasMenuBar = std::ranges::find(menuBarDisplays, d.id) != menuBarDisplays.end();
         out.push_back({d.id, d.monitor, d.bounds, d.work, d.primary, g_app.stage ? g_app.stage->StageSideOnMonitor(d.monitor) : 0,
-                       hasBar ? std::optional<BarEdge>(edge) : std::nullopt, 0.f});
+                       hasBar ? std::optional<BarEdge>(edge) : std::nullopt, 0.f, hasMenuBar});
     }
     return out;
 }
