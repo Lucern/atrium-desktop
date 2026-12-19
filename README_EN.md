@@ -11,7 +11,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/wynter-yaxley/atrium-desktop/releases/latest"><b>Download</b></a>&nbsp;&nbsp;·&nbsp;&nbsp;<a href="#features"><b>Features</b></a>&nbsp;&nbsp;·&nbsp;&nbsp;<a href="#getting-started"><b>Getting started</b></a>&nbsp;&nbsp;·&nbsp;&nbsp;<a href="README.md"><b>简体中文</b></a><br>
+  <a href="https://github.com/wynter-yaxley/atrium-desktop/releases/latest"><b>Download</b></a>&nbsp;&nbsp;·&nbsp;&nbsp;<a href="#features"><b>Features</b></a>&nbsp;&nbsp;·&nbsp;&nbsp;<a href="#getting-started"><b>Getting started</b></a>&nbsp;&nbsp;·&nbsp;&nbsp;<a href="docs/FAQ_EN.md"><b>FAQ</b></a>&nbsp;&nbsp;·&nbsp;&nbsp;<a href="README.md"><b>简体中文</b></a><br>
   <a href="docs/DESIGN_EN.md">Design Guidelines</a>&nbsp;&nbsp;·&nbsp;&nbsp;<a href="docs/DESIGN.md">设计规范</a>&nbsp;&nbsp;·&nbsp;&nbsp;<a href="docs/CONTROLS_EN.md">Control Library</a>&nbsp;&nbsp;·&nbsp;&nbsp;<a href="docs/CONTROLS.md">控件库</a>&nbsp;&nbsp;·&nbsp;&nbsp;<a href="docs/ICONS_EN.md">Icon Library</a>&nbsp;&nbsp;·&nbsp;&nbsp;<a href="docs/ICONS.md">图标库</a>
 </p>
 
