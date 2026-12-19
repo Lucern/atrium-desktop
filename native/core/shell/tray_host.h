@@ -375,6 +375,37 @@ template<class IconMap> inline std::vector<FlashingTrayIcon> CollectFlashingIcon
     return out;
 }
 
+// Explorer's Shell_TrayWnd properties read by SHCore!GetDpiForShellUIComponent;
+// missing on the first Shell_TrayWnd makes it fall back to 96 DPI.
+inline constexpr const wchar_t* kTaskbarDpiProps[] = {
+    L"TaskbarDPI_AllTaskbars",
+    L"TaskbarDPI_NotificationArea",
+    L"TaskbarDPI_Deskband",
+};
+
+inline void MirrorTaskbarDpiProps(HWND target, HWND source)
+{
+    if (!target)
+        return;
+    for (const wchar_t* prop : kTaskbarDpiProps) {
+        const HANDLE want = source ? GetPropW(source, prop) : nullptr;
+        if (want == GetPropW(target, prop))
+            continue;
+        if (want)
+            SetPropW(target, prop, want);
+        else
+            RemovePropW(target, prop);
+    }
+}
+
+inline void RemoveTaskbarDpiProps(HWND target)
+{
+    if (!target)
+        return;
+    for (const wchar_t* prop : kTaskbarDpiProps)
+        RemovePropW(target, prop);
+}
+
 } // namespace tray
 
 class TrayHost {
