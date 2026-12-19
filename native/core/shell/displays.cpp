@@ -5,6 +5,7 @@
 
 #include <dwmapi.h>
 #include <shellapi.h>
+#include <shellscalingapi.h>
 
 #include <algorithm>
 #include <array>
@@ -374,6 +375,28 @@ bool WindowCoversMonitorTileOrFrame(HWND window, HMONITOR monitor, const RECT& b
 bool TryGetWindowExtendedOrRect(HWND window, RECT& out)
 {
     return SUCCEEDED(DwmGetWindowAttribute(window, DWMWA_EXTENDED_FRAME_BOUNDS, &out, sizeof(out))) || GetWindowRect(window, &out);
+}
+
+RECT EffectiveDodgeBounds(HWND window, const RECT& bounds)
+{
+    if (!window || !IsZoomed(window))
+        return bounds;
+    const HMONITOR mon = MonitorFromWindow(window, MONITOR_DEFAULTTONEAREST);
+    MONITORINFO mi{sizeof(mi)};
+    if (!mon || !GetMonitorInfoW(mon, &mi))
+        return bounds;
+    UINT dpiX = 96, dpiY = 96;
+    if (FAILED(GetDpiForMonitor(mon, MDT_EFFECTIVE_DPI, &dpiX, &dpiY)) || dpiX == 0) {
+        const UINT winDpi = GetDpiForWindow(window);
+        dpiX = dpiY = winDpi ? winDpi : 96;
+    }
+    const UINT effY = dpiY ? dpiY : dpiX;
+    // Cap at 14 DIP so an extreme custom BorderWidth registry tweak can never swallow the 24 DIP MenuBar.
+    const LONG maxX = std::max<LONG>(0, MulDiv(14, int(std::min<UINT>(dpiX, 960)), 96));
+    const LONG maxY = std::max<LONG>(0, MulDiv(14, int(std::min<UINT>(effY, 960)), 96));
+    const LONG padX = std::clamp<LONG>(LONG(GetSystemMetricsForDpi(SM_CXSIZEFRAME, dpiX)) + GetSystemMetricsForDpi(SM_CXPADDEDBORDER, dpiX) + 2, 0, maxX);
+    const LONG padY = std::clamp<LONG>(LONG(GetSystemMetricsForDpi(SM_CYSIZEFRAME, effY)) + GetSystemMetricsForDpi(SM_CXPADDEDBORDER, effY) + 2, 0, maxY);
+    return ClampZoomedDodgeBounds(bounds, mi.rcWork, mi.rcMonitor, true, padX, padY);
 }
 
 bool AtDisplayEdge(BarEdge edge, POINT pointer, const RECT& bounds, LONG margin)

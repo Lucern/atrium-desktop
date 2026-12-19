@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdint>
 #include <functional>
 #include <optional>
 #include <string>
@@ -41,6 +42,30 @@ bool ShouldSkipCoverWindow(HWND window, DWORD selfPid);
 bool WindowCoversMonitorTileOrFrame(HWND window, HMONITOR monitor, const RECT& boundsMonitor, const RECT& workRect, std::vector<RECT>& tiles);
 // The DWM extended frame, falling back to the plain window rect.
 bool TryGetWindowExtendedOrRect(HWND window, RECT& out);
+// Trims a maximized window's invisible resize-border overhang back to its monitor's work area
+// (or monitor rect for full-monitor maximized popups) so custom-frame apps whose
+// DWMWA_EXTENDED_FRAME_BOUNDS retains the border do not falsely trigger bar dodge (#499).
+inline RECT ClampZoomedDodgeBounds(const RECT& bounds, const RECT& workRect, const RECT& monitorRect, bool zoomed, LONG padX, LONG padY)
+{
+    if (!zoomed || bounds.right <= bounds.left || bounds.bottom <= bounds.top || padX < 0 || padY < 0)
+        return bounds;
+    auto within = [&](const RECT& target) {
+        return target.right > target.left && target.bottom > target.top && int64_t(bounds.left) >= int64_t(target.left) - padX &&
+               int64_t(bounds.top) >= int64_t(target.top) - padY && int64_t(bounds.right) <= int64_t(target.right) + padX &&
+               int64_t(bounds.bottom) <= int64_t(target.bottom) + padY;
+    };
+    auto clampTo = [&](const RECT& target) {
+        const RECT c{std::max(bounds.left, target.left), std::max(bounds.top, target.top), std::min(bounds.right, target.right),
+                     std::min(bounds.bottom, target.bottom)};
+        return (c.right > c.left && c.bottom > c.top) ? c : RECT{};
+    };
+    if (within(workRect))
+        return clampTo(workRect);
+    if (within(monitorRect))
+        return clampTo(monitorRect);
+    return bounds;
+}
+RECT EffectiveDodgeBounds(HWND window, const RECT& bounds);
 bool AtDisplayEdge(BarEdge edge, POINT pointer, const RECT& bounds); // 2 px strip on `edge`, strictly inside this display
 bool AtDisplayEdge(BarEdge edge, POINT pointer, const RECT& bounds, LONG margin);
 inline LONG FollowEdgeMargin(bool armed, bool remote = false, float scale = 1.f)

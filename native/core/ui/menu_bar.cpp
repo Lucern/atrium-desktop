@@ -733,6 +733,7 @@ bool MenuBar::ScanMonitorCover(bool checkFill, bool checkOverlap) const
         if (checkOverlap && !nonAppTransient) {
             RECT r{};
             if (TryGetWindowExtendedOrRect(w, r)) {
+                r = EffectiveDodgeBounds(w, r);
                 RECT overlap{};
                 if (IntersectRect(&overlap, &r, &rect_) && overlap.right > overlap.left && overlap.bottom > overlap.top)
                     return true;

@@ -229,7 +229,7 @@ bool Bar::ScanMonitorCover(bool checkAppCover, bool checkBarOverlap, bool checkM
             if (TryGetWindowExtendedOrRect(window, bounds)) {
                 if ((ex & WS_EX_TOPMOST) != 0 && IsWindowMeetingToolbar(window, ex, bounds, zone, scale_))
                     return true;
-                if (checkBarOverlap && !nonAppTransient && WindowOverlapsBar(bounds, zone))
+                if (checkBarOverlap && !nonAppTransient && WindowOverlapsBar(EffectiveDodgeBounds(window, bounds), zone))
                     return true;
             }
         }
