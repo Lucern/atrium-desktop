@@ -1027,9 +1027,7 @@ TEST(TrayMatchTest, GlyphToneSkipsColoredAppTilesAndKeepsMonochromeGlyphs)
 
     // Pure white monochrome glyph (outline): adapts on light glass.
     const auto whiteGlyph = makeIcon([&](int x, int y, uint8_t* p) {
-        if ((x == 4 || x == 11) && y >= 2 && y <= 13)
-            setBgra(p, 250, 250, 250, 255);
-        else if ((y == 2 || y == 13) && x >= 4 && x <= 11)
+        if ((x == 4 || x == 11 || y == 2 || y == 13) && x >= 4 && x <= 11 && y >= 2 && y <= 13)
             setBgra(p, 250, 250, 250, 255);
     });
     EXPECT_EQ(atrium::tray_detail::GlyphTone(whiteGlyph), 1);
