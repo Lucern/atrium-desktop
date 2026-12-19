@@ -17,6 +17,7 @@
 #pragma once
 
 #include "icon_image.h"
+#include "motion.h"
 #include "pinned_app.h"
 #include "render/music_bars.h"
 #include "shell/displays.h"
@@ -31,6 +32,7 @@
 #include <windows.h>
 
 #include <algorithm>
+#include <cmath>
 #include <functional>
 #include <map>
 #include <memory>
@@ -115,6 +117,110 @@ struct MenuBarVisibility {
     bool fullscreenHide = true;            // never mode: a full-screen app in front steps it aside
     bool dodge = false;                    // also when an ordinary window overlaps the bar
     bool operator==(const MenuBarVisibility&) const = default;
+};
+
+// True when another display occupies any part of the strip directly above `seated`, so rigid
+// above-edge sliding would bleed onto that upper monitor.
+inline bool HasDisplayAbove(const std::vector<DisplayInfo>& displays, HMONITOR current, RECT seated)
+{
+    const LONG height = seated.bottom - seated.top;
+    if (height <= 0)
+        return false;
+    return std::ranges::any_of(displays, [&](const DisplayInfo& d) {
+        return d.monitor != current && d.bounds.left < seated.right && d.bounds.right > seated.left && d.bounds.bottom > seated.top - height &&
+               d.bounds.top < seated.top;
+    });
+}
+
+struct MenuBarSlideFrame {
+    RECT windowRect{};
+    int contentOffsetPx = 0;
+    float contentAlpha = 1.f;
+    bool reserveFullBuffer = false;
+};
+
+// Slide-in / retract state for the menu bar (DESIGN.md §8: Ease Out 240 ms in, faster 160 ms out,
+// interruptible from the current progress).
+struct MenuBarSlideState {
+    static constexpr double kSlideInMs = 240.0;
+    static constexpr double kSlideOutMs = 160.0;
+
+    float value = 0.f;      // 0 = hidden above top edge, 1 = fully shown
+    float startValue = 0.f; // progress when the current transition began
+    double startMs = 0.0;
+    bool retracting = false;
+
+    void BeginShow(double nowMs, bool animate)
+    {
+        retracting = false;
+        if (!animate) {
+            value = startValue = 1.f;
+            startMs = 0.0;
+            return;
+        }
+        startValue = value;
+        startMs = nowMs;
+    }
+
+    void BeginHide(double nowMs)
+    {
+        retracting = true;
+        startValue = value;
+        startMs = nowMs;
+    }
+
+    void ResetHidden()
+    {
+        value = startValue = 0.f;
+        startMs = 0.0;
+        retracting = false;
+    }
+
+    // Advances to `nowMs`. Returns true while animating; sets `finishedHide` once retract reaches 0.
+    bool Step(double nowMs, bool& finishedHide)
+    {
+        finishedHide = false;
+        if (retracting) {
+            const float u = float(std::clamp((nowMs - startMs) / kSlideOutMs, 0.0, 1.0));
+            value = startValue * (1.f - motion::EaseOut(u));
+            if (u >= 1.f || value <= 0.005f) {
+                value = 0.f;
+                finishedHide = true;
+                return false;
+            }
+            return true;
+        }
+        if (value < 0.999f) {
+            const float u = float(std::clamp((nowMs - startMs) / kSlideInMs, 0.0, 1.0));
+            value = startValue + (1.f - startValue) * motion::EaseOut(u);
+            if (u >= 1.f || value >= 0.999f) {
+                value = 1.f;
+                return false;
+            }
+            return true;
+        }
+        value = 1.f;
+        return false;
+    }
+
+    // Computes the HWND rectangle and D2D content offset/opacity for the current slide progress.
+    // Acrylic slides the HWND itself so backdrop and content move as one solid strip (SetWindowRgn
+    // does not clip DWM Acrylic); when another monitor sits directly above, the HWND stays pinned
+    // to `seated.top` and shrinks height while keeping a full-size swap chain. Transparent keeps
+    // the HWND stationary (for backdrop ink sampling) and translates + fades in D2D.
+    MenuBarSlideFrame Frame(RECT seated, bool transparent, bool hasMonitorAbove) const
+    {
+        const int fullH = std::max(1, int(seated.bottom - seated.top));
+        const int offsetPx = int(std::lround(-float(fullH) * (1.f - value)));
+        if (offsetPx >= 0 && value >= 0.999f)
+            return {seated, 0, 1.f, false};
+        if (transparent)
+            return {seated, offsetPx, value, false};
+        if (!hasMonitorAbove)
+            return {RECT{seated.left, seated.top + offsetPx, seated.right, seated.bottom + offsetPx}, 0, 1.f, false};
+        const int visiblePx = std::max(1, fullH + offsetPx);
+        return {RECT{seated.left, seated.top, seated.right, seated.top + visiblePx}, offsetPx, 1.f, true};
+    }
 };
 
 class MenuBar {
@@ -242,7 +348,10 @@ private:
     float PrepareSlot(size_t slot);
     HMONITOR ResolveMonitor(MONITORINFO& mi) const;
     void Place(bool reRegister = false);
+    static constexpr UINT_PTR kFinishHideTimer = 0x4D37;
+    MenuBarSlideFrame CurrentSlideFrame() const;
     void UpdateShown();
+    void FinishHide(bool force = false);
     void UpdateFullscreenStepping();
     void ShowOrRaiseSurface(HWND hwnd, bool wasVisible, bool osVisible);
     void WatchPointer();
@@ -286,6 +395,8 @@ private:
     bool shown_ = false; // on screen (not stepped aside for a full-screen app)
     bool steppedAside_ = false;
     bool revealed_ = false;
+    bool hasMonitorAbove_ = false;
+    MenuBarSlideState slide_;
     HWND shellFullscreenHwnd_ = nullptr;
     EdgeDwellState edgeDwell_;
     ULONGLONG leftAt_ = 0;

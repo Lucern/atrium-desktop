@@ -519,8 +519,30 @@ IconImage MenuBarMask(const IconImage& image)
 
 void MenuBar::Paint(Canvas& c)
 {
+    bool finishedHide = false;
+    if (slide_.Step(c.now, finishedHide))
+        c.Continue();
     const MenuBarStyle look = Look();
-    c.halo = look == MenuBarStyle::Transparent;
+    const bool transparent = look == MenuBarStyle::Transparent;
+    const float w = float(rect_.right - rect_.left) / scale_;
+    if (finishedHide) {
+        if (!transparent && hasMonitorAbove_)
+            ClearBackdrop(); // avoid a 1 px acrylic sliver while waiting for kFinishHideTimer
+        else if (!transparent)
+            surface_.Move(slide_.Frame(rect_, false, false).windowRect, true); // park fully above rect_.top
+        if (HWND hwnd = surface_.Hwnd())
+            SetTimer(hwnd, kFinishHideTimer, 0, nullptr);
+        return;
+    }
+    const MenuBarSlideFrame frame = slide_.Frame(rect_, transparent, hasMonitorAbove_);
+    if (frame.reserveFullBuffer)
+        surface_.ReserveResize(D2D1::SizeF(w, kHeight));
+    else if (slide_.value >= 0.999f)
+        surface_.ReserveResize(D2D1::SizeF());
+    if (on_)
+        surface_.Move(frame.windowRect, true);
+
+    c.halo = transparent;
     if (musicShown_ && musicFeed_ && Shows(L"nowplaying")) { // the bars move while the music plays
         const double dt = musicMs_ > 0 ? c.now - musicMs_ : 0;
         musicMs_ = c.now;
@@ -530,15 +552,17 @@ void MenuBar::Paint(Canvas& c)
         else
             musicMs_ = 0; // settled: the next frame starts afresh (WakeMusic)
     }
-    const float w = float(rect_.right - rect_.left) / scale_;
-    if (look != MenuBarStyle::Transparent) // a hairline under the bar, as macOS draws it
+    const bool groupTransform = frame.contentOffsetPx != 0 || frame.contentAlpha < 0.999f;
+    if (groupTransform)
+        c.BeginGroup(frame.contentAlpha, 1.f, 0.f, 0.f, 0.f, float(frame.contentOffsetPx) / scale_);
+    if (!transparent) // a hairline under the bar, as macOS draws it
         c.Fill(D2D1::RectF(0, kHeight - 0.5f, w, kHeight), 0,
                Rgba(0x000000, look == MenuBarStyle::Light ? design::kInkDivider.dark : design::kInkBorder.light));
     // Use the grid for voting and background correction only. Primitives and one-colour tray
     // bitmaps must both see the same group colour, including during a transition.
     InkField field;
     std::swap(field, c.ink);
-    if (look != MenuBarStyle::Transparent || c.panel) {
+    if (!transparent || c.panel) {
         c.inkDark = look == MenuBarStyle::Light ? 1.f : 0.f;
         field.dark.clear();
         titleInk_.set = statusInk_.set = false;
@@ -547,6 +571,8 @@ void MenuBar::Paint(Canvas& c)
     PaintGroup(c, field, 0, titleCount_, titleInk_);
     c.inkDark = fallback;
     PaintGroup(c, field, titleCount_, items_.size(), statusInk_);
+    if (groupTransform)
+        c.EndGroup();
 }
 
 namespace {

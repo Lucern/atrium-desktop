@@ -1,5 +1,6 @@
 #include "ui/menu_bar.h"
 
+#include "clock.h"
 #include "localization.h"
 #include "log.h"
 #include "posted.h"
@@ -193,12 +194,14 @@ void MenuBar::Apply(bool on, MenuBarStyle style, const std::vector<std::wstring>
     KillTimer(surface_.Hwnd(), kStackTimer);
     KillTimer(surface_.Hwnd(), kPointerTimer);
     KillTimer(surface_.Hwnd(), kNetTimer);
+    KillTimer(surface_.Hwnd(), kFinishHideTimer);
     if (GetCapture() == surface_.Hwnd())
         ReleaseCapture();
     HideHoverTip();
     if (onTrayHover)
         onTrayHover(nullptr, {});
     steppedAside_ = revealed_ = false;
+    slide_.ResetHidden();
     edgeDwell_.Reset();
     leftAt_ = 0;
     hover_ = pressed_ = -1;
@@ -446,10 +449,10 @@ void MenuBar::Place(bool reRegister)
     HMONITOR monitor = ResolveMonitor(mi);
     if (!monitor) {
         monitor_ = nullptr;
-        ClearBackdrop();
-        UpdateAppBar(false);
-        surface_.Hide(false);
+        hasMonitorAbove_ = false;
         shown_ = false;
+        FinishHide(true);
+        UpdateAppBar(false);
         return;
     }
     const HMONITOR prevMonitor = monitor_;
@@ -457,6 +460,7 @@ void MenuBar::Place(bool reRegister)
     monitor_ = monitor;
     scale_ = PopupScale(mi.rcMonitor);
     rect_ = RECT{mi.rcMonitor.left, mi.rcMonitor.top, mi.rcMonitor.right, mi.rcMonitor.top + LONG(std::lround(kHeight * scale_))};
+    hasMonitorAbove_ = HasDisplayAbove(ConnectedDisplays(), monitor_, rect_);
     if (scale_ != prevScale && !apps_.empty()) {
         for (auto& cache : slotBitmapCache_)
             cache = {};
@@ -547,11 +551,17 @@ void MenuBar::UpdateFullscreenStepping()
     }
 }
 
+MenuBarSlideFrame MenuBar::CurrentSlideFrame() const { return slide_.Frame(rect_, Look() == MenuBarStyle::Transparent, hasMonitorAbove_); }
+
 void MenuBar::ShowOrRaiseSurface(HWND hwnd, bool wasVisible, bool osVisible)
 {
+    const MenuBarSlideFrame frame = CurrentSlideFrame();
+    if (frame.reserveFullBuffer)
+        surface_.ReserveResize(D2D1::SizeF(float(rect_.right - rect_.left) / scale_, kHeight));
+    const RECT target = frame.windowRect;
     const CoverScan scan = ScanCoverAbove(!wasVisible || !osVisible);
     if (wasVisible && osVisible) {
-        surface_.Move(rect_, true);
+        surface_.Move(target, true);
         if ((revealed_ || (GetWindowLongPtrW(hwnd, GWL_EXSTYLE) & WS_EX_TOPMOST) == 0) && !scan.protectedAbove)
             surface_.RaiseTopmost();
         return;
@@ -561,12 +571,28 @@ void MenuBar::ShowOrRaiseSurface(HWND hwnd, bool wasVisible, bool osVisible)
     if (scan.lowestProtected)
         SetWindowPos(hwnd, scan.lowestProtected, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER);
     if (wasVisible) {
-        surface_.Move(rect_, scan.protectedAbove);
+        surface_.Move(target, scan.protectedAbove);
         if (!scan.protectedAbove)
             surface_.RaiseTopmost();
     } else {
-        surface_.Show(rect_, false, POINT{(rect_.left + rect_.right) / 2, rect_.top}, false, !scan.protectedAbove);
+        surface_.Show(target, false, POINT{(rect_.left + rect_.right) / 2, rect_.top}, false, !scan.protectedAbove);
     }
+}
+
+void MenuBar::FinishHide(bool force)
+{
+    if (HWND hwnd = surface_.Hwnd())
+        KillTimer(hwnd, kFinishHideTimer);
+    if (!force && (shown_ || !slide_.retracting))
+        return;
+    slide_.ResetHidden();
+    ClearBackdrop();
+    surface_.ReserveResize(D2D1::SizeF());
+    surface_.Hide(false);
+    if (on_)
+        surface_.SetRegion({});
+    else
+        surface_.SetRegionNone();
 }
 
 void MenuBar::UpdateShown()
@@ -575,7 +601,7 @@ void MenuBar::UpdateShown()
     const bool want = on_ && monitor_ && (!steppedAside_ || revealed_);
     const HWND hwnd = surface_.Hwnd();
     const bool osVisible = hwnd && IsWindowVisible(hwnd) && !IsIconic(hwnd);
-    if (want == shown_ && want == surface_.Visible() && (!want || osVisible))
+    if (want == shown_ && (!want ? (!surface_.Visible() || slide_.retracting) : (surface_.Visible() && osVisible && !slide_.retracting)))
         return;
     shown_ = want;
     if (!want) {
@@ -586,8 +612,16 @@ void MenuBar::UpdateShown()
             onTrayHover(nullptr, {});
         hover_ = pressed_ = -1;
         tracking_ = false;
-        ClearBackdrop();
-        surface_.Hide(false);
+        if (!surface_.Visible()) {
+            FinishHide(true);
+            return;
+        }
+        if (slide_.retracting)
+            return;
+        slide_.BeginHide(ClockMs());
+        if (hwnd)
+            SetTimer(hwnd, kFinishHideTimer, UINT(MenuBarSlideState::kSlideOutMs) + 80, nullptr);
+        surface_.Invalidate();
         HWND fg = GetForegroundWindow();
         HWND root = fg ? GetAncestor(fg, GA_ROOT) : nullptr;
         wchar_t cls[64] = {};
@@ -595,6 +629,17 @@ void MenuBar::UpdateShown()
             GetClassNameW(root, cls, 64);
         Log(L"menubar: steps aside (autoHide=%s; shell=%p fg=%p cls=%s)", visibility_.autoHide.c_str(), shellFullscreenHwnd_, root, cls);
         return;
+    }
+    if (hwnd)
+        KillTimer(hwnd, kFinishHideTimer);
+    const bool wasHidden = !surface_.Visible();
+    const bool animateIn = wasHidden || slide_.retracting;
+    if (animateIn) {
+        if (wasHidden)
+            slide_.ResetHidden();
+        slide_.BeginShow(ClockMs(), true);
+    } else if (slide_.value < 0.999f) {
+        slide_.BeginShow(ClockMs(), false);
     }
     ShowOrRaiseSurface(hwnd, surface_.Visible(), osVisible);
     ApplyBackdrop();
@@ -763,8 +808,12 @@ void MenuBar::GuardStacking()
 void MenuBar::ReleaseAppBar()
 {
     on_ = false;
-    if (HWND hwnd = surface_.Hwnd())
+    shown_ = false;
+    if (HWND hwnd = surface_.Hwnd()) {
         KillTimer(hwnd, kStackTimer);
+        KillTimer(hwnd, kFinishHideTimer);
+    }
+    slide_.ResetHidden();
     if (appBar_.Active())
         appBar_.Release(surface_.Hwnd(), kRemoveRetryTimer, kRemoveRetryMs, true);
 }
@@ -984,11 +1033,17 @@ bool MenuBar::TimerMessage(WPARAM w)
             KillTimer(surface_.Hwnd(), kRemoveRetryTimer);
         return true;
     }
+    if (w == kFinishHideTimer) {
+        FinishHide();
+        return true;
+    }
     return false;
 }
 
 bool MenuBar::MouseMessage(UINT m, POINT pt)
 {
+    if (slide_.retracting)
+        return false;
     switch (m) {
     case WM_MOUSEMOVE: {
         if (!tracking_) {

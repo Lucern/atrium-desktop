@@ -406,4 +406,115 @@ TEST(MenuBarInkTest, ReversingStatusFadeKeepsCurrentValueWithoutChangingPanelTim
     EXPECT_TRUE(panel.Moving(60 + kStatusInkFadeMs));
 }
 
+TEST(MenuBarSlideTest, EaseOutSlideInFasterRetractAndInterruptibleMidFlight)
+{
+    MenuBarSlideState slide;
+    bool finishedHide = false;
+    const RECT seated{0, 0, 1920, 40};
+
+    // Slide in: 0 -> 1 over 240 ms with cubic Ease Out (front-loaded progress).
+    slide.BeginShow(100.0, true);
+    EXPECT_TRUE(slide.Step(100.0, finishedHide));
+    EXPECT_FALSE(finishedHide);
+    EXPECT_FLOAT_EQ(slide.value, 0.f);
+    {
+        // Acrylic with no monitor above: rigid HWND parked fully above seated.top, content locked.
+        const auto acrylic = slide.Frame(seated, false, false);
+        EXPECT_EQ(acrylic.windowRect.top, -40);
+        EXPECT_EQ(acrylic.windowRect.bottom, 0);
+        EXPECT_EQ(acrylic.contentOffsetPx, 0);
+        EXPECT_FLOAT_EQ(acrylic.contentAlpha, 1.f);
+        EXPECT_FALSE(acrylic.reserveFullBuffer);
+
+        // Acrylic with a stacked monitor above: stays pinned to seated.top so it never bleeds upward.
+        const auto stacked = slide.Frame(seated, false, true);
+        EXPECT_EQ(stacked.windowRect.top, 0);
+        EXPECT_EQ(stacked.windowRect.bottom, 1);
+        EXPECT_EQ(stacked.contentOffsetPx, -40);
+        EXPECT_FLOAT_EQ(stacked.contentAlpha, 1.f);
+        EXPECT_TRUE(stacked.reserveFullBuffer);
+
+        // Transparent: HWND stays seated for backdrop ink sampling, content slides + fades in D2D.
+        const auto transparent = slide.Frame(seated, true, false);
+        EXPECT_EQ(transparent.windowRect.top, 0);
+        EXPECT_EQ(transparent.windowRect.bottom, 40);
+        EXPECT_EQ(transparent.contentOffsetPx, -40);
+        EXPECT_FLOAT_EQ(transparent.contentAlpha, 0.f);
+        EXPECT_FALSE(transparent.reserveFullBuffer);
+    }
+
+    EXPECT_TRUE(slide.Step(220.0, finishedHide)); // halfway in time: EaseOut(0.5) = 0.875 -> -5 px
+    EXPECT_FALSE(finishedHide);
+    EXPECT_NEAR(slide.value, 0.875f, 1e-4f);
+    {
+        const auto acrylic = slide.Frame(seated, false, false);
+        EXPECT_EQ(acrylic.windowRect.top, -5);
+        EXPECT_EQ(acrylic.windowRect.bottom, 35);
+        EXPECT_EQ(acrylic.contentOffsetPx, 0);
+        EXPECT_FLOAT_EQ(acrylic.contentAlpha, 1.f);
+
+        const auto stacked = slide.Frame(seated, false, true);
+        EXPECT_EQ(stacked.windowRect.top, 0);
+        EXPECT_EQ(stacked.windowRect.bottom, 35);
+        EXPECT_EQ(stacked.contentOffsetPx, -5);
+    }
+
+    EXPECT_FALSE(slide.Step(340.0, finishedHide));
+    EXPECT_FALSE(finishedHide);
+    EXPECT_FLOAT_EQ(slide.value, 1.f);
+    {
+        const auto settled = slide.Frame(seated, false, true);
+        EXPECT_EQ(settled.windowRect.top, 0);
+        EXPECT_EQ(settled.windowRect.bottom, 40);
+        EXPECT_EQ(settled.contentOffsetPx, 0);
+        EXPECT_FLOAT_EQ(settled.contentAlpha, 1.f);
+        EXPECT_FALSE(settled.reserveFullBuffer);
+    }
+
+    // Retract: faster 160 ms Ease Out; interrupt mid-flight and reverse continuously without jumping.
+    slide.BeginHide(500.0);
+    EXPECT_TRUE(slide.Step(540.0, finishedHide)); // u = 0.25 -> 1 - EaseOut(0.25) = 0.421875
+    EXPECT_FALSE(finishedHide);
+    const float midRetract = slide.value;
+    EXPECT_NEAR(midRetract, 0.421875f, 1e-4f);
+
+    slide.BeginShow(540.0, true);
+    EXPECT_TRUE(slide.Step(540.0, finishedHide));
+    EXPECT_FLOAT_EQ(slide.value, midRetract); // continuous position at reversal
+    EXPECT_TRUE(slide.Step(660.0, finishedHide));
+    EXPECT_GT(slide.value, midRetract);
+    EXPECT_FALSE(slide.Step(780.0, finishedHide));
+    EXPECT_FLOAT_EQ(slide.value, 1.f);
+
+    // Full retract completes and signals finishedHide.
+    slide.BeginHide(1000.0);
+    EXPECT_FALSE(slide.Step(1160.0, finishedHide));
+    EXPECT_TRUE(finishedHide);
+    EXPECT_FLOAT_EQ(slide.value, 0.f);
+}
+
+TEST(MenuBarSlideTest, HasDisplayAboveDetectsOnlyStackedUpperMonitors)
+{
+    auto* primary = reinterpret_cast<HMONITOR>(static_cast<uintptr_t>(1));
+    auto* side = reinterpret_cast<HMONITOR>(static_cast<uintptr_t>(2));
+    auto* upper = reinterpret_cast<HMONITOR>(static_cast<uintptr_t>(3));
+    const RECT seated{0, 0, 1920, 40};
+
+    DisplayInfo dPrimary{};
+    dPrimary.monitor = primary;
+    dPrimary.bounds = RECT{0, 0, 1920, 1080};
+
+    DisplayInfo dSide{};
+    dSide.monitor = side;
+    dSide.bounds = RECT{1920, 0, 3840, 1080};
+
+    DisplayInfo dUpper{};
+    dUpper.monitor = upper;
+    dUpper.bounds = RECT{0, -1080, 1920, 0};
+
+    EXPECT_FALSE(HasDisplayAbove({dPrimary}, primary, seated));
+    EXPECT_FALSE(HasDisplayAbove({dPrimary, dSide}, primary, seated));
+    EXPECT_TRUE(HasDisplayAbove({dPrimary, dUpper}, primary, seated));
+}
+
 } // namespace atrium

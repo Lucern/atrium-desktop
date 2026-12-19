@@ -48,12 +48,12 @@
 | `barReserve` | bool | | true | 仅常驻（`autoHide` 为 `never`）时：为窗口留出位置，栏占住屏幕边缘的一条（应用栏），最大化的窗口停在它前面；关闭时最大化窗口铺满全屏，栏浮在窗口上方 |
 | `barFullscreenHide` | bool | | true | 仅常驻时：全屏应用（全屏视频、F11）在前时栏让开，退出全屏后回来；最大化的窗口不算全屏。全屏游戏无论如何都会让开 |
 | `desktopIconsAvoid` | bool | | false | 桌面图标避让任务栏：位于任务栏可能占到的范围（离屏幕边缘 `margin` + `height` + `margin`；`autoWidth` 开着时为整条边，关着时为居中的固定宽度）里的桌面图标，连同桌面顺序（逐列、从上到下）在它之后的图标，依次移到之后最近的空格子，仍对齐桌面网格；之前的图标和后面不受影响的图标不动。没有图标在这个范围里就什么也不做。桌面新增文件时和每隔几秒检查一次；栏所在的显示器按 `dockDisplayMode` 定（`all` 与 `follow` 为全部显示器）。桌面开着“自动排列图标”时，Atrium 关掉桌面的自动排列、代为排列：按桌面的排序逐列紧排，跳过这个范围（桌面新增或删除文件、设置变化时先让桌面排序一次再排）；关闭此项或 Atrium 退出时把自动排列还给桌面（数据目录里的 `desktop-icons-arranging` 标记保证异常退出后下次启动也会还回）。没开自动排列时关闭此项后图标留在原处 |
-| `autoHide` | string | `never` / `fullscreen` / `always` | `fullscreen` | 栏的显示方式：常驻、全屏时隐藏（有最大化、全屏或分屏铺满屏幕的窗口时滑出屏幕，前面再开小窗口也不出来）、一直隐藏。隐藏时，指针移到栏下方的屏幕底边栏就出现，离开后收回 |
+| `autoHide` | string | `never` / `fullscreen` / `always` | `fullscreen` | 栏的显示方式：常驻、全屏时隐藏（有最大化、全屏或分屏铺满屏幕的窗口时滑出屏幕，前面再开小窗口也不出来）、自动隐藏。隐藏时，指针移到栏下方的屏幕底边栏就出现，离开后收回 |
 | `barEdge` | string | `bottom` / `top` / `left` / `right` | `bottom` | 栏停靠的屏幕边缘：底部、顶部、左侧或右侧；其他值视为 `bottom` |
 | `statusStyle` | string | `ring` / `icons` | `ring` | 状态栏的样子：Wi-Fi 外面一圈电量或音量的圆环；或者像 Windows 任务栏那样并排的网络、音量、电池三个图标（自绘，跟随字色）。点按都打开控制中心 |
 | `menuBar` | bool | | false | 主显示器顶部的菜单栏（仿 macOS）：左侧是 Atrium，点击打开设置中心（对应 macOS 的苹果菜单位置）；右侧是 `menuBarItems` 选中的项目，图标统一用菜单栏的单色。何时让开见 `menuBarAutoHide` |
-| `menuBarAutoHide` | string | `never` / `fullscreen` / `always` | `never` | 菜单栏的显示方式（与任务栏的 `autoHide` 同构）：常驻（占住屏幕顶部一条，最大化的窗口停在它下面，全屏应用在前时让开，见 `menuBarFullscreenHide`）、全屏时隐藏（本显示器有最大化、分屏铺满或全屏的窗口时让开，退出后回来，不为窗口留位置）、一直隐藏（指针碰屏幕顶边再滑出来）。其他值视为 `never` |
-| `menuBarDodge` | bool | | false | 仅常驻或全屏时隐藏：有普通窗口盖住菜单栏的条时也让开，指针碰屏幕顶边唤出；一直隐藏下无效 |
+| `menuBarAutoHide` | string | `never` / `fullscreen` / `always` | `never` | 菜单栏的显示方式（与任务栏的 `autoHide` 同构）：常驻（占住屏幕顶部一条，最大化的窗口停在它下面，全屏应用在前时让开，见 `menuBarFullscreenHide`）、全屏时隐藏（本显示器有最大化、分屏铺满或全屏的窗口时让开，退出后回来，不为窗口留位置）、自动隐藏（指针碰屏幕顶边再滑出来）。其他值视为 `never` |
+| `menuBarDodge` | bool | | false | 仅常驻或全屏时隐藏：有普通窗口盖住菜单栏的条时也让开，指针碰屏幕顶边唤出；自动隐藏下无效 |
 | `menuBarFullscreenHide` | bool | | true | 仅常驻（`menuBarAutoHide` 为 `never`）时：全屏应用（全屏视频、F11）在前时菜单栏让开，退出全屏后回来；最大化的窗口不算全屏。游戏与独占全屏无论如何都会让开 |
 | `menuBarApps` | object[] | 与 `pins` 的项相同 | `[]` | 固定在菜单栏上的应用，排在右侧项目的左边，点击打开（已在运行就切到它的窗口）；在设置中心用启动台挑选；最多 16 个，没有 `path` 和 `aumid` 的项丢弃 |
 | `menuBarStyle` | string | `light` / `dark` / `transparent` / `system` | `light` | 菜单栏的样子：浅色、深色（系统亚克力模糊加对应底色）、透明（无底色，白字带光晕）、跟随系统（按 Windows 的深浅色模式在浅色和深色之间切换，系统切换时随之变化）；文字和系统控件随样式调整。其他值视为 `light` |
