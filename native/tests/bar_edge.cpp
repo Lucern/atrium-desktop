@@ -538,6 +538,13 @@ TEST(BarEdgeTest, VisualItemEquality)
     TaskItem closedWindows = a;
     closedWindows.windows.clear();
     EXPECT_FALSE(AreBarItemListsVisuallyEqual({a}, {closedWindows}));
+
+    TaskItem pinnedRunning = a;
+    pinnedRunning.windows.clear();
+    pinnedRunning.running = true;
+    TaskItem pinnedStopped = pinnedRunning;
+    pinnedStopped.running = false;
+    EXPECT_FALSE(AreBarItemListsVisuallyEqual({pinnedRunning}, {pinnedStopped})) << "a running dot change requires relayout";
 }
 
 TEST(BarEdgeTest, ClampZoomedDodgeBoundsHandlesOverhangAndMultiMonitorBleed)
