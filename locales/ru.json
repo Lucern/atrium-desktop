@@ -365,6 +365,8 @@
   "Reads the chat list in WeChat's window; cards appear for new unread messages. Muted chats are ignored.": "Читает список чатов в окне WeChat; карточки появляются для новых непрочитанных сообщений. Беззвучные чаты игнорируются.",
   "Reads the text of Feishu popups and shows it as a card; clicking the card opens Feishu.": "Читает текст всплывающих окон Feishu и показывает его карточкой; нажатие на карточку открывает Feishu.",
   "After pinned apps, other running apps appear with a small dot below.": "После закреплённых приложений показываются другие запущенные приложения — с маленькой точкой внизу.",
+  "Combine an app's windows": "Объединять окна приложения",
+  "Off: each window of an app has its own icon on the taskbar.": "Если выключено, у каждого окна приложения свой значок на панели задач.",
   "At the right end of the bar, using the system's time and date format.": "У правого края панели, в системном формате времени и даты.",
   "On, the taskbars on other displays hide the tray, status ring, clock and notifications.": "Если включено, на панелях других дисплеев скрываются область уведомлений, кольцо состояния, часы и уведомления.",
   "Turns on Windows' Do Not Disturb; notifications still appear as Atrium cards. Restored when turned off or Atrium quits.": "Включает режим «Не беспокоить» в Windows; уведомления по-прежнему показываются карточками Atrium. Восстанавливается при выключении или выходе из Atrium.",

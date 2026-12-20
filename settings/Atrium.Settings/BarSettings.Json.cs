@@ -46,6 +46,7 @@ internal sealed partial class BarSettings
             ["showDesktop"] = ShowDesktop,
             ["autoWidth"] = AutoWidth,
             ["showRunning"] = ShowRunning,
+            ["barCombine"] = BarCombine,
             ["launchpad"] = Launchpad,
             ["showLaunchpad"] = ShowLaunchpad,
             ["launchpadMaterial"] = LaunchpadMaterial,
@@ -315,6 +316,7 @@ internal sealed partial class BarSettings
         s.ShowDesktop = Flag("showDesktop", f.ShowDesktop);
         s.AutoWidth = Flag("autoWidth", f.AutoWidth);
         s.ShowRunning = Flag("showRunning", f.ShowRunning);
+        s.BarCombine = Flag("barCombine", f.BarCombine);
         s.NotifyTimeout = Math.Clamp(Num("notifyTimeout", f.NotifyTimeout), 3, 30);
         s.NotifyAlways = Flag("notifyAlways", f.NotifyAlways);
         s.NotifyHideBody = Flag("notifyHideBody", f.NotifyHideBody);

@@ -6,6 +6,7 @@
 #include "render/ui_font.h"
 #include "shell/shell_taskbar.h"
 #include "shell/task_rules.h"
+#include "shell/task_split.h"
 #include "ui/surface.h"
 
 #include <shellapi.h>
@@ -447,8 +448,8 @@ void Bar::BeginDrag(POINT pt)
     for (int i = 0; i < int(scene_.items.size()); ++i)
         if (scene_.items[size_t(i)].key == pressed_)
             from = i;
-    if (from < 0)
-        return;
+    if (from < 0 || WindowOfKey(pressed_))
+        return; // a window's own icon follows its app's, it is not moved on its own
     const auto& plate = scene_.items[size_t(from)].plate;
     if (input_)
         KillTimer(input_, kTouchHoldTimer);

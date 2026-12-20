@@ -140,6 +140,7 @@ struct TaskModel::Impl {
     void EnqueuePendingClose(HWND window, DWORD pid, bool wasVisible, bool wasIconic);
     void ProcessPendingCloses();
     void Activate(const std::wstring& key, HMONITOR monitor);
+    void Toggle(HWND w, bool inFront); // one window: to the front, or down when it is there
     void FinishExplorerLaunch();
     std::vector<AppProcessIdentity> TerminationTargets(const std::wstring& key) const;
     std::wstring PinTarget(const std::wstring& key) const;

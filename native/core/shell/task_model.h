@@ -35,6 +35,7 @@ struct TaskItem {
     uint64_t iconVersion = 0;  // changes when the icon should be fetched again
     bool multipleWindows = false;
     uint32_t pid = 0;
+    std::vector<HWND> flashing; // those of `windows` that flash
 };
 
 bool AllowsMultipleWindows(const PinnedApp& app);
@@ -91,6 +92,8 @@ public:
     // End the entire application, including tray processes and child helpers.
     bool CanTerminate(const std::wstring& key) const;
     void Terminate(const std::wstring& key);
+    // A window's own icon (barCombine off): as Activate for an app with that one window.
+    void ToggleWindow(HWND window);
     // One window of a group (the window previews): restore and bring it to the front, or close it.
     static void ActivateWindow(HWND window);
     // Same, without invoking the UI-thread restore animation (safe from StageManager's worker).

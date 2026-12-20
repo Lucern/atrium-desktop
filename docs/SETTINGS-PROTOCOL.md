@@ -71,6 +71,7 @@
 | `nearLeave` | number | 2–200 | 48 | 触发区：已响应后指针退到多远（DIP）才收回；与 `nearEnter` 各自独立，可以小于它 |
 | `autoWidth` | bool | | true | 宽度随内容伸缩，最大不超过所在屏幕的工作区宽度；关闭时固定为 `width` |
 | `showRunning` | bool | | true | 显示未固定但正在运行的应用 |
+| `barCombine` | bool | | true | 同一应用的窗口合并为一个图标；关闭时每个窗口各占一个图标，紧跟在应用的第一个窗口之后 |
 | `launchpad` | bool | | true | 启动台（仿 macOS Launchpad）：分屏展示所有应用与分组；关闭时任务栏入口与快捷键均停用，保留各自偏好 |
 | `showLaunchpad` | bool | | true | 在任务栏显示启动台入口（开始徽标旁）。`launchpad` 总开关关闭时，任务栏入口和快捷键均停用，保留各自偏好 |
 | `launchpadMaterial` | string | `bar` / `tint` | `bar` | 启动台的样子：玻璃（`materialLaunchpad`，没有时为全局材质），或同一块玻璃上加一层黑色蒙版（原色） |

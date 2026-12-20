@@ -15,6 +15,7 @@
 #include "shell/shell_icon.h"
 #include "shell/shell_launch.h"
 #include "shell/shell_verbs.h"
+#include "shell/task_split.h"
 #include "ui/stage_host.h"
 #include "win32_path.h"
 
@@ -416,12 +417,13 @@ std::vector<MenuEntry> BuildAppMenuEntries(const AppMenuEnv& env, const AppMenuT
 
 AppMenuTarget MenuTargetOf(TaskModel& tasks, const TaskItem& item)
 {
-    AppMenuTarget t{item.key, item.name, item.pinned, item.multipleWindows, tasks.CanTerminate(item.key), item.pinIndex, item.windows};
-    t.pin = tasks.PinFor(item.key);
-    t.pinTarget = tasks.PinTarget(item.key);
-    t.location = tasks.FileLocation(item.key);
-    t.launch = [&tasks, key = item.key] { tasks.Launch(key); };
-    t.launchNew = [&tasks, key = item.key] { tasks.Launch(key, true); };
+    const std::wstring key = AppKeyOf(item.key); // a window's own icon: its app, with that one window
+    AppMenuTarget t{key, item.name, item.pinned, item.multipleWindows, tasks.CanTerminate(key), item.pinIndex, item.windows};
+    t.pin = tasks.PinFor(key);
+    t.pinTarget = tasks.PinTarget(key);
+    t.location = tasks.FileLocation(key);
+    t.launch = [&tasks, key] { tasks.Launch(key); };
+    t.launchNew = [&tasks, key] { tasks.Launch(key, true); };
     return t;
 }
 
@@ -637,13 +639,13 @@ void ShowOverflowAppsMenu(const AppMenuEnv& env, const std::vector<std::wstring>
         std::wstring name = it != items.end() ? it->name : keys[i];
         if (it != items.end() && !it->windows.empty())
             name += it->windows.size() > 1 ? L"  \u00B7 " + std::to_wstring(it->windows.size()) : L"  \u00B7";
-        entries.push_back({name, int(1000 + i), false, false, false, env.tasks->Icon(keys[i], px)});
+        entries.push_back({name, int(1000 + i), false, false, false, env.tasks->Icon(AppKeyOf(keys[i]), px)});
     }
     env.menu->Open(
         std::move(entries), PopupAnchor(env.activeBar().BarRect(), anchor), BarMenuPlace(env.activeBar(), true),
         [env, keys](int cmd) {
             if (cmd >= 1000 && cmd < 1000 + int(keys.size()))
-                env.tasks->Activate(keys[size_t(cmd - 1000)], env.activeBar().TaskMonitor());
+                env.activeBar().onActivate(keys[size_t(cmd - 1000)]);
         },
         [] { overflowClosedAt = GetTickCount64(); });
 }
@@ -661,7 +663,7 @@ void ReorderBarTask(const AppMenuEnv& env, const std::wstring& key, int to)
     const int pinnedLeft = int(std::count_if(items.begin(), items.end(), [](const TaskItem& t) { return t.pinned; }));
     const int runningBeforeCount = [&] {
         const int clampedTo = std::max(to, pinnedLeft);
-        const std::wstring before = clampedTo < int(items.size()) ? items[size_t(clampedTo)].key : L"";
+        const std::wstring before = clampedTo < int(items.size()) ? AppKeyOf(items[size_t(clampedTo)].key) : L"";
         int running = 0;
         if (env.tasks) {
             for (const TaskItem& item : env.tasks->Snapshot()) {

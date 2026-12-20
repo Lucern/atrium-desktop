@@ -572,6 +572,7 @@ Convert screen resolution to logical width W = horizontal pixels / scale factor,
 - **Name bubble:** the control library's tooltip, with a 4 tail pointing at the icon, 8 from the icon; appears after 450 ms hover.
 - **Badges:** App unread counts use the control library's count badge (Red); the notifications entry uses Accent; height = max(16, icon × 0.44).
 - **Running indicator:** Dot beneath the icon, diameter 4.6 for the active window and 3.8 for others (Text and Faint); white when requesting attention.
+- **Uncombined windows** (optional): each window of an app has its own icon, after the app's first icon in the order the windows appeared; a pinned app's first window takes its pinned place. A click brings that window forward (minimizes it when it is already in front), the preview shows only that window, and the tooltip is the window's title; the context menu is the app's, and Close Window closes only that one. Attention lights only that window's icon; the unread badge stays on the first icon. Only an app's first icon can be dragged; its other windows follow.
 - **Hover:** Plate and magnification follow the control library's state rates (20/s in, 11/s out).
 
 #### Status Entry

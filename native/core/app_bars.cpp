@@ -27,6 +27,7 @@
 #include "shell/shell_launch.h"
 #include "shell/system_chrome.h"
 #include "shell/task_model.h"
+#include "shell/task_split.h"
 #include "shell/tray_model.h"
 #include "shell/update_checker.h"
 #include "shell/wechat_source.h"
@@ -445,6 +446,7 @@ void ApplyEffectiveSettings(Settings s, bool refreshDisplays)
     ApplyImeSettings(s);
     ApplyMoonriseSettings(s);
     const bool badgesChanged = g_app.displaySettings.barBadges != s.barBadges;
+    const bool combineChanged = g_app.displaySettings.barCombine != s.barCombine;
     g_app.desktopDisplay = s.desktopDisplay;
     g_app.displaySettings = s;
     Theme::SetGlass(s.tint, s.transparency);
@@ -462,6 +464,10 @@ void ApplyEffectiveSettings(Settings s, bool refreshDisplays)
     g_app.tasks->SetShowRunning(s.showRunning);
     ApplyDesktopAndSystemSettings(s);
     SyncDisplayBars(s, refreshDisplays);
+    if (combineChanged && g_app.tasks && g_app.bar) {
+        const std::vector<TaskItem> items = BarItems();
+        ForBars([&](Bar& bar) { bar.SetItems(items); });
+    }
     if (g_app.barOn != s.bar) {
         g_app.barOn = s.bar;
         if (!s.bar)
@@ -643,6 +649,28 @@ void CloseBarPopups()
         g_app.notes->ToggleCenter();
 }
 
+namespace {
+
+// The window an item of the bar stands for when each window has its own icon (barCombine off).
+HWND OwnWindow(const Bar& bar, const std::wstring& key)
+{
+    if (g_app.displaySettings.barCombine)
+        return nullptr;
+    const auto& items = bar.Items();
+    const auto it = std::ranges::find_if(items, [&](const TaskItem& t) { return t.key == key; });
+    return it != items.end() && it->windows.size() == 1 ? it->windows[0] : nullptr;
+}
+
+void ActivateBarItem(Bar& bar, const std::wstring& key)
+{
+    if (HWND w = OwnWindow(bar, key))
+        g_app.tasks->ToggleWindow(w);
+    else
+        g_app.tasks->Activate(key, bar.TaskMonitor());
+}
+
+} // namespace
+
 void ConfigureBar(Bar& bar)
 {
     bar.onInteract = [&bar] {
@@ -653,15 +681,15 @@ void ConfigureBar(Bar& bar)
         g_app.switchedBarAt = GetTickCount64();
         g_app.notes->PanelsChanged();
     };
-    bar.iconProvider = [](const std::wstring& key, int px) { return g_app.tasks->Icon(key, px); };
-    bar.onActivate = [&bar](const std::wstring& key) { g_app.tasks->Activate(key, bar.TaskMonitor()); };
-    bar.onAttentionRise = [&bar](const std::wstring& key) { AnnounceMoonrise(bar, key); };
+    bar.iconProvider = [](const std::wstring& key, int px) { return g_app.tasks->Icon(AppKeyOf(key), px); };
+    bar.onActivate = [&bar](const std::wstring& key) { ActivateBarItem(bar, key); };
+    bar.onAttentionRise = [&bar](const std::wstring& key) { AnnounceMoonrise(bar, AppKeyOf(key)); };
     bar.onShown = [&bar] {
         if (g_app.moonrise)
             g_app.moonrise->CancelFor(bar);
     };
-    bar.onLaunch = [](const std::wstring& key) { g_app.tasks->Launch(key); };
-    bar.audioTargets = [](const std::wstring& key) { return g_app.tasks->AudioTargets(key); };
+    bar.onLaunch = [](const std::wstring& key) { g_app.tasks->Launch(AppKeyOf(key)); };
+    bar.audioTargets = [](const std::wstring& key) { return g_app.tasks->AudioTargets(AppKeyOf(key)); };
     bar.onAppAudioChanged = [] {
         if (g_app.control)
             g_app.control->AudioChanged();
@@ -685,12 +713,17 @@ void ConfigureBar(Bar& bar)
         AdjustVolume(2 * notches);
         UpdateStatus();
     };
-    bar.onFileDragHover = [](const std::wstring& key) { g_app.tasks->Show(key); };
-    bar.canOpenFiles = [](const std::wstring& key) { return g_app.tasks->CanOpenFiles(key); };
-    bar.onDropFiles = [](const std::wstring& key, const std::vector<std::wstring>& files) { g_app.tasks->OpenFiles(key, files); };
+    bar.onFileDragHover = [&bar](const std::wstring& key) {
+        if (HWND w = OwnWindow(bar, key))
+            TaskModel::ActivateWindow(w);
+        else
+            g_app.tasks->Show(key);
+    };
+    bar.canOpenFiles = [](const std::wstring& key) { return g_app.tasks->CanOpenFiles(AppKeyOf(key)); };
+    bar.onDropFiles = [](const std::wstring& key, const std::vector<std::wstring>& files) { g_app.tasks->OpenFiles(AppKeyOf(key), files); };
     bar.onContextMenu = ShowMenu;
     bar.onPreview = [&bar](const std::wstring& key, const std::vector<HWND>& windows, POINT anchor) {
-        g_app.preview->Show(key, windows, anchor, bar.BarRect(), g_app.tasks->Icon(key, 64));
+        g_app.preview->Show(key, windows, anchor, bar.BarRect(), g_app.tasks->Icon(AppKeyOf(key), 64));
     };
     bar.onPreviewLeave = [&bar] {
         if (g_app.activeBar == &bar)
@@ -891,6 +924,21 @@ void ApplyAllBarBadges(std::vector<TaskItem>& items, const std::vector<FlashingT
     }
 }
 
+// Each window its own icon, in the order the windows came (barCombine off).
+std::vector<TaskItem> SplitBarWindows(const std::vector<TaskItem>& items)
+{
+    static std::unordered_map<HWND, uint64_t> seen;
+    static uint64_t next = 0;
+    std::erase_if(seen, [](const auto& kv) { return !IsWindow(kv.first); });
+    return SplitTaskWindows(
+        items, [](HWND w) { return seen.try_emplace(w, ++next).first->second; },
+        [](HWND w) {
+            wchar_t text[256] = {};
+            InternalGetWindowText(w, text, ARRAYSIZE(text)); // never sends WM_GETTEXT: a hung window cannot block
+            return std::wstring(text);
+        });
+}
+
 } // namespace
 
 // The bar's items, lit for attention also where an app's tray icon flashes (QQ and WeChat flash
@@ -907,10 +955,11 @@ std::vector<TaskItem> BarItems(const std::vector<TaskItem>* allTasks)
         (wechatUnread > 0 || std::ranges::any_of(std::array{Messenger::WeChat, Messenger::QQ, Messenger::Feishu, Messenger::WeCom, Messenger::DingTalk},
                                                  [](Messenger m) { return g_app.messengerBadges.Count(m) > 0; }));
     const bool anyAppBadges = badgesOn && g_app.appBadges.Any();
-    if (flashing.empty() && !anyMessengerBadges && !anyAppBadges)
+    if (!flashing.empty() || anyMessengerBadges || anyAppBadges)
+        ApplyAllBarBadges(items, flashing, badgesOn, wechatLive, wechatUnread, anyAppBadges);
+    if (g_app.displaySettings.barCombine)
         return items;
-    ApplyAllBarBadges(items, flashing, badgesOn, wechatLive, wechatUnread, anyAppBadges);
-    return items;
+    return SplitBarWindows(items);
 }
 
 void PublishGlassPanel(const GlassPanel& panel)

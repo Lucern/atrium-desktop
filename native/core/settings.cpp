@@ -186,6 +186,7 @@ void ReadBarSettingsJson(const json::JsonObject& o, Settings& s)
     flag(L"showDesktop", s.showDesktop);
     flag(L"autoWidth", s.autoWidth);
     flag(L"showRunning", s.showRunning);
+    flag(L"barCombine", s.barCombine);
     num(L"notifyTimeout", s.notifyTimeout);
     num(L"taskbarAppVolumeStep", s.taskbarAppVolumeStep);
     flag(L"notifyAlways", s.notifyAlways);
@@ -475,6 +476,7 @@ void WriteBarJson(const json::JsonObject& o, const Settings& s)
     flag(L"showDesktop", s.showDesktop);
     flag(L"autoWidth", s.autoWidth);
     flag(L"showRunning", s.showRunning);
+    flag(L"barCombine", s.barCombine);
 }
 
 void WriteExtrasJson(const json::JsonObject& o, const Settings& s)

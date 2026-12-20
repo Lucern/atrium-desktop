@@ -688,6 +688,8 @@
                                 <TextBlock Text="Show on the bar" Style="{StaticResource SectionStyle}" />
                                 <local:ToggleTile x:Name="RunningSwitch" Title="Running apps" SwitchName="Show running apps" Toggled="OnRunningToggled"
                                                   Flat="True" Note="After pinned apps, other running apps appear with a small dot below." />
+                                <local:ToggleTile x:Name="CombineSwitch" Title="Combine an app's windows" SwitchName="Combine an app's windows"
+                                                  Toggled="OnCombineToggled" Flat="True" Note="Off: each window of an app has its own icon on the taskbar." />
                                 <local:ToggleTile x:Name="TaskbarAppVolumeSwitch" Title="Per-app volume on the taskbar"
                                                   SwitchName="Per-app volume on the taskbar" Toggled="OnTaskbarAppVolumeToggled" Flat="True"
                                                   Note="Scroll on an app icon to change its volume; Ctrl+click mutes it." />

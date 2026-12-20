@@ -365,6 +365,8 @@
   "Reads the chat list in WeChat's window; cards appear for new unread messages. Muted chats are ignored.": "只读微信窗口里的会话列表，有新的未读消息时显示卡片；免打扰的会话不提醒。",
   "Reads the text of Feishu popups and shows it as a card; clicking the card opens Feishu.": "只读飞书弹窗里的文字，同时显示为卡片；点击卡片打开飞书。",
   "After pinned apps, other running apps appear with a small dot below.": "固定的应用之后，显示正在运行的其他应用，下方带一个小圆点。",
+  "Combine an app's windows": "合并同一应用的窗口",
+  "Off: each window of an app has its own icon on the taskbar.": "关闭后，同一应用的每个窗口在任务栏上各占一个图标。",
   "At the right end of the bar, using the system's time and date format.": "在栏的右端，使用系统的时间与日期格式。",
   "On, the taskbars on other displays hide the tray, status ring, clock and notifications.": "开启后，其他屏幕的任务栏隐藏系统托盘、状态圆环、时钟日期和通知按钮。",
   "Turns on Windows' Do Not Disturb; notifications still appear as Atrium cards. Restored when turned off or Atrium quits.": "打开 Windows 的“请勿打扰”；通知照常显示为 Atrium 卡片。关闭开关或退出时恢复。",

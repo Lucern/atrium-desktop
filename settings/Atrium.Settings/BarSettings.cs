@@ -75,6 +75,7 @@ internal sealed partial class BarSettings
     public bool ShowNotifications { get; set; } = true;
     public bool ShowDesktop { get; set; }              // the Show Desktop slot at the bar's right end
     public bool ShowRunning { get; set; } = true;
+    public bool BarCombine { get; set; } = true;       // an app's windows share its icon; off: each window has one (#503)
     public bool Launchpad { get; set; } = true;
     public bool ShowLaunchpad { get; set; } = true;
     public bool LaunchpadOnTaskbar => Launchpad && ShowLaunchpad;
@@ -312,7 +313,7 @@ internal sealed partial class BarSettings
         StartStatus == o.StartStatus && StartCentered == o.StartCentered && StartWithBar == o.StartWithBar &&
         StartHideLabels == o.StartHideLabels && StartSize == o.StartSize && StartIcon == o.StartIcon &&
         ShowStatus == o.ShowStatus && ShowNotifications == o.ShowNotifications && ShowDesktop == o.ShowDesktop &&
-        ShowRunning == o.ShowRunning && Launchpad == o.Launchpad && ShowLaunchpad == o.ShowLaunchpad &&
+        ShowRunning == o.ShowRunning && BarCombine == o.BarCombine && Launchpad == o.Launchpad && ShowLaunchpad == o.ShowLaunchpad &&
         LaunchpadMaterial == o.LaunchpadMaterial && LaunchpadLayout == o.LaunchpadLayout &&
         LaunchpadShortcut == o.LaunchpadShortcut && LaunchpadHideLabels == o.LaunchpadHideLabels &&
         Spotlight == o.Spotlight && ShowSpotlight == o.ShowSpotlight && SpotlightWsl == o.SpotlightWsl && SpotlightShortcut == o.SpotlightShortcut &&

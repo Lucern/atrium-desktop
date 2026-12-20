@@ -431,6 +431,7 @@ public sealed partial class MainWindow : Window, IDisposable
         MagnifyNearSwitch.IsOn = CurrentSettings.MagnifyNear;
         UpdateRiseNearDependent();
         RunningSwitch.IsOn = CurrentSettings.ShowRunning;
+        CombineSwitch.IsOn = CurrentSettings.BarCombine;
         ClickWindowPickerSwitch.IsOn = CurrentSettings.ClickWindowPicker;
         TouchGesturesSwitch.IsOn = CurrentSettings.TouchGestures;
         TaskbarAppVolumeSwitch.IsOn = CurrentSettings.TaskbarAppVolume;
@@ -654,6 +655,7 @@ public sealed partial class MainWindow : Window, IDisposable
     private void OnRiseNearToggled(object s, RoutedEventArgs e) => Set(x => x.RiseNear = RiseNearSwitch.IsOn);
     private void OnMagnifyNearToggled(object s, RoutedEventArgs e) => Set(x => x.MagnifyNear = MagnifyNearSwitch.IsOn);
     private void OnRunningToggled(object s, RoutedEventArgs e) => Set(x => x.ShowRunning = RunningSwitch.IsOn);
+    private void OnCombineToggled(object s, RoutedEventArgs e) => Set(x => x.BarCombine = CombineSwitch.IsOn);
     private void OnTaskbarAppVolumeToggled(object s, RoutedEventArgs e) => Set(x =>
     {
         x.TaskbarAppVolume = TaskbarAppVolumeSwitch.IsOn;

@@ -97,6 +97,7 @@ struct Settings {
     bool showNotifications = true;
     bool showDesktop = false;        // the Show Desktop slot at the bar's right end
     bool showRunning = true;
+    bool barCombine = true;          // an app's windows share its icon; off: each window has one (#503)
     bool launchpad = true;
     bool showLaunchpad = true;       // the Launchpad entry next to the start logo
     bool LaunchpadOnTaskbar() const { return launchpad && showLaunchpad; }

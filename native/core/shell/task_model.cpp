@@ -38,7 +38,7 @@ constexpr UINT kCoalesceMs = 30;
 bool Same(const TaskItem& a, const TaskItem& b)
 {
     return a.key == b.key && a.name == b.name && a.pinned == b.pinned && a.pinIndex == b.pinIndex && a.windows == b.windows && a.active == b.active &&
-           a.attention == b.attention && a.badge == b.badge && a.iconVersion == b.iconVersion && a.pid == b.pid;
+           a.attention == b.attention && a.flashing == b.flashing && a.badge == b.badge && a.iconVersion == b.iconVersion && a.pid == b.pid;
 }
 
 bool IsPinMultiInstance(const detail::TaskPin& p)
@@ -611,7 +611,7 @@ void TaskModel::Impl::RecordWindowInGroup(const TaskScanRec& r, size_t pinCount,
     if (fg && (r.hwnd == fg || GetAncestor(r.hwnd, GA_ROOTOWNER) == fg))
         t.active = true;
     if (attention.contains(r.hwnd))
-        t.attention = true;
+        t.attention = true, t.flashing.push_back(r.hwnd);
     t.badge = std::max(t.badge, ParseTitleBadge(r.title, r.info.webApp, r.info.exePath, r.info.aumid));
     FillTaskMetaFromRecord(newMeta[key], key, r);
     if (it->second >= pinCount) {

@@ -365,6 +365,8 @@
   "Reads the chat list in WeChat's window; cards appear for new unread messages. Muted chats are ignored.": "WeChat penceresindeki sohbet listesini okur; yeni okunmamış iletiler için kartlar görünür. Sessize alınan sohbetler yok sayılır.",
   "Reads the text of Feishu popups and shows it as a card; clicking the card opens Feishu.": "Feishu açılır bildirimlerinin metnini okuyup kart olarak gösterir; karta tıklamak Feishu'yu açar.",
   "After pinned apps, other running apps appear with a small dot below.": "Sabitlenen uygulamalardan sonra çalışan diğer uygulamalar altında küçük bir noktayla görünür.",
+  "Combine an app's windows": "Uygulamanın pencerelerini birleştir",
+  "Off: each window of an app has its own icon on the taskbar.": "Kapalıyken bir uygulamanın her penceresinin görev çubuğunda kendi simgesi olur.",
   "At the right end of the bar, using the system's time and date format.": "Çubuğun sağ ucunda, sistemin saat ve tarih biçimini kullanır.",
   "On, the taskbars on other displays hide the tray, status ring, clock and notifications.": "Açıkken diğer ekranlardaki görev çubukları tepsi, durum halkası, saat ve bildirimleri gizler.",
   "Turns on Windows' Do Not Disturb; notifications still appear as Atrium cards. Restored when turned off or Atrium quits.": "Windows Rahatsız Etmeyin modunu açar; bildirimler Atrium kartı olarak görünmeye devam eder. Kapatılınca veya Atrium'dan çıkınca eski haline döner.",
