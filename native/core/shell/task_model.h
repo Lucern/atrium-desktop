@@ -23,6 +23,13 @@ struct IVirtualDesktopManager;
 
 namespace atrium {
 
+// An app with a notification-area icon now.
+struct TaskTrayApp {
+    std::wstring exe;
+    std::wstring packageFamily;
+    bool operator==(const TaskTrayApp&) const = default;
+};
+
 struct TaskItem {
     std::wstring key;   // stable grouping key: lowercase AUMID if known, else lowercase exe path
     std::wstring name;  // pinned name, else window/app display name
@@ -36,6 +43,8 @@ struct TaskItem {
     bool multipleWindows = false;
     uint32_t pid = 0;
     std::vector<HWND> flashing; // those of `windows` that flash
+    // True while the app has a visible window or a notification-area icon.
+    bool running = false;
 };
 
 bool AllowsMultipleWindows(const PinnedApp& app);
@@ -70,6 +79,9 @@ public:
 
     void SetPins(const std::vector<PinnedApp>& pins);
     void SetShowRunning(bool show);
+    // Apps with a notification-area icon now. A pinned app without windows keeps
+    // its running dot while it has one, and the dot goes with the icon.
+    void SetTrayApps(std::vector<TaskTrayApp> apps);
     // A window flashed for attention (HSHELL_FLASH), also a hidden one (WeChat in the tray flashes
     // its window for a message); called on the UI thread, while that window is not in front.
     void SetOnFlash(std::function<void(HWND)> onFlash);
