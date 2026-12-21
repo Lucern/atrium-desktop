@@ -244,6 +244,18 @@ void MonitorCapture::SetPaused(bool paused)
         lost_ = true;
 }
 
+winrt::com_ptr<ID3D11Texture2D> CaptureFrameTexture(const wgc::Direct3D11CaptureFrame& frame, winrt::Windows::Graphics::SizeInt32 size)
+{
+    auto access = frame.Surface().as<::Windows::Graphics::DirectX::Direct3D11::IDirect3DDxgiInterfaceAccess>();
+    winrt::com_ptr<ID3D11Texture2D> texture;
+    winrt::check_hresult(access->GetInterface(IID_PPV_ARGS(texture.put())));
+    D3D11_TEXTURE2D_DESC desc{};
+    texture->GetDesc(&desc);
+    if (desc.Width != UINT(size.Width) || desc.Height != UINT(size.Height))
+        return nullptr;
+    return texture;
+}
+
 ID3D11Texture2D* MonitorCapture::Acquire()
 {
     Release();
@@ -268,17 +280,20 @@ ID3D11Texture2D* MonitorCapture::Acquire()
             latest.Close();
             return nullptr;
         }
-        if (cs.Width != size_.Width || cs.Height != size_.Height) {
-            // Resolution changed: later frames come at the new size.
-            size_ = cs;
-            const auto format = advancedColor_ ? wgd::DirectXPixelFormat::R16G16B16A16Float : wgd::DirectXPixelFormat::B8G8R8A8UIntNormalized;
-            pool_.Recreate(device_, format, kBuffers, size_);
-            Log(L"capture: monitor resized to %dx%d", size_.Width, size_.Height);
+        if (cs.Width == size_.Width && cs.Height == size_.Height) {
+            texture_ = CaptureFrameTexture(latest, cs);
+            if (texture_) {
+                frame_ = std::move(latest);
+                return texture_.get();
+            }
         }
-        frame_ = latest;
-        auto access = frame_.Surface().as<::Windows::Graphics::DirectX::Direct3D11::IDirect3DDxgiInterfaceAccess>();
-        winrt::check_hresult(access->GetInterface(IID_PPV_ARGS(texture_.put())));
-        return texture_.get();
+        // Return the old surface before requesting a frame of the new size.
+        std::exchange(latest, nullptr).Close();
+        const auto format = advancedColor_ ? wgd::DirectXPixelFormat::R16G16B16A16Float : wgd::DirectXPixelFormat::B8G8R8A8UIntNormalized;
+        pool_.Recreate(device_, format, kBuffers, cs);
+        size_ = cs;
+        Log(L"capture: monitor resized to %dx%d", size_.Width, size_.Height);
+        return nullptr;
     } catch (const winrt::hresult_error&) {
         if (latest)
             latest.Close();

@@ -22,6 +22,10 @@
 
 namespace atrium {
 
+// A queued surface can still have the previous pool's dimensions after a resize.
+winrt::com_ptr<ID3D11Texture2D> CaptureFrameTexture(const winrt::Windows::Graphics::Capture::Direct3D11CaptureFrame& frame,
+                                                    winrt::Windows::Graphics::SizeInt32 size);
+
 struct MonitorColorInfo {
     bool advancedColor = false;
     bool hdr = false;
