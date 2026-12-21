@@ -71,7 +71,7 @@ std::vector<CatalogApp> Enumerate()
     return apps;
 }
 
-std::wstring ShellTarget(const std::wstring& id) { return IsPath(id) ? id : (id.starts_with(L"::{") ? L"shell:" : L"shell:AppsFolder\\") + id; }
+std::wstring ShellTarget(const std::wstring& id) { return IsPath(id) ? id : ShellParsingName(id); }
 
 struct CatalogIconEntry {
     std::wstring shellTarget;

@@ -382,6 +382,13 @@ TEST(ShellTaskbarTest, WebAppAndLauncherMatching)
     EXPECT_EQ(legacyRelaunchPlan->file, L"C:\\Chrome\\chrome_proxy.exe") << "shell_taskbar legacy PWA BuildLaunchPlan fallback failed";
     EXPECT_EQ(legacyRelaunchPlan->args, L"--profile-directory=Default --app-id=hnpfj") << "shell_taskbar legacy PWA BuildLaunchPlan fallback failed";
 
+    const atrium::PinnedApp place{L"This PC", {}, {}, L"shell:MyComputerFolder"};
+    const auto placePlan = atrium::detail::BuildLaunchPlan(&place, {}, {}, place.aumid);
+    if (!placePlan) {
+        ADD_FAILURE() << "a saved shell place needs a launch plan";
+        return;
+    }
+    EXPECT_EQ(placePlan->file, place.aumid);
     const auto legacyAppsFolderPlan = atrium::detail::BuildLaunchPlan(&legacyBrokenPin, {}, {}, L"chrome._crx_hnpfj");
     if (!legacyAppsFolderPlan) {
         ADD_FAILURE() << "shell_taskbar legacy PWA BuildLaunchPlan fallback failed";

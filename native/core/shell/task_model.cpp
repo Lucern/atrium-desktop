@@ -178,7 +178,14 @@ void TaskModel::Impl::OnEvent(DWORD event, HWND hwnd)
     } else if (GetAncestor(hwnd, GA_PARENT) != GetDesktopWindow()) {
         return; // child window
     }
-    if (event == EVENT_OBJECT_SHOW || event == EVENT_OBJECT_UNCLOAKED || event == EVENT_OBJECT_CREATE)
+    // Explorer can navigate between a folder and Control Panel in the same HWND.
+    // The shell updates the title and AppUserModelID without showing a new window.
+    bool shellNavigation = false;
+    if (event == EVENT_OBJECT_NAMECHANGE && infos.contains(hwnd)) {
+        wchar_t cls[32]{};
+        shellNavigation = GetClassNameW(hwnd, cls, ARRAYSIZE(cls)) && wcscmp(cls, L"CabinetWClass") == 0;
+    }
+    if (shellNavigation || event == EVENT_OBJECT_SHOW || event == EVENT_OBJECT_UNCLOAKED || event == EVENT_OBJECT_CREATE)
         infos.erase(hwnd); // identity (AUMID) may have been set meanwhile
     MarkDirty();
 }
@@ -388,8 +395,10 @@ int TaskModel::Impl::MatchPin(const detail::TaskWinInfo& info) const
     if (!info.exePath.empty() && !info.webApp) {
         auto jt = pinByTarget.find(Lower(info.exePath));
         if (jt != pinByTarget.end() && jt->second < pins.size()) {
-            // Control Panel has a separate shell identity, even though Explorer hosts it.
-            if (pins[jt->second].plainExplorer && !info.aumid.empty())
+            // Control Panel and folders share explorer.exe. A path-only pin has no AUMID
+            // and is not marked plainExplorer, but must not absorb a Control Panel window.
+            const auto& pin = pins[jt->second];
+            if (!info.aumid.empty() && (pin.plainExplorer || info.key == L"microsoft.windows.controlpanel" || pin.key == L"microsoft.windows.controlpanel"))
                 return -1;
             return static_cast<int>(jt->second);
         }

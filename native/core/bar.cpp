@@ -893,30 +893,13 @@ void Bar::Publish(bool bar)
     SetEvent(wake_);
 }
 
-// The bar's time and date, in the system's own formats. `seconds` asks for the
-// long time format (which carries seconds); a locale whose long time has none
-// gets them added after the minutes, so the switch always shows a difference.
 void Bar::ClockStrings(std::wstring& time, std::wstring& date, bool seconds)
 {
-    wchar_t t[64] = {}, d[64] = {};
-    GetTimeFormatEx(LOCALE_NAME_USER_DEFAULT, seconds ? 0 : TIME_NOSECONDS, nullptr, nullptr, t, 64);
-    if (seconds) {
-        wchar_t plain[64] = {};
-        GetTimeFormatEx(LOCALE_NAME_USER_DEFAULT, TIME_NOSECONDS, nullptr, nullptr, plain, 64);
-        if (std::wstring(t) == plain) {
-            wchar_t pattern[64] = {};
-            if (GetLocaleInfoEx(LOCALE_NAME_USER_DEFAULT, LOCALE_STIMEFORMAT, pattern, ARRAYSIZE(pattern)) > 0) {
-                std::wstring withSeconds = pattern;
-                const size_t minute = withSeconds.rfind(L'm');
-                if (minute != std::wstring::npos) {
-                    withSeconds.insert(minute + 1, L":ss");
-                    GetTimeFormatEx(LOCALE_NAME_USER_DEFAULT, 0, nullptr, withSeconds.c_str(), t, ARRAYSIZE(t));
-                }
-            }
-        }
-    }
-    GetDateFormatEx(LOCALE_NAME_USER_DEFAULT, DATE_SHORTDATE, nullptr, nullptr, d, 64, nullptr);
-    time = t;
+    SYSTEMTIME now{};
+    GetLocalTime(&now);
+    time = FormatClockTime(now, seconds);
+    wchar_t d[64]{};
+    GetDateFormatEx(LOCALE_NAME_USER_DEFAULT, DATE_SHORTDATE, &now, nullptr, d, ARRAYSIZE(d), nullptr);
     date = d;
 }
 

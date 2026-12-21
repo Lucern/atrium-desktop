@@ -227,7 +227,7 @@ private:
 
 std::unique_ptr<TaskFallbackRunner> CreateFallbackRunner(HWND ui, UINT restoreMsg) { return std::make_unique<FallbackRunnerImpl>(ui, restoreMsg); }
 
-std::wstring AppsFolderPath(const std::wstring& aumid) { return L"shell:AppsFolder\\" + aumid; }
+std::wstring AppsFolderPath(const std::wstring& aumid) { return ShellParsingName(aumid); }
 
 bool IsPackagedPath(const std::wstring& path) { return Lower(path).find(L"\\windowsapps\\") != std::wstring::npos; }
 
@@ -280,6 +280,8 @@ bool ExecTaskLaunch(const std::wstring& file, const std::wstring& args, const st
     req.workingDirectory = dir;
     if (file.starts_with(L"shell:AppsFolder\\"))
         req.kind = LaunchTargetKind::AppUserModelId;
+    else if (StartsWithCaseInsensitive(file, L"shell:"))
+        req.kind = LaunchTargetKind::Uri;
     else if (IsLink(file))
         req.kind = LaunchTargetKind::Shortcut;
     else

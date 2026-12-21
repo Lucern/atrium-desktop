@@ -248,8 +248,7 @@ void CalendarPanel::PaintCapsule(Canvas& c, const Theme& t, D2D1_RECT_F cap)
     SYSTEMTIME now;
     GetLocalTime(&now);
     const float h = cap.bottom - cap.top, edge = std::max(16.f, h / 2 - 4);
-    wchar_t time[16];
-    swprintf_s(time, L"%02d:%02d:%02d", now.wHour, now.wMinute, now.wSecond);
+    const std::wstring time = FormatClockTime(now, true);
     float tw = c.TextWidth(time, design::kTypeTitle, DWRITE_FONT_WEIGHT_SEMI_BOLD);
     c.Text(time, D2D1::RectF(cap.left + edge, cap.top, cap.left + edge + tw + 4, cap.bottom), design::kTypeTitle, t.text, DWRITE_FONT_WEIGHT_SEMI_BOLD);
     // The selected day (today unless another was picked).

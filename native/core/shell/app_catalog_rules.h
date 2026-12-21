@@ -232,12 +232,11 @@ inline CatalogLaunchSpec BuildCatalogLaunchSpec(const CatalogApp& app)
         }
         return spec;
     }
-    if (app.id.starts_with(L"::{")) {
-        spec.target = L"shell:" + app.id;
+    spec.target = ShellParsingName(app.id);
+    if (app.id.starts_with(L"::{") || StartsWithCaseInsensitive(app.id, L"shell:")) {
         spec.isUri = true;
         return spec;
     }
-    spec.target = L"shell:AppsFolder\\" + app.id;
     spec.workingDirectory = ResolveCatalogWorkingDir(app.workDir, app.target, true);
     return spec;
 }

@@ -488,21 +488,17 @@ void HandleCatalogMessage(bool listChanged)
         g_app.extras->OnCatalogChanged(listChanged);
 }
 
-void PostTrayAreaFallbackNotice(WPARAM w)
+void SyncTrayRunningApps()
 {
-    static ULONGLONG lastTrayNotice = 0;
-    const auto now = GetTickCount64();
-    if (g_app.notes && (!lastTrayNotice || now - lastTrayNotice >= 30000)) {
-        lastTrayNotice = now;
-        Notice notice;
-        notice.source = L"atrium";
-        notice.app = L"Atrium";
-        notice.countUnread = false;
-        notice.title = Tr(w == 2 ? L"Use the Windows notification area" : L"Windows notification area is unavailable");
-        notice.body = Tr(w == 2 ? L"Select the icon in the Windows hidden icons panel." :
-                                  L"Temporarily turn off Hide system taskbar, open the hidden icons panel, and try again.");
-        g_app.notes->Post(std::move(notice));
+    if (!g_app.tasks || !g_app.tray)
+        return;
+    std::vector<TaskTrayApp> apps;
+    for (const TrayIcon& icon : g_app.tray->Icons()) {
+        if (!icon.trustedIdentity || (icon.exe.empty() && icon.packageFamily.empty()) || tray::IsShellExplorerExe(icon.exe))
+            continue;
+        apps.push_back({icon.exe, icon.packageFamily});
     }
+    g_app.tasks->SetTrayApps(std::move(apps));
 }
 
 void HandleTrayIconsMessage(HWND h, WPARAM w)
@@ -525,21 +521,25 @@ void HandleTrayIconsMessage(HWND h, WPARAM w)
         KillTimer(h, kTrayFocusTimer);
         if (g_app.trayPanel)
             g_app.trayPanel->Close();
-        PostTrayAreaFallbackNotice(w);
+        static ULONGLONG lastTrayNotice = 0;
+        const auto now = GetTickCount64();
+        if (g_app.notes && (!lastTrayNotice || now - lastTrayNotice >= 30000)) {
+            lastTrayNotice = now;
+            Notice notice;
+            notice.source = L"atrium";
+            notice.app = L"Atrium";
+            notice.countUnread = false;
+            notice.title = Tr(w == 2 ? L"Use the Windows notification area" : L"Windows notification area is unavailable");
+            notice.body = Tr(w == 2 ? L"Select the icon in the Windows hidden icons panel." :
+                                      L"Temporarily turn off Hide system taskbar, open the hidden icons panel, and try again.");
+            g_app.notes->Post(std::move(notice));
+        }
         return;
     }
     SyncRemoteCompatibility();
     if (g_app.trayPanel)
         g_app.trayPanel->Refresh();
-    if (g_app.tasks && g_app.tray) {
-        std::vector<TaskTrayApp> apps;
-        for (const TrayIcon& icon : g_app.tray->Icons()) {
-            if (!icon.trustedIdentity || (icon.exe.empty() && icon.packageFamily.empty()) || tray::IsShellExplorerExe(icon.exe))
-                continue;
-            apps.push_back({icon.exe, icon.packageFamily});
-        }
-        g_app.tasks->SetTrayApps(std::move(apps));
-    }
+    SyncTrayRunningApps();
     ForMenuBars([](MenuBar& bar) { bar.TrayChanged(); });
     struct FlashingKey {
         std::wstring hostKey;
