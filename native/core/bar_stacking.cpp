@@ -154,6 +154,40 @@ bool WindowOverlapsBar(const RECT& windowBounds, const RECT& barZone)
     return IntersectRect(&overlap, &windowBounds, &barZone) != FALSE && overlap.right > overlap.left && overlap.bottom > overlap.top;
 }
 
+bool IsExplorerPopupClass(HWND window)
+{
+    wchar_t cls[64]{};
+    GetClassNameW(window, cls, ARRAYSIZE(cls));
+    return !wcscmp(cls, L"Microsoft.UI.Content.PopupWindowSiteBridge") || !wcscmp(cls, L"Xaml_WindowedPopupClass");
+}
+
+bool ExplorerMenuOverlapsBar(HWND foreground, const RECT& bar)
+{
+    wchar_t cls[32]{};
+    if (!foreground || !GetClassNameW(foreground, cls, ARRAYSIZE(cls)) || wcscmp(cls, L"CabinetWClass") != 0)
+        return false;
+    // The parent menu and each submenu have separate HWNDs. Closing one must
+    // not uncover the bar while another still needs the same space.
+    struct Search {
+        HWND owner;
+        RECT bar;
+        bool found;
+    } search{foreground, bar, false};
+    EnumThreadWindows(
+        GetWindowThreadProcessId(foreground, nullptr),
+        [](HWND window, LPARAM data) -> BOOL {
+            auto& s = *reinterpret_cast<Search*>(data);
+            RECT bounds{};
+            if (GetWindow(window, GW_OWNER) != s.owner || !IsWindowVisible(window) || !IsExplorerPopupClass(window) || !GetWindowRect(window, &bounds) ||
+                !WindowOverlapsBar(bounds, s.bar) || IsCloakedWindow(window))
+                return TRUE;
+            s.found = true;
+            return FALSE;
+        },
+        reinterpret_cast<LPARAM>(&search));
+    return search.found;
+}
+
 bool IsMeetingShareToolbarBounds(LONG_PTR exStyle, const RECT& bounds, const RECT& barZone, float scale)
 {
     if (!(exStyle & WS_EX_TOPMOST) || ((exStyle & WS_EX_TRANSPARENT) && (exStyle & WS_EX_LAYERED)))
@@ -283,9 +317,10 @@ void Bar::UpdateCover()
             } else if (!revealedOverGame_ && blocked) {
                 revealed_ = false;
                 leftAt_ = 0;
-                UpdateAutoHide();
             }
         }
+        // A flyout may move after SHOW or already be destroyed when HIDE arrives.
+        UpdateAutoHide();
         return;
     }
     covered_ = covered;

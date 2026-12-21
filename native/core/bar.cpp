@@ -1,4 +1,5 @@
 #include "bar.h"
+#include "bar_stacking.h"
 
 #include "localization.h"
 #include "render/continuous_corners.h"
@@ -228,11 +229,12 @@ void Bar::InstallStackingHooks()
 {
     if (inputDetached_)
         return;
-    const DWORD evs[] = {EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_MOVESIZEEND, EVENT_OBJECT_LOCATIONCHANGE};
-    for (int i = 0; i < 3; ++i) {
+    const DWORD evs[] = {EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_MOVESIZEEND, EVENT_OBJECT_LOCATIONCHANGE, EVENT_OBJECT_SHOW};
+    for (size_t i = 0; i < std::size(evs); ++i) {
         if (hooks_[i])
             continue;
-        hooks_[i] = SetWinEventHook(evs[i], evs[i], nullptr, &Bar::WinEvent, 0, 0, WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS);
+        const DWORD last = evs[i] == EVENT_OBJECT_SHOW ? EVENT_OBJECT_HIDE : evs[i];
+        hooks_[i] = SetWinEventHook(evs[i], last, nullptr, &Bar::WinEvent, 0, 0, WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS);
         if (hooks_[i])
             g_guards[hooks_[i]] = this;
     }
@@ -686,6 +688,12 @@ void CALLBACK Bar::WinEvent(HWINEVENTHOOK hook, DWORD event, HWND hwnd, LONG idO
     Bar* bar = found->second;
     if (!bar->visible_)
         return;
+    if (event == EVENT_OBJECT_SHOW || event == EVENT_OBJECT_HIDE) {
+        if ((event == EVENT_OBJECT_HIDE && !bar->explorerMenuOverBar_) || !IsExplorerPopupClass(hwnd))
+            return;
+        bar->UpdateAutoHide();
+        return;
+    }
     if (event == EVENT_OBJECT_LOCATIONCHANGE) {
         if (bar->filterTasks_ && !bar->layoutPending_) {
             const bool known =
@@ -748,7 +756,8 @@ bool Bar::RevealOverGame()
 
 void Bar::UpdateAutoHide()
 {
-    bool tuck = covered_ && !revealed_ && visible_;
+    explorerMenuOverBar_ = visible_ && ExplorerMenuOverlapsBar(GetForegroundWindow(), BarRect());
+    const bool tuck = visible_ && (explorerMenuOverBar_ || (covered_ && !revealed_));
     if (tuck == tucked_)
         return;
     tucked_ = scene_.tucked = tuck;
@@ -757,7 +766,13 @@ void Bar::UpdateAutoHide()
     if (tuck) {
         HideTooltip();
         SetRegion(false);
-        if (!appliedVisible_) {
+        if (explorerMenuOverBar_ && appliedVisible_) {
+            // The menu is already interactive. Don't let the input window eat a
+            // click during the slide-out animation.
+            KillTimer(input_, kSlideTimer);
+            slidOut_ = true;
+            Relayout();
+        } else if (!appliedVisible_) {
             KillTimer(input_, kSlideTimer);
             slidOut_ = true;
             Log(L"bar: starts hidden under foreground fullscreen app");

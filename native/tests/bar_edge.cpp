@@ -163,6 +163,34 @@ TEST(BarEdgeTest, TopmostCoverPolicyIgnoresMenusAndOverlays)
         << "foreground caption-bit window without a system menu (Electron) is ignored";
 }
 
+TEST(BarEdgeTest, ExplorerSubmenuOnlyDisplacesTheBarWhileOverlapping)
+{
+    // A parent menu can fit above the bar while its New submenu extends into it.
+    WNDCLASSW cls{};
+    cls.hInstance = GetModuleHandleW(nullptr);
+    cls.lpfnWndProc = DefWindowProcW;
+    cls.lpszClassName = L"CabinetWClass";
+    ASSERT_NE(RegisterClassW(&cls), 0);
+    cls.lpszClassName = L"Microsoft.UI.Content.PopupWindowSiteBridge";
+    ASSERT_NE(RegisterClassW(&cls), 0);
+    HWND folder = CreateWindowExW(WS_EX_TOOLWINDOW, L"CabinetWClass", L"", WS_POPUP, -8000, 0, 640, 480, nullptr, nullptr, cls.hInstance, nullptr);
+    const auto popup = [&](int x, int y) {
+        return CreateWindowExW(WS_EX_NOACTIVATE, cls.lpszClassName, L"", WS_POPUP | WS_VISIBLE, x, y, 180, 200, folder, nullptr, cls.hInstance, nullptr);
+    };
+    HWND menu = popup(-8000, 200);
+    HWND submenu = popup(-7820, 260);
+    const RECT bar{-8000, 430, -7360, 480};
+    EXPECT_TRUE(ExplorerMenuOverlapsBar(folder, bar));
+    EXPECT_FALSE(ExplorerMenuOverlapsBar(folder, {0, 430, 640, 480}));
+    ShowWindow(submenu, SW_HIDE);
+    EXPECT_FALSE(ExplorerMenuOverlapsBar(folder, bar));
+    DestroyWindow(submenu);
+    DestroyWindow(menu);
+    DestroyWindow(folder);
+    UnregisterClassW(cls.lpszClassName, cls.hInstance);
+    UnregisterClassW(L"CabinetWClass", cls.hInstance);
+}
+
 TEST(BarEdgeTest, TopmostCoverPolicyPreservesNonMenuWindows)
 {
     // Non-menu windows must not be ignored.

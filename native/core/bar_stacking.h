@@ -14,6 +14,10 @@ bool ShouldIgnoreTopmostCover(std::wstring_view cls, LONG_PTR style, LONG_PTR ex
 // True when a window's visual bounds overlap the bar's resting overlap zone.
 bool WindowOverlapsBar(const RECT& windowBounds, const RECT& barZone);
 
+// Explorer's WinUI flyouts are owned, non-topmost windows outside the Win32 menu loop.
+bool IsExplorerPopupClass(HWND window);
+bool ExplorerMenuOverlapsBar(HWND foreground, const RECT& bar);
+
 // True when a topmost non-click-through horizontal bar overlaps `barZone` in meeting toolbar dimensions.
 bool IsMeetingShareToolbarBounds(LONG_PTR exStyle, const RECT& bounds, const RECT& barZone, float scale);
 

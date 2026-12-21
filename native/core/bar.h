@@ -447,7 +447,8 @@ private:
     std::map<std::wstring, double> bounces_; // key -> start (ClockMs)
     std::map<HWND, GlassPanel> panels_;
     // Stacking guard.
-    HWINEVENTHOOK hooks_[3]{};
+    HWINEVENTHOOK hooks_[4]{};
+    bool explorerMenuOverBar_ = false;
     bool inputDetached_ = false;
     // Auto-hide: `covered_` by a maximized or full-screen app, `revealed_` by
     // the pointer; `tucked_` slides the bar off the screen, after which its
