@@ -488,6 +488,19 @@ void HandleCatalogMessage(bool listChanged)
         g_app.extras->OnCatalogChanged(listChanged);
 }
 
+void SyncTrayRunningApps()
+{
+    if (!g_app.tasks || !g_app.tray)
+        return;
+    std::vector<TaskTrayApp> apps;
+    for (const TrayIcon& icon : g_app.tray->Icons()) {
+        if (!icon.trustedIdentity || (icon.exe.empty() && icon.packageFamily.empty()) || tray::IsShellExplorerExe(icon.exe))
+            continue;
+        apps.push_back({icon.exe, icon.packageFamily});
+    }
+    g_app.tasks->SetTrayApps(std::move(apps));
+}
+
 void HandleTrayIconsMessage(HWND h, WPARAM w)
 {
     if (w == 6) {
@@ -526,15 +539,7 @@ void HandleTrayIconsMessage(HWND h, WPARAM w)
     SyncRemoteCompatibility();
     if (g_app.trayPanel)
         g_app.trayPanel->Refresh();
-    if (g_app.tasks && g_app.tray) {
-        std::vector<TaskTrayApp> apps;
-        for (const TrayIcon& icon : g_app.tray->Icons()) {
-            if (!icon.trustedIdentity || (icon.exe.empty() && icon.packageFamily.empty()) || tray::IsShellExplorerExe(icon.exe))
-                continue;
-            apps.push_back({icon.exe, icon.packageFamily});
-        }
-        g_app.tasks->SetTrayApps(std::move(apps));
-    }
+    SyncTrayRunningApps();
     ForMenuBars([](MenuBar& bar) { bar.TrayChanged(); });
     struct FlashingKey {
         std::wstring hostKey;
