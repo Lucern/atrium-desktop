@@ -154,6 +154,12 @@ public sealed partial class MainWindow : Window, IDisposable
         {
             if (message == App.OpenPageMessage) { if (wparam.ToUInt64() < (ulong)_mains.Length) SelectPage((int)wparam.ToUInt64()); return IntPtr.Zero; }
             if (message == App.CloseForUninstallMessage) { _client.Dispose(); Close(); return IntPtr.Zero; }
+            if (message == App.QuitFromMenuMessage)
+            {
+                if (!_client.Connected || wparam.ToUInt64() != (ulong)_client.ProcessId) return IntPtr.Zero;
+                // Acknowledge before displaying a dialog or calling back into the core.
+                return DispatcherQueue.TryEnqueue(() => _ = CloseRequestedAsync(quitCore: true)) ? new IntPtr(1) : IntPtr.Zero;
+            }
             if (message == 0x02E0) UpdateWindowMinimumSize((uint)(wparam.ToUInt64() & 0xFFFF), lparam);
             if (message is 0x007E or 0x02E0 || (message == 0x001A && wparam.ToUInt64() == 0x002F))
             {

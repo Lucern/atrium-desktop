@@ -487,6 +487,31 @@ bool UnpinMatchingPin(std::vector<PinnedApp>& pins, int pinIndex, const std::opt
     return false;
 }
 
+namespace {
+
+void QuitFromMenu(HWND host)
+{
+    // Let the connected settings window finish its normal save/discard/cancel flow.
+    // It sends "quit" over its pipe after confirmation. Core restarts bypass this path.
+    bool delegated = false;
+    EnumWindows(
+        [](HWND hwnd, LPARAM data) -> BOOL {
+            if (!GetPropW(hwnd, L"Atrium.Settings.Window"))
+                return TRUE;
+            constexpr UINT kQuitFromMenu = WM_APP + 33; // App.QuitFromMenuMessage
+            DWORD_PTR accepted = 0;
+            if (!SendMessageTimeoutW(hwnd, kQuitFromMenu, GetCurrentProcessId(), 0, SMTO_ABORTIFHUNG, 500, &accepted) || !accepted)
+                return TRUE;
+            *reinterpret_cast<bool*>(data) = true;
+            return FALSE;
+        },
+        reinterpret_cast<LPARAM>(&delegated));
+    if (!delegated)
+        PostMessageW(host, WM_CLOSE, 0, 0);
+}
+
+} // namespace
+
 void ShowBarContextMenu(const AppMenuEnv& env, POINT pt)
 {
     const bool widgetsOn = env.widgetsOn();
@@ -523,7 +548,7 @@ void ShowBarContextMenu(const AppMenuEnv& env, POINT pt)
         case CmdDesktop: SendWinShortcut('D'); break;
         case CmdStage: env.setStage(!(env.stageOn ? env.stageOn() : (env.stage && env.stage->Enabled()))); break;
         case CmdTaskManager: LaunchShellAsync(L"open", L"taskmgr.exe"); break;
-        case CmdExit: DestroyWindow(env.host); break;
+        case CmdExit: QuitFromMenu(env.host); break;
         default: break;
         }
     });

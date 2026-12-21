@@ -32,6 +32,7 @@ public partial class App : Application
     internal const string WindowProp = "Atrium.Settings.Window";
     internal const uint OpenPageMessage = 0x8000 + 31;
     internal const uint CloseForUninstallMessage = 0x8000 + 32;
+    internal const uint QuitFromMenuMessage = 0x8000 + 33;
 
     public static string WindowTitle => Loc.T("Atrium Settings");
     internal static MainWindow? CurrentWindow { get; private set; }
@@ -256,6 +257,7 @@ public partial class App : Application
         var filter = new ChangeFilterStruct { Size = (uint)Marshal.SizeOf<ChangeFilterStruct>() };
         _ = ChangeWindowMessageFilterEx(hwnd, OpenPageMessage, MsgFltAllow, ref filter);
         _ = ChangeWindowMessageFilterEx(hwnd, CloseForUninstallMessage, MsgFltAllow, ref filter);
+        _ = ChangeWindowMessageFilterEx(hwnd, QuitFromMenuMessage, MsgFltAllow, ref filter);
     }
 
     internal static void SignalStartupReady(bool coreReady)
