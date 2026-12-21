@@ -84,12 +84,32 @@ bool BitmapToImage(HBITMAP bmp, IconImage& out)
     return true;
 }
 
+bool ExtractIconResource(const std::wstring& source, int index, int sizePx, IconImage& out);
+
+// AppsFolder may return a small icon on a translucent tile even at large sizes.
+// Use the shortcut's actual resource (including custom icons and nonzero indices).
+bool AppsFolderResource(IShellItemImageFactory* factory, int size, IconImage& out)
+{
+    winrt::com_ptr<IShellItem> item;
+    winrt::com_ptr<IExtractIconW> icon;
+    if (FAILED(factory->QueryInterface(IID_PPV_ARGS(item.put()))) || FAILED(item->BindToHandler(nullptr, BHID_SFUIObject, IID_PPV_ARGS(icon.put()))))
+        return false;
+    wchar_t path[MAX_PATH]{};
+    int index = 0;
+    UINT flags = 0;
+    if (icon->GetIconLocation(0, path, ARRAYSIZE(path), &index, &flags) != S_OK || (flags & GIL_NOTFILENAME))
+        return false;
+    return ExtractIconResource(ExpandEnvPath(path), index, size, out);
+}
+
 // IShellItemImageFactory on a parsing name (path, .lnk or shell:AppsFolder\...).
-bool ShellImage(const std::wstring& parsingName, int size, IconImage& out, bool thumbnail)
+bool ShellImage(const std::wstring& parsingName, int size, IconImage& out, bool thumbnail, bool desktopApp = false)
 {
     winrt::com_ptr<IShellItemImageFactory> factory;
     if (FAILED(SHCreateItemFromParsingName(parsingName.c_str(), nullptr, IID_PPV_ARGS(factory.put()))) || !factory)
         return false;
+    if (desktopApp && AppsFolderResource(factory.get(), size, out))
+        return true;
     const SIIGBF icons[] = {SIIGBF_ICONONLY, SIIGBF_ICONONLY | SIIGBF_BIGGERSIZEOK, SIIGBF_BIGGERSIZEOK};
     const SIIGBF pictures[] = {SIIGBF_THUMBNAILONLY | SIIGBF_BIGGERSIZEOK, SIIGBF_RESIZETOFIT, SIIGBF_BIGGERSIZEOK};
     for (SIIGBF flags : thumbnail ? pictures : icons) {
@@ -917,9 +937,9 @@ bool LoadShellImage(const std::wstring& parsingName, int sizePx, IconImage& out,
     if (parsingName.empty() || sizePx <= 0)
         return false;
     // A packaged app: its unplated icon, as Windows' taskbar draws it (#245).
-    if (constexpr std::wstring_view kApps = L"shell:AppsFolder\\"; !thumbnail && parsingName.size() > kApps.size() &&
-                                                                   _wcsnicmp(parsingName.c_str(), kApps.data(), kApps.size()) == 0 &&
-                                                                   LoadUnplatedPackageIcon(parsingName.substr(kApps.size()), sizePx, out))
+    constexpr std::wstring_view kApps = L"shell:AppsFolder\\";
+    const bool app = !thumbnail && parsingName.size() > kApps.size() && _wcsnicmp(parsingName.c_str(), kApps.data(), kApps.size()) == 0;
+    if (app && LoadUnplatedPackageIcon(parsingName.substr(kApps.size()), sizePx, out))
         return true;
     if (!thumbnail && !IsVirtualShellTarget(parsingName)) {
         if (IsLink(parsingName))
@@ -927,7 +947,7 @@ bool LoadShellImage(const std::wstring& parsingName, int sizePx, IconImage& out,
         if (ExtractIconResource(AppExecutable(parsingName), 0, sizePx, out))
             return true;
     }
-    if (!ShellImage(parsingName, sizePx, out, thumbnail))
+    if (!ShellImage(parsingName, sizePx, out, thumbnail, app && parsingName.find(L'!') == std::wstring::npos))
         return false;
     if (!thumbnail)
         out = ApplySquircleMaskIfFullBleed(out);
