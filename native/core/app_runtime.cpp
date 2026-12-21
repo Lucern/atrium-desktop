@@ -594,6 +594,7 @@ void InitializeSubsystems(HINSTANCE instance, Settings& settings)
         AnnounceMoonriseFlash(window);
     });
     g_app.tasks->SetOnForeground(HandleForegroundTaskChange);
+    g_app.tasks->SetOnWindowVisibility(Bar::OnWindowVisibility);
     g_app.catalog = std::make_unique<AppCatalog>(g_app.host, WM_CATALOG);
     g_app.start = std::make_unique<StartMenu>(instance, *g_app.tasks, *g_app.catalog);
     MakeExtras(instance);

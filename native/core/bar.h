@@ -125,6 +125,7 @@ public:
     void ExpectCover(UINT ms);
     const std::vector<TaskItem>& Items() const { return items_; }
     void SetVisible(bool visible);
+    static void OnWindowVisibility(HWND window, bool shown);
     bool Visible() const { return visible_; }
     // On screen now: module on and not slid away for auto-hide (the bubble
     // announces in its place while it is).
@@ -356,6 +357,8 @@ private:
     void SetRegion(bool extended); // input region: the shape, plus the room above it while magnified
     static void CALLBACK WinEvent(HWINEVENTHOOK, DWORD event, HWND hwnd, LONG idObject, LONG idChild, DWORD thread, DWORD time);
     void InstallStackingHooks();
+    void HandleStackingEvent(DWORD event);
+    void QueueWindowMove(HWND hwnd);
     void UninstallStackingHooks();
     void GuardStacking(const wchar_t* why);
     RECT BarOverlapZone() const;
@@ -447,8 +450,6 @@ private:
     std::map<std::wstring, double> bounces_; // key -> start (ClockMs)
     std::map<HWND, GlassPanel> panels_;
     // Stacking guard.
-    HWINEVENTHOOK hooks_[4]{};
-    bool explorerMenuOverBar_ = false;
     bool inputDetached_ = false;
     // Auto-hide: `covered_` by a maximized or full-screen app, `revealed_` by
     // the pointer; `tucked_` slides the bar off the screen, after which its

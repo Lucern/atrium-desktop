@@ -166,6 +166,9 @@ void CALLBACK TaskModel::Impl::WinEventProc(HWINEVENTHOOK, DWORD event, HWND hwn
 
 void TaskModel::Impl::OnEvent(DWORD event, HWND hwnd)
 {
+    // HIDE can arrive after the HWND is gone. Notify before filtering non-task windows.
+    if (onWindowVisibility && (event == EVENT_OBJECT_HIDE || event == EVENT_OBJECT_DESTROY))
+        onWindowVisibility(hwnd, false);
     if (!pendingRestores.empty() && (event == EVENT_SYSTEM_MINIMIZEEND || event == EVENT_SYSTEM_FOREGROUND || event == EVENT_OBJECT_SHOW))
         ProcessPendingRestores();
     if (event == EVENT_SYSTEM_FOREGROUND) {
@@ -178,6 +181,8 @@ void TaskModel::Impl::OnEvent(DWORD event, HWND hwnd)
     } else if (GetAncestor(hwnd, GA_PARENT) != GetDesktopWindow()) {
         return; // child window
     }
+    if (event == EVENT_OBJECT_SHOW && onWindowVisibility)
+        onWindowVisibility(hwnd, true);
     // Explorer can navigate between a folder and Control Panel in the same HWND.
     // The shell updates the title and AppUserModelID without showing a new window.
     bool shellNavigation = false;
@@ -896,6 +901,7 @@ void TaskModel::SetTrayApps(std::vector<TaskTrayApp> apps) { impl_->SetTrayApps(
 void TaskModel::SetOnFlash(std::function<void(HWND)> onFlash) { impl_->onFlash = std::move(onFlash); }
 
 void TaskModel::SetOnForeground(std::function<void(HWND)> onForeground) { impl_->onForeground = std::move(onForeground); }
+void TaskModel::SetOnWindowVisibility(std::function<void(HWND, bool)> callback) { impl_->onWindowVisibility = std::move(callback); }
 
 IconImage TaskModel::Icon(const std::wstring& key, int sizePx) { return impl_->Icon(key, sizePx); }
 

@@ -36,7 +36,26 @@ constexpr UINT WM_BAR_CAPTURE = WM_APP + 0x70; // wParam 1: Atrium may show in s
 constexpr wchar_t kVisualClass[] = L"AtriumBarVisual";
 constexpr wchar_t kInputClass[] = L"AtriumBarInput";
 
-std::map<HWINEVENTHOOK, Bar*> g_guards; // each display has its own stacking guard
+// One set of WinEvent hooks for all bars on the UI thread.
+std::vector<Bar*> g_bars;
+constexpr DWORD kStackingEvents[] = {EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_MOVESIZEEND, EVENT_OBJECT_LOCATIONCHANGE};
+HWINEVENTHOOK g_hooks[std::size(kStackingEvents)]{};
+ExplorerFlyouts g_flyouts;
+
+template<class Action> void ForVisibleBars(const Action& action)
+{
+    if (g_bars.size() == 1) {
+        if (g_bars.front()->Visible())
+            action(*g_bars.front());
+        return;
+    }
+    // Changing the stacking order can reenter the UI and retire a display.
+    const auto bars = g_bars;
+    for (Bar* bar : bars)
+        if (std::ranges::find(g_bars, bar) != g_bars.end() && bar->Visible())
+            action(*bar);
+}
+
 std::atomic<uint64_t> g_nextDropBarId{1};
 std::atomic<bool> g_renderDumpInFlight{false};
 std::atomic<uint64_t> g_renderDumpSeq{0};
@@ -227,27 +246,26 @@ Bar::Bar(HINSTANCE instance, bool debugCapturable, std::wstring display)
 
 void Bar::InstallStackingHooks()
 {
-    if (inputDetached_)
+    if (inputDetached_ || std::ranges::find(g_bars, this) != g_bars.end())
         return;
-    const DWORD evs[] = {EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_MOVESIZEEND, EVENT_OBJECT_LOCATIONCHANGE, EVENT_OBJECT_SHOW};
-    for (size_t i = 0; i < std::size(evs); ++i) {
-        if (hooks_[i])
-            continue;
-        const DWORD last = evs[i] == EVENT_OBJECT_SHOW ? EVENT_OBJECT_HIDE : evs[i];
-        hooks_[i] = SetWinEventHook(evs[i], last, nullptr, &Bar::WinEvent, 0, 0, WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS);
-        if (hooks_[i])
-            g_guards[hooks_[i]] = this;
+    g_bars.push_back(this);
+    for (size_t i = 0; i < std::size(kStackingEvents); ++i) {
+        const DWORD event = kStackingEvents[i];
+        if (!g_hooks[i])
+            g_hooks[i] = SetWinEventHook(event, event, nullptr, &Bar::WinEvent, 0, 0, WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS);
     }
 }
 
 void Bar::UninstallStackingHooks()
 {
-    for (HWINEVENTHOOK& h : hooks_) {
-        if (h) {
-            UnhookWinEvent(h);
-            g_guards.erase(h);
-            h = nullptr;
-        }
+    std::erase(g_bars, this);
+    if (!g_bars.empty())
+        return;
+    g_flyouts.SetForeground(nullptr);
+    for (auto& hook : g_hooks) {
+        if (hook)
+            UnhookWinEvent(hook);
+        hook = nullptr;
     }
 }
 
@@ -680,47 +698,63 @@ void Bar::NotifyGenieDeviceLost()
         PostMessageW(hwnd, WM_GENIE_DEVICE_LOST, static_cast<WPARAM>(epoch), 0);
 }
 
+void Bar::OnWindowVisibility(HWND window, bool shown)
+{
+    if (g_bars.empty())
+        return;
+    if (shown ? g_flyouts.Show(window, GetForegroundWindow()) : g_flyouts.Hide(window))
+        ForVisibleBars([](Bar& bar) { bar.UpdateAutoHide(); });
+}
+
 void CALLBACK Bar::WinEvent(HWINEVENTHOOK hook, DWORD event, HWND hwnd, LONG idObject, LONG idChild, DWORD, DWORD)
 {
-    auto found = g_guards.find(hook);
-    if (found == g_guards.end() || idObject != OBJID_WINDOW || idChild != CHILDID_SELF)
+    if (idObject != OBJID_WINDOW || idChild != CHILDID_SELF || std::ranges::find(g_hooks, hook) == std::end(g_hooks))
         return;
-    Bar* bar = found->second;
-    if (!bar->visible_)
-        return;
-    if (event == EVENT_OBJECT_SHOW || event == EVENT_OBJECT_HIDE) {
-        if ((event == EVENT_OBJECT_HIDE && !bar->explorerMenuOverBar_) || !IsExplorerPopupClass(hwnd))
-            return;
-        bar->UpdateAutoHide();
-        return;
-    }
     if (event == EVENT_OBJECT_LOCATIONCHANGE) {
-        if (bar->filterTasks_ && !bar->layoutPending_) {
-            const bool known =
-                std::ranges::any_of(bar->allItems_, [&](const TaskItem& item) { return std::ranges::find(item.windows, hwnd) != item.windows.end(); });
-            const bool shown =
-                std::ranges::any_of(bar->items_, [&](const TaskItem& item) { return std::ranges::find(item.windows, hwnd) != item.windows.end(); });
-            if (known && shown != (MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST) == bar->hmonitor_)) {
-                bar->layoutPending_ = true;
-                PostMessageW(bar->input_, WM_BAR_LAYOUT, 0, 0);
-            }
+        if (g_flyouts.Move(hwnd))
+            ForVisibleBars([](Bar& bar) { bar.UpdateAutoHide(); });
+        // Movement only queues work. Avoid copying the display list on this hot path.
+        for (Bar* bar : g_bars)
+            if (bar->visible_)
+                bar->QueueWindowMove(hwnd);
+        return;
+    }
+    const bool changed = event == EVENT_SYSTEM_FOREGROUND && g_flyouts.SetForeground(hwnd);
+    ForVisibleBars([&](Bar& bar) {
+        if (changed)
+            bar.UpdateAutoHide();
+        bar.HandleStackingEvent(event);
+    });
+}
+
+void Bar::QueueWindowMove(HWND hwnd)
+{
+    if (filterTasks_ && !layoutPending_) {
+        const bool known = std::ranges::any_of(allItems_, [&](const TaskItem& item) { return std::ranges::find(item.windows, hwnd) != item.windows.end(); });
+        const bool shown = std::ranges::any_of(items_, [&](const TaskItem& item) { return std::ranges::find(item.windows, hwnd) != item.windows.end(); });
+        if (known && shown != (MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST) == hmonitor_)) {
+            layoutPending_ = true;
+            PostMessageW(input_, WM_BAR_LAYOUT, 0, 0);
         }
-        // Windows move many times a second while dragged: the windows of the monitor are walked
-        // once for each burst, not for every step.
-        if ((hwnd == GetForegroundWindow() || MonitorFromWindow(hwnd, MONITOR_DEFAULTTONULL) == bar->hmonitor_) && !bar->coverPending_) {
-            bar->coverPending_ = true;
-            SetTimer(bar->input_, kCoverTimer, kCoverMs, nullptr);
+    }
+
+    // Coalesce movement so each display checks its cover once per burst.
+    if (!coverPending_ && (hwnd == GetForegroundWindow() || MonitorFromWindow(hwnd, MONITOR_DEFAULTTONULL) == hmonitor_)) {
+        coverPending_ = true;
+        SetTimer(input_, kCoverTimer, kCoverMs, nullptr);
+    }
+}
+
+void Bar::HandleStackingEvent(DWORD event)
+{
+    if (settings_.taskbarApps != L"all") {
+        if (!layoutPending_) {
+            layoutPending_ = true;
+            PostMessageW(input_, WM_BAR_LAYOUT, 0, 0);
         }
         return;
     }
-    if (bar->settings_.taskbarApps != L"all") {
-        if (!bar->layoutPending_) {
-            bar->layoutPending_ = true;
-            PostMessageW(bar->input_, WM_BAR_LAYOUT, 0, 0);
-        }
-        return;
-    }
-    bar->GuardStacking(event == EVENT_SYSTEM_FOREGROUND ? L"foreground" : L"move");
+    GuardStacking(event == EVENT_SYSTEM_FOREGROUND ? L"foreground" : L"move");
 }
 
 void Bar::ExpectCover(UINT ms)
@@ -756,8 +790,8 @@ bool Bar::RevealOverGame()
 
 void Bar::UpdateAutoHide()
 {
-    explorerMenuOverBar_ = visible_ && ExplorerMenuOverlapsBar(GetForegroundWindow(), BarRect());
-    const bool tuck = visible_ && (explorerMenuOverBar_ || (covered_ && !revealed_));
+    const bool menuOverBar = visible_ && g_flyouts.Overlaps(BarRect());
+    const bool tuck = visible_ && (menuOverBar || (covered_ && !revealed_));
     if (tuck == tucked_)
         return;
     tucked_ = scene_.tucked = tuck;
@@ -766,7 +800,7 @@ void Bar::UpdateAutoHide()
     if (tuck) {
         HideTooltip();
         SetRegion(false);
-        if (explorerMenuOverBar_ && appliedVisible_) {
+        if (menuOverBar && appliedVisible_) {
             // The menu is already interactive. Don't let the input window eat a
             // click during the slide-out animation.
             KillTimer(input_, kSlideTimer);

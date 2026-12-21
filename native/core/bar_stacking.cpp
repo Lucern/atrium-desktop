@@ -154,38 +154,53 @@ bool WindowOverlapsBar(const RECT& windowBounds, const RECT& barZone)
     return IntersectRect(&overlap, &windowBounds, &barZone) != FALSE && overlap.right > overlap.left && overlap.bottom > overlap.top;
 }
 
-bool IsExplorerPopupClass(HWND window)
+bool ExplorerFlyouts::Show(HWND window, HWND foreground)
 {
+    if (!foreground || GetWindow(window, GW_OWNER) != foreground)
+        return false;
     wchar_t cls[64]{};
     GetClassNameW(window, cls, ARRAYSIZE(cls));
-    return !wcscmp(cls, L"Microsoft.UI.Content.PopupWindowSiteBridge") || !wcscmp(cls, L"Xaml_WindowedPopupClass");
+    if (wcscmp(cls, L"Microsoft.UI.Content.PopupWindowSiteBridge") != 0 && wcscmp(cls, L"Xaml_WindowedPopupClass") != 0)
+        return false;
+    if (!GetClassNameW(foreground, cls, ARRAYSIZE(cls)) || wcscmp(cls, L"CabinetWClass") != 0)
+        return false;
+    SetForeground(foreground);
+    owner_ = foreground;
+    if (std::ranges::find(popups_, window, &Popup::window) == popups_.end())
+        popups_.push_back({window, {}});
+    return Move(window);
 }
 
-bool ExplorerMenuOverlapsBar(HWND foreground, const RECT& bar)
+bool ExplorerFlyouts::Hide(HWND window)
 {
-    wchar_t cls[32]{};
-    if (!foreground || !GetClassNameW(foreground, cls, ARRAYSIZE(cls)) || wcscmp(cls, L"CabinetWClass") != 0)
+    return std::erase_if(popups_, [window](const Popup& popup) { return popup.window == window; }) != 0;
+}
+
+bool ExplorerFlyouts::Move(HWND window)
+{
+    const auto popup = std::ranges::find(popups_, window, &Popup::window);
+    if (popup == popups_.end())
         return false;
-    // The parent menu and each submenu have separate HWNDs. Closing one must
-    // not uncover the bar while another still needs the same space.
-    struct Search {
-        HWND owner;
-        RECT bar;
-        bool found;
-    } search{foreground, bar, false};
-    EnumThreadWindows(
-        GetWindowThreadProcessId(foreground, nullptr),
-        [](HWND window, LPARAM data) -> BOOL {
-            auto& s = *reinterpret_cast<Search*>(data);
-            RECT bounds{};
-            if (GetWindow(window, GW_OWNER) != s.owner || !IsWindowVisible(window) || !IsExplorerPopupClass(window) || !GetWindowRect(window, &bounds) ||
-                !WindowOverlapsBar(bounds, s.bar) || IsCloakedWindow(window))
-                return TRUE;
-            s.found = true;
-            return FALSE;
-        },
-        reinterpret_cast<LPARAM>(&search));
-    return search.found;
+    RECT bounds{};
+    if (!GetWindowRect(window, &bounds) || !IsWindowVisible(window) || IsCloakedWindow(window))
+        bounds = {};
+    if (EqualRect(&popup->bounds, &bounds))
+        return false;
+    popup->bounds = bounds;
+    return true;
+}
+
+bool ExplorerFlyouts::SetForeground(HWND foreground)
+{
+    if (popups_.empty() || owner_ == foreground)
+        return false;
+    popups_.clear();
+    return true;
+}
+
+bool ExplorerFlyouts::Overlaps(const RECT& bar) const
+{
+    return std::ranges::any_of(popups_, [&](const Popup& popup) { return WindowOverlapsBar(popup.bounds, bar); });
 }
 
 bool IsMeetingShareToolbarBounds(LONG_PTR exStyle, const RECT& bounds, const RECT& barZone, float scale)
@@ -319,7 +334,6 @@ void Bar::UpdateCover()
                 leftAt_ = 0;
             }
         }
-        // A flyout may move after SHOW or already be destroyed when HIDE arrives.
         UpdateAutoHide();
         return;
     }

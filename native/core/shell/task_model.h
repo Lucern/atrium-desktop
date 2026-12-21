@@ -86,6 +86,8 @@ public:
     // its window for a message); called on the UI thread, while that window is not in front.
     void SetOnFlash(std::function<void(HWND)> onFlash);
     void SetOnForeground(std::function<void(HWND)> onForeground);
+    // Top-level windows, including owned flyouts that have no task entry.
+    void SetOnWindowVisibility(std::function<void(HWND, bool)> callback);
 
     // Icon for an item at `sizePx` (square), cached per key and size. Never
     // blocks for long: returns empty until loaded, then onChanged fires.
