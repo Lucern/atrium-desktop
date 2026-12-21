@@ -529,6 +529,8 @@ A 24-tall strip along the top of the screen. On the left sit the three titles At
 - Network speed: "↓ 1.8 MB/s  ↑ 12 KB/s" on one line, values left-aligned directly after their arrows.
 - Tooltip: the control library's tooltip, 4 from the bar.
 - When a kept app has new messages, the control library's attention dot (Red, pulsing) appears at the top-right corner of its icon.
+- A kept app with a tray icon shows that icon; without one, the app's own icon, and a click starts it. Optional "Only show running apps" (`menuBarAppsRunningOnly`): without a tray icon it takes no place, keeping its pin and order, and comes back to its place with its tray icon. At most 16 kept apps.
+- **Dragging:** a tray panel icon dragged onto the menu bar becomes a kept app where it is dropped; a kept app dragged along the menu bar changes places. A drag starts past the system drag threshold; the icon follows the pointer, a gap opens at the drop point and the icons either side slide apart; on release the icon settles into the gap in 180 ms. Dropped off the bar, already kept, or with 16 kept, nothing changes and the icon returns. With Windows animations off there is no sliding or settling.
 
 #### Styles
 
@@ -687,7 +689,7 @@ Width 384, card gap 8.
 
 #### Tray
 
-Each icon cell 40, icon 20, divider 12; at most 6 columns, balancing row lengths (13 items lay out as 5, 5, 3), at least 4 columns, last row left-aligned. Padding follows panel radius as clamp(0.65 R, 14, 22). Icon tooltips use the control library's tooltip; an attention dot appears at the top-right corner when an app requests attention. A "System tray" entry sits along the bottom.
+Each icon cell 40, icon 20, divider 12; at most 6 columns, balancing row lengths (13 items lay out as 5, 5, 3), at least 4 columns, last row left-aligned. Padding follows panel radius as clamp(0.65 R, 14, 22). Icon tooltips use the control library's tooltip; an attention dot appears at the top-right corner when an app requests attention. A "System tray" entry sits along the bottom. An icon can be dragged onto the menu bar to keep it there (§12).
 
 #### Window Preview
 
