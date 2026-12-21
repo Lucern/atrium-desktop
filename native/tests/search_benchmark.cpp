@@ -6,6 +6,7 @@
 #include "ui/sidebar_model.h"
 #include "ui/spotlight_layout.h"
 #include "ui/stage_rules.h"
+#include "ui/window_snapshot.h"
 
 #include <winrt/base.h>
 
@@ -112,6 +113,22 @@ bool MeasureThumbnail()
            }) >= 0;
 }
 
+bool MeasureStageSnapshot()
+{
+    constexpr int kW = 3840, kH = 2160;
+    std::vector<uint8_t> frame(size_t(kW) * kH * 4, 0x80);
+    auto measure = [&](const char* name, int w, int h, bool shadow) {
+        return Measure(name, 1, [&](int) {
+                   const auto picture = BuildWindowPictureFromBgra(frame.data(), kW, kH, kW * 4, w, h, 8.f, shadow);
+                   if (!picture.ok || picture.image.Empty())
+                       return false;
+                   const auto* center = picture.image.Data() + (size_t(h / 2 + kPicturePad) * picture.image.width + w / 2 + kPicturePad) * 4;
+                   return center[0] == 0x80 && center[3] == 255 && picture.shadow.Empty() != shadow;
+               }) >= 0;
+    };
+    return measure("stage_large_4k", kW, kH, false) && measure("stage_card_4k", 440, 248, true);
+}
+
 bool MeasureWindowModels(const std::vector<CatalogApp>& apps)
 {
     const auto cacheTime = Measure("icon_cache_600", 3, [&](int) {
@@ -155,7 +172,7 @@ int RunBenchmarks()
         const auto query = AppCatalog::PrepareQuery(queries[index]);
         return std::ranges::count_if(apps, [&](const auto& app) { return AppCatalog::MatchesPrepared(app, query); }) == kHits[index];
     });
-    if (catalog < 0 || !MeasureResults(apps) || !MeasureClipboard() || !MeasureThumbnail() || !MeasureWindowModels(apps))
+    if (catalog < 0 || !MeasureResults(apps) || !MeasureClipboard() || !MeasureThumbnail() || !MeasureWindowModels(apps) || !MeasureStageSnapshot())
         return 1;
     return catalog <= 2.0 ? 0 : 2;
 }

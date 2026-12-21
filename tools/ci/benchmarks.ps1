@@ -28,7 +28,9 @@ function Get-Median([double[]]$Values) {
 
 $baseline = @{}
 if ($previous.Count -ge 3) {
-    foreach ($name in $previous[0].PSObject.Properties.Name) {
+    # Older runs may predate a workload. Use every metric with three matching samples.
+    $names = $previous | ForEach-Object { $_.PSObject.Properties.Name } | Sort-Object -Unique
+    foreach ($name in $names) {
         $values = @($previous | ForEach-Object { $_.$name } | Where-Object { $_ -gt 0 })
         if ($values.Count -ge 3) { $baseline[$name] = Get-Median $values }
     }
@@ -68,7 +70,7 @@ function Invoke-Workload([string]$File, [string[]]$Options, [string[]]$Required)
 $metrics = [ordered]@{}
 Invoke-Workload atrium_search_benchmark @() @(
     'catalog_1000_ms', 'spotlight_results_layout_ms', 'clipboard_load_1000_ms', 'clipboard_filter_1000_ms',
-    'clipboard_thumbnail_1080p_ms', 'icon_cache_600_ms', 'stage_occlusion_40_ms'
+    'clipboard_thumbnail_1080p_ms', 'icon_cache_600_ms', 'stage_occlusion_40_ms', 'stage_large_4k_ms', 'stage_card_4k_ms'
 )
 Invoke-Workload atrium_index_bench @('--check-synthetic') @(
     'index_build_ms', 'index_bytes_per_file', 'index_private_mib', 'index_kernel32_ms',
