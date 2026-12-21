@@ -531,6 +531,7 @@ void WriteSystemJson(const json::JsonObject& o, const Settings& s)
     flag(L"menuBarDodge", s.menuBarDodge);
     flag(L"menuBarFullscreenHide", s.menuBarFullscreenHide);
     flag(L"menuBarMonochrome", s.menuBarMonochrome);
+    flag(L"menuBarAppsRunningOnly", s.menuBarAppsRunningOnly);
     str(L"menuBarStyle", s.menuBarStyle);
     WriteStringArrayJson(o, L"menuBarItems", s.menuBarItems);
     WriteStringArrayJson(o, L"controlRows", s.controlRows);
@@ -824,6 +825,7 @@ bool Settings::FromJson(const std::wstring& text, const Settings& base, Settings
     flag(L"menuBarDodge", s.menuBarDodge);
     flag(L"menuBarFullscreenHide", s.menuBarFullscreenHide);
     flag(L"menuBarMonochrome", s.menuBarMonochrome);
+    flag(L"menuBarAppsRunningOnly", s.menuBarAppsRunningOnly);
     str(L"menuBarStyle", s.menuBarStyle);
     ReadStringArrayJson(o, L"menuBarItems", s.menuBarItems);
     if (o.HasKey(L"controlButtonSize") && o.GetNamedValue(L"controlButtonSize").ValueType() == json::JsonValueType::Number) {

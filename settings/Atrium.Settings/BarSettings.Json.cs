@@ -184,6 +184,7 @@ internal sealed partial class BarSettings
             o["startIcon"] = StartIcon;
         if (Pins != null) o["pins"] = PinsJson(Pins);
         o["menuBarApps"] = PinsJson(MenuBarApps);
+        o["menuBarAppsRunningOnly"] = MenuBarAppsRunningOnly;
         // Every surface's key, null while it takes the global material (a patch then says so too).
         for (int i = 1; i < MaterialKeys.Length; i++)
             o[MaterialKeys[i]!] = Materials[i] is { } m ? MaterialJson(m) : null;
@@ -441,6 +442,7 @@ internal sealed partial class BarSettings
         if (s.Pins is { Count: > 64 }) s.Pins.RemoveRange(64, s.Pins.Count - 64);
         s.MenuBarApps = o?["menuBarApps"] is JsonArray menuApps ? ReadPins(menuApps) : [.. f.MenuBarApps];
         if (s.MenuBarApps.Count > MaxMenuBarApps) s.MenuBarApps.RemoveRange(MaxMenuBarApps, s.MenuBarApps.Count - MaxMenuBarApps);
+        s.MenuBarAppsRunningOnly = Flag("menuBarAppsRunningOnly", f.MenuBarAppsRunningOnly);
         s.Clamp();
         return s;
     }

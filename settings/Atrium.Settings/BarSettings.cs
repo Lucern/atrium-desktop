@@ -136,6 +136,7 @@ internal sealed partial class BarSettings
     public List<string> MenuBarItems { get; set; } = [.. MenuBarDefaultItemIds];
     public const int MaxMenuBarApps = 16;
     public List<PinnedApp> MenuBarApps { get; set; } = []; // apps kept on the menu bar, left of its entries
+    public bool MenuBarAppsRunningOnly { get; set; } // on: a kept app only while it has a live tray icon; off: always shown as a shortcut
     // The control centre's optional modules; kControlModules in native/core/control_rows.h. The switches, VPN (its own page), then the actions.
     public static readonly string[] ControlModuleIds =
         ["stage", "energysaver", "darkmode", "hotspot", "dnd", "airplane", "hideicons", "vpn", "screenshot", "record", "calculator", "settings"];
@@ -334,6 +335,7 @@ internal sealed partial class BarSettings
         BarEdge == o.BarEdge && StatusStyle == o.StatusStyle && MenuBar == o.MenuBar && MenuBarStyle == o.MenuBarStyle &&
         MenuBarAutoHide == o.MenuBarAutoHide && MenuBarDodge == o.MenuBarDodge && MenuBarFullscreenHide == o.MenuBarFullscreenHide &&
         MenuBarMonochrome == o.MenuBarMonochrome && MenuBarItems.SequenceEqual(o.MenuBarItems) && MenuBarApps.SequenceEqual(o.MenuBarApps) &&
+        MenuBarAppsRunningOnly == o.MenuBarAppsRunningOnly &&
         ControlRows.SequenceEqual(o.ControlRows) && ControlButtonSize == o.ControlButtonSize && NotifyTimeout == o.NotifyTimeout &&
         NotifyAlways == o.NotifyAlways &&
         NotifyHideBody == o.NotifyHideBody && NotifyShowIcon == o.NotifyShowIcon && NotifyFullscreen == o.NotifyFullscreen &&

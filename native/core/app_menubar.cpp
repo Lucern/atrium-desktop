@@ -276,6 +276,24 @@ void ConfigureMenuBar(MenuBar& bar)
         OpenSettings();
     }; // as macOS's apple menu opens the system's settings
     bar.onApp = OpenKeptApp;
+    bar.onAppReorder = [&bar](size_t from, size_t to) {
+        if (!g_app.server || from >= bar.Apps().size() || to >= bar.Apps().size())
+            return false;
+        const MenuBarAppId source = KeptAppIdentity(bar.Apps()[from]);
+        std::vector<PinnedApp> desired = bar.Apps();
+        if (!MoveMenuBarApp(desired, from, to))
+            return false;
+        MenuBarAppAnchor previous, next;
+        if (to > 0)
+            previous = KeptAppIdentity(desired[to - 1]);
+        if (to + 1 < desired.size())
+            next = KeptAppIdentity(desired[to + 1]);
+        MenuBarReorderChange change(source, std::move(previous), std::move(next));
+        const bool saved = g_app.server->Modify([&](Settings& s) { change.Apply(s.menuBarApps, KeptAppIdentity); });
+        if (saved && change.Moved())
+            SyncMenuBars(g_app.server->Current());
+        return saved && change.Moved();
+    };
     bar.appIdentity = KeptAppIdentity;
     bar.trayIconFor = KeptAppTrayIcon;
     bar.trayIconsFor = KeptAppTrayIcons;
@@ -334,8 +352,82 @@ void ConfigureMenuBar(MenuBar& bar)
     };
 }
 
+void CancelTrayMenuBarDrag()
+{
+    SharedMenuBarDragOverlay().Cancel();
+    ForMenuBars([](MenuBar& bar) { bar.CancelAppDrop(); });
+}
+
+void MoveTrayIconToMenuBar(const TrayIcon& icon, POINT at)
+{
+    MenuBarDragOverlay& overlay = SharedMenuBarDragOverlay();
+    if (overlay.Following())
+        overlay.Move(at);
+    else
+        overlay.Show(icon, at);
+    ForMenuBars([&](MenuBar& bar) { bar.TrackAppDrop(at); });
+}
+
+PinnedApp PinnedAppFromTrayIcon(const TrayIcon& icon)
+{
+    PinnedApp pin;
+    pin.name = TrayModel::Title(icon.tip);
+    pin.path = icon.exe;
+    if (pin.name.empty()) {
+        const size_t slash = icon.exe.find_last_of(L"\\/");
+        pin.name = slash == std::wstring::npos ? icon.exe : icon.exe.substr(slash + 1);
+    }
+    if (!icon.packageFamily.empty())
+        pin.aumid = detail::PackagedAumidForExe(icon.exe);
+    return pin;
+}
+
+bool DropTrayIconOnMenuBar(const TrayIcon& icon, POINT at)
+{
+    MenuBar* targetBar = nullptr;
+    ForMenuBars([&](MenuBar& bar) {
+        if (!targetBar && bar.TrackAppDrop(at))
+            targetBar = &bar;
+    });
+    if (!targetBar || !icon.trustedIdentity || icon.exe.empty() || !g_app.server) {
+        CancelTrayMenuBarDrag();
+        return false;
+    }
+    const auto drop = targetBar->TakeAppDrop(at);
+    if (!drop) {
+        CancelTrayMenuBarDrag();
+        return false;
+    }
+    const PinnedApp pin = PinnedAppFromTrayIcon(icon);
+    const auto identity = MenuBarIdentityWithPackageFamily(KeptAppIdentity(pin), icon.packageFamily);
+    MenuBarAppAnchor previous, next;
+    if (drop->appIndex > 0 && drop->appIndex <= targetBar->Apps().size())
+        previous = KeptAppIdentity(targetBar->Apps()[drop->appIndex - 1]);
+    if (drop->appIndex < targetBar->Apps().size())
+        next = KeptAppIdentity(targetBar->Apps()[drop->appIndex]);
+    MenuBarInsertChange change(pin, std::move(previous), std::move(next), identity);
+    const bool saved = g_app.server->Modify([&](Settings& s) { change.Apply(s.menuBarApps, KeptAppIdentity); });
+    const MenuBarAppInsertResult inserted = change.PersistedResult();
+    if (saved)
+        SyncMenuBars(g_app.server->Current());
+    else
+        targetBar->CancelAppDrop();
+    if (saved && inserted == MenuBarAppInsertResult::Added) {
+        SharedMenuBarDragOverlay().Drop(drop->center);
+        Log(L"menubar: tray icon kept at %zu (%s)", drop->appIndex, pin.name.c_str());
+    } else {
+        SharedMenuBarDragOverlay().Cancel();
+    }
+    return saved && inserted != MenuBarAppInsertResult::Full && inserted != MenuBarAppInsertResult::Unmapped;
+}
+
 void InitializeMenuBar(HINSTANCE instance)
 {
+    if (g_app.trayPanel) {
+        g_app.trayPanel->onMenuBarDrag = MoveTrayIconToMenuBar;
+        g_app.trayPanel->onMenuBarDragCancel = CancelTrayMenuBarDrag;
+        g_app.trayPanel->onMenuBarDrop = DropTrayIconOnMenuBar;
+    }
     g_app.menuBar = std::make_unique<MenuBar>(instance, std::wstring{}, true);
     ConfigureMenuBar(*g_app.menuBar);
     if (g_app.extras)
@@ -384,7 +476,7 @@ void SyncMenuBars(const Settings& settings, bool refresh)
     });
     const MenuBarVisibility visibility{settings.menuBarAutoHide, settings.menuBarFullscreenHide, settings.menuBarDodge};
     for (const auto& bar : retired)
-        bar->Apply(false, style, settings.menuBarItems, settings.menuBarApps, settings.menuBarMonochrome, visibility);
+        bar->Apply(false, style, settings.menuBarItems, settings.menuBarApps, settings.menuBarMonochrome, visibility, settings.menuBarAppsRunningOnly);
     retired.clear();
     if (closeActive)
         CloseBarPopups();
@@ -397,7 +489,7 @@ void SyncMenuBars(const Settings& settings, bool refresh)
     auto items = settings.menuBarItems;
     if (!settings.spotlight)
         std::erase(items, L"spotlight");
-    g_app.menuBar->Apply(on, style, items, settings.menuBarApps, settings.menuBarMonochrome, visibility);
+    g_app.menuBar->Apply(on, style, items, settings.menuBarApps, settings.menuBarMonochrome, visibility, settings.menuBarAppsRunningOnly);
     if (!on && g_app.activeMenuBar == g_app.menuBar.get())
         g_app.activeMenuBar = nullptr;
 
@@ -425,7 +517,7 @@ void SyncMenuBars(const Settings& settings, bool refresh)
         bar->SetWeatherLocation(weatherLoc);
         if (refresh)
             bar->RefreshDisplays();
-        bar->Apply(on, style, items, settings.menuBarApps, settings.menuBarMonochrome, visibility);
+        bar->Apply(on, style, items, settings.menuBarApps, settings.menuBarMonochrome, visibility, settings.menuBarAppsRunningOnly);
     }
 }
 

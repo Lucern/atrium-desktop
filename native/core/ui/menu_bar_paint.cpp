@@ -3,6 +3,7 @@
 #include "localization.h"
 #include "log.h"
 #include "render/ime_glyph_data.h"
+#include "motion.h"
 #include "render/ui_font.h"
 #include "render/wifi_glyph.h"
 #include "shell/tray_model.h"
@@ -267,7 +268,7 @@ int MenuBar::ItemAt(POINT px) const
     for (size_t i = 0; i < items_.size(); ++i)
         if (x >= items_[i].left && x < items_[i].right) {
             const auto& k = items_[i].key;
-            return (k == L"#battery" || k == L"#sysmon") ? -1 : int(i); // display-only status entries
+            return (k == L"#battery" || k == L"#sysmon" || k == L"#app-hole") ? -1 : int(i); // display-only entries
         }
     return -1;
 }
@@ -285,11 +286,12 @@ bool MenuBar::SyncAppSlots()
                 icons.push_back(std::move(one));
         }
         if (icons.empty()) {
-            next.push_back({i, nullptr});
-        } else {
-            for (auto& icon : icons)
-                next.push_back({i, std::move(icon)});
+            if (!appsRunningOnly_)
+                next.push_back({i, {}});
+            continue;
         }
+        for (auto& icon : icons)
+            next.push_back({i, std::move(icon)});
     }
     const bool changed = next.size() != appSlots_.size() || !std::equal(next.begin(), next.end(), appSlots_.begin(), [](const AppSlot& a, const AppSlot& b) {
                              return a.appIndex == b.appIndex && SameTraySlotBinding(a.tray.get(), b.tray.get());
@@ -302,6 +304,14 @@ bool MenuBar::SyncAppSlots()
 }
 
 std::shared_ptr<const TrayIcon> MenuBar::TrayForSlot(size_t slot) const { return slot < appSlots_.size() ? appSlots_[slot].tray : nullptr; }
+
+std::shared_ptr<const IconImage> MenuBar::DragImageForSlot(size_t slot) const
+{
+    if (const auto tray = TrayForSlot(slot); tray && tray->image)
+        return tray->image;
+    const size_t appIdx = slot < appSlots_.size() ? appSlots_[slot].appIndex : slot;
+    return appIdx < appIcons_.size() && !appIcons_[appIdx].Empty() ? std::make_shared<const IconImage>(appIcons_[appIdx]) : nullptr;
+}
 
 void MenuBar::TrayChanged()
 {
@@ -316,6 +326,12 @@ void MenuBar::TrayChanged()
         resized = PrepareSlot(i) != old;
     }
     if (slotsChanged || resized) {
+        if (slotsChanged) {
+            if (appDragging_ || appDragArmed_)
+                CancelAppDragging();
+            else if (dropPreview_)
+                CancelAppDrop();
+        }
         hover_ = pressed_ = -1;
         HideHoverTip();
         Layout();
@@ -363,15 +379,8 @@ void MenuBar::LayoutMonitors(float& r)
 }
 
 // The titles from the left, the entries from the right (DIP).
-void MenuBar::Layout()
+void MenuBar::LayoutTitles(float& x)
 {
-    const std::wstring hoverKey = (hover_ >= 0 && size_t(hover_) < items_.size()) ? items_[size_t(hover_)].key : std::wstring{};
-    const std::wstring pressedKey = (pressed_ >= 0 && size_t(pressed_) < items_.size()) ? items_[size_t(pressed_)].key : std::wstring{};
-    const std::wstring tipKey = (hoverTipItem_ >= 0 && size_t(hoverTipItem_) < items_.size()) ? items_[size_t(hoverTipItem_)].key : std::wstring{};
-
-    items_.clear();
-    const float w = float(rect_.right - rect_.left) / scale_;
-    float x = kEdge;
     auto title = [&](const wchar_t* id, const std::wstring& text, bool bold) {
         if (!Shows(id))
             return;
@@ -383,8 +392,10 @@ void MenuBar::Layout()
     title(L"settings", Tr(L"Settings"), false);
     title(L"files", Tr(L"Files"), false);
     titleCount_ = items_.size();
-    // The entries from the right end leftwards: the reverse of kMenuBarItems' order, then the kept apps.
-    float r = w - kEdge;
+}
+
+void MenuBar::LayoutStatusEntries(float& r)
+{
     if (Shows(L"clock")) { // measured with zeros: the minutes' digits never move the row
         std::wstring sample = clock_;
         std::ranges::replace_if(sample, [](wchar_t ch) { return ch >= L'1' && ch <= L'9'; }, L'0');
@@ -415,14 +426,94 @@ void MenuBar::Layout()
     if (Shows(L"tray"))
         PlaceEntry(r, L"#tray", InkWidth(Icon::ChevronDown));
     LayoutMonitors(r);
-    for (size_t i = appSlots_.size(); i-- > 0;)
-        PlaceEntry(r, L"#app:" + std::to_wstring(i), PrepareSlot(i));
+}
+
+void MenuBar::LayoutKeptApps(float& r)
+{
+    std::vector<int> order;
+    order.reserve(appSlots_.size() + (dropPreview_ ? 1 : 0));
+    for (size_t i = 0; i < appSlots_.size(); ++i)
+        if (!dropPreview_ || !dropSourceSlot_ || i != *dropSourceSlot_)
+            order.push_back(int(i));
+    if (dropPreview_)
+        order.insert(order.begin() + ptrdiff_t(std::min(dropInsert_, order.size())), -1);
+    for (size_t n = order.size(); n-- > 0;) {
+        const int slot = order[n];
+        if (slot < 0) {
+            const float left = r - kAppH - 2 * kPad;
+            items_.push_back({L"#app-hole", left, r, 0.f, L"#app-hole"});
+            r = left;
+        } else {
+            const float content = PrepareSlot(size_t(slot));
+            const float left = r - content - 2 * kPad;
+            items_.push_back({L"#app:" + std::to_wstring(slot), left, r, 0.f, AppMotionKey(size_t(slot))});
+            r = left;
+        }
+    }
+}
+
+void MenuBar::UpdateDragOffsets(const std::map<std::wstring, float>& oldPositions)
+{
+    if (oldPositions.empty())
+        return;
+    std::map<std::wstring, float> nextOffsets;
+    if (MenuBarAnimationsEnabled())
+        for (const Item& item : items_) {
+            const std::wstring key = item.motionKey.empty() ? item.key : item.motionKey;
+            const auto old = oldPositions.find(key);
+            if (old != oldPositions.end() && std::abs(old->second - item.left) > 0.05f)
+                nextOffsets[key] = old->second - item.left;
+        }
+    dragOffsets_ = std::move(nextOffsets);
+}
+
+void MenuBar::Layout()
+{
+    const std::wstring hoverKey = (hover_ >= 0 && size_t(hover_) < items_.size()) ? items_[size_t(hover_)].key : std::wstring{};
+    const std::wstring pressedKey = (pressed_ >= 0 && size_t(pressed_) < items_.size()) ? items_[size_t(pressed_)].key : std::wstring{};
+    const std::wstring tipKey = (hoverTipItem_ >= 0 && size_t(hoverTipItem_) < items_.size()) ? items_[size_t(hoverTipItem_)].key : std::wstring{};
+    std::map<std::wstring, float> oldPositions;
+    if (dropPreview_ || dropDirty_ || !dragOffsets_.empty())
+        for (const Item& item : items_) {
+            const std::wstring key = item.motionKey.empty() ? item.key : item.motionKey;
+            const auto offset = dragOffsets_.find(key);
+            oldPositions[key] = item.left + (offset != dragOffsets_.end() ? offset->second : 0.f);
+        }
+
+    items_.clear();
+    const float w = float(rect_.right - rect_.left) / scale_;
+    float x = kEdge;
+    LayoutTitles(x);
+    // The entries from the right end leftwards: the reverse of kMenuBarItems' order, then the kept apps.
+    float r = w - kEdge;
+    LayoutStatusEntries(r);
+    LayoutKeptApps(r);
 
     hover_ = FindItemIndex(hoverKey);
     pressed_ = FindItemIndex(pressedKey);
     hoverTipItem_ = FindItemIndex(tipKey);
     if (hoverTipItem_ < 0 && tooltip_ && tooltip_->Visible())
         HideHoverTip();
+    UpdateDragOffsets(oldPositions);
+}
+
+std::wstring MenuBar::AppMotionKey(size_t slot) const
+{
+    if (slot >= appSlots_.size())
+        return {};
+    const AppSlot& entry = appSlots_[slot];
+    std::wstring key = L"app|";
+    if (entry.appIndex < appIds_.size())
+        key += appIds_[entry.appIndex].first + L"|" + appIds_[entry.appIndex].second;
+    if (const auto& tray = entry.tray) {
+        key += L"|" + tray->hostKey + L"|" + tray->recordId + L"|" + std::to_wstring(tray->pid) + L"|" + std::to_wstring(tray->exeOrdinal) + L"|" +
+               std::to_wstring(tray->order) + L"|" + std::to_wstring(tray->index);
+        for (int id : tray->runtimeId)
+            key += L"|" + std::to_wstring(id);
+    } else {
+        key += L"|slot|" + std::to_wstring(slot);
+    }
+    return key;
 }
 
 void MenuBar::PruneSlotBitmaps()
@@ -567,12 +658,38 @@ void MenuBar::Paint(Canvas& c)
         field.dark.clear();
         titleInk_.set = statusInk_.set = false;
     }
+    const bool dragMoving = AdvanceDragMotion(c);
     const float fallback = c.inkDark;
     PaintGroup(c, field, 0, titleCount_, titleInk_);
     c.inkDark = fallback;
     PaintGroup(c, field, titleCount_, items_.size(), statusInk_);
     if (groupTransform)
         c.EndGroup();
+    if (dragMoving)
+        c.Continue();
+    else if (!dragOffsets_.empty()) {
+        dragOffsets_.clear();
+        dragMotionMs_ = 0;
+    }
+}
+
+bool MenuBar::AdvanceDragMotion(Canvas& c)
+{
+    const double dragDt = dragMotionMs_ > 0 ? std::clamp(c.now - dragMotionMs_, 0.0, 100.0) : 0;
+    if (!dragOffsets_.empty())
+        dragMotionMs_ = c.now;
+    bool dragMoving = false;
+    for (const Item& it : items_) {
+        const std::wstring motionKey = it.motionKey.empty() ? it.key : it.motionKey;
+        if (auto offset = dragOffsets_.find(motionKey); offset != dragOffsets_.end()) {
+            float value = MenuBarAnimationsEnabled() ? motion::Approach(offset->second, 0.f, dragDt, 16) : 0.f;
+            if (std::abs(value) < 0.05f)
+                value = 0;
+            offset->second = value;
+            dragMoving |= value != 0;
+        }
+    }
+    return dragMoving;
 }
 
 namespace {
@@ -635,10 +752,26 @@ void MenuBar::PaintGroup(Canvas& c, const InkField& field, size_t begin, size_t 
     const float inset = std::floor(kPlateInset * c.scale) / c.scale;
     for (size_t i = begin; i < end; ++i) {
         const Item& it = items_[i];
+        Item drawn = it;
+        const std::wstring motionKey = it.motionKey.empty() ? it.key : it.motionKey;
+        if (auto offset = dragOffsets_.find(motionKey); offset != dragOffsets_.end()) {
+            drawn.left += offset->second;
+            drawn.right += offset->second;
+        }
+        if (it.key == L"#app-hole") {
+            D2D1_COLOR_F p = c.theme.hover;
+            p.a *= 0.5f;
+            const D2D1_RECT_F hole = D2D1::RectF(drawn.left + 2, inset, drawn.right - 2, kHeight - inset);
+            c.Fill(hole, design::kRadiusXs, p);
+            D2D1_COLOR_F edge = c.theme.text;
+            edge.a *= 0.20f;
+            c.Stroke(hole, design::kRadiusXs, edge, 1);
+            continue;
+        }
         const kit::State st = states_.Of(c, it.key, int(i) == hover_, int(i) == pressed_);
         if (const D2D1_COLOR_F plate = kit::Plate(c.theme, st); plate.a > 0)
-            c.Fill(D2D1::RectF(it.left, inset, it.right, kHeight - inset), design::kRadiusXs, plate);
-        PaintEntry(c, it, c.theme.text);
+            c.Fill(D2D1::RectF(drawn.left, inset, drawn.right, kHeight - inset), design::kRadiusXs, plate);
+        PaintEntry(c, drawn, c.theme.text);
     }
 }
 
