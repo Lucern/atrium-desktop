@@ -155,6 +155,7 @@ struct Settings {
     std::wstring menuBarStyle = L"light";
     std::vector<std::wstring> menuBarItems{std::begin(kMenuBarDefaultItems), std::end(kMenuBarDefaultItems)}; // shown on its right (kMenuBarItems)
     std::vector<PinnedApp> menuBarApps; // apps kept on the menu bar, left of its entries (max 16)
+    bool menuBarAppsRunningOnly = false; // true: a kept app's slot only while it has a live tray icon; false: always shows it as a shortcut
     std::vector<std::wstring> controlRows{L"wide:stage"}; // the control centre's optional modules in rows (control_rows.h)
     int controlButtonSize = 56; // a round button's diameter there, DIP (56, 64 or 72; its row is 72 tall)
     // One Dock, summoned at another display's bottom edge, as on macOS.

@@ -488,6 +488,23 @@ void HandleCatalogMessage(bool listChanged)
         g_app.extras->OnCatalogChanged(listChanged);
 }
 
+void PostTrayAreaFallbackNotice(WPARAM w)
+{
+    static ULONGLONG lastTrayNotice = 0;
+    const auto now = GetTickCount64();
+    if (g_app.notes && (!lastTrayNotice || now - lastTrayNotice >= 30000)) {
+        lastTrayNotice = now;
+        Notice notice;
+        notice.source = L"atrium";
+        notice.app = L"Atrium";
+        notice.countUnread = false;
+        notice.title = Tr(w == 2 ? L"Use the Windows notification area" : L"Windows notification area is unavailable");
+        notice.body = Tr(w == 2 ? L"Select the icon in the Windows hidden icons panel." :
+                                  L"Temporarily turn off Hide system taskbar, open the hidden icons panel, and try again.");
+        g_app.notes->Post(std::move(notice));
+    }
+}
+
 void HandleTrayIconsMessage(HWND h, WPARAM w)
 {
     if (w == 6) {
@@ -508,19 +525,7 @@ void HandleTrayIconsMessage(HWND h, WPARAM w)
         KillTimer(h, kTrayFocusTimer);
         if (g_app.trayPanel)
             g_app.trayPanel->Close();
-        static ULONGLONG lastTrayNotice = 0;
-        const auto now = GetTickCount64();
-        if (g_app.notes && (!lastTrayNotice || now - lastTrayNotice >= 30000)) {
-            lastTrayNotice = now;
-            Notice notice;
-            notice.source = L"atrium";
-            notice.app = L"Atrium";
-            notice.countUnread = false;
-            notice.title = Tr(w == 2 ? L"Use the Windows notification area" : L"Windows notification area is unavailable");
-            notice.body = Tr(w == 2 ? L"Select the icon in the Windows hidden icons panel." :
-                                      L"Temporarily turn off Hide system taskbar, open the hidden icons panel, and try again.");
-            g_app.notes->Post(std::move(notice));
-        }
+        PostTrayAreaFallbackNotice(w);
         return;
     }
     SyncRemoteCompatibility();

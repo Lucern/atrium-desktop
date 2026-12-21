@@ -325,6 +325,17 @@ TEST(DisplaySettingsTest, MenuBarMonochromeRoundTrip)
     EXPECT_TRUE(parsed.menuBarMonochrome);
 }
 
+TEST(DisplaySettingsTest, MenuBarAppsRunningOnlyDefaultsToShowingEveryPinnedApp)
+{
+    Settings settings, parsed;
+    EXPECT_FALSE(settings.menuBarAppsRunningOnly) << "kept apps show as shortcuts by default";
+    EXPECT_TRUE(Settings::FromJson(LR"({})", Settings{}, parsed) && !parsed.menuBarAppsRunningOnly) << "a missing key keeps the default";
+    settings.menuBarAppsRunningOnly = true;
+    EXPECT_TRUE(Settings::FromJson(settings.ToJson(), Settings{}, parsed) && parsed.menuBarAppsRunningOnly) << "survives a round trip";
+    EXPECT_TRUE(Settings::FromJson(LR"({})", settings, parsed) && parsed.menuBarAppsRunningOnly) << "a partial update keeps it";
+    EXPECT_TRUE(Settings::FromJson(LR"({"menuBarAppsRunningOnly":false})", settings, parsed) && !parsed.menuBarAppsRunningOnly) << "an explicit false is read";
+}
+
 TEST(DisplaySettingsTest, MenuBarItemsKeepTheirOrderAndTheSystemsEntries)
 {
     Settings parsed;

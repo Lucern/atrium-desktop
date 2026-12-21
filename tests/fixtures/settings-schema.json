@@ -46,6 +46,7 @@
     "menuBarMonochrome": {"type": "bool", "default": true},
     "menuBarItems": {"type": "stringArray", "default": ["atrium", "settings", "files", "tray", "ime", "weather", "bluetooth", "battery", "network", "spotlight", "control", "nowplaying", "clock"], "maxCount": 15},
     "menuBarApps": {"type": "pins", "default": [], "maxCount": 16},
+    "menuBarAppsRunningOnly": {"type": "bool", "default": false},
     "menuBarStyle": {"type": "enum", "default": "light", "values": ["light", "dark", "transparent", "system"], "fallback": "light"},
     "controlRows": {"type": "stringArray", "default": ["wide:stage"], "maxCount": 8},
     "controlButtonSize": {"type": "number", "default": 56, "min": 56, "max": 72},

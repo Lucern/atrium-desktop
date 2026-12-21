@@ -159,9 +159,10 @@ public sealed partial class MainWindow
     // The page's and the inspector's controls are the user controls'; their events come here.
     private void InitMenuBarPage()
     {
-        MainMenuBar.AddAppsButton.Click += OnAddMenuBarApps;
         MainMenuBar.MenuBarAppList.ItemsSource = _menuBarApps;
+        MainMenuBar.AddAppsButton.Click += OnAddMenuBarApps;
         MainMenuBar.MenuBarAppsDragCompleted += OnMenuBarAppsDragCompleted;
+        MainMenuBar.MenuBarRunningOnlyToggled += OnMenuBarRunningOnlyToggled;
         SideMenuBar.MenuBarSwitch.Toggled += OnMenuBarToggled;
         foreach (var radio in new[] { SideMenuBar.MenuBarHideNever, SideMenuBar.MenuBarHideFullscreen, SideMenuBar.MenuBarHideAlways })
             radio.Checked += OnMenuBarAutoHideChecked;
@@ -203,6 +204,7 @@ public sealed partial class MainWindow
             }
         }
         RefreshMenuBarApps();
+        MainMenuBar.MenuBarRunningOnlySwitch.IsOn = CurrentSettings.MenuBarAppsRunningOnly;
         SideMenuBar.MenuBarSwitch.IsOn = CurrentSettings.MenuBar;
         (CurrentSettings.MenuBarAutoHide switch
         {
@@ -281,12 +283,8 @@ public sealed partial class MainWindow
         SyncMenuBarApps();
     }
 
-    internal static bool SamePinnedAppIdentity(PinnedApp a, PinnedApp b) =>
-        string.Equals(a.Path, b.Path, StringComparison.OrdinalIgnoreCase) &&
-        string.Equals(a.Aumid, b.Aumid, StringComparison.OrdinalIgnoreCase) &&
-        string.Equals(a.Args, b.Args, StringComparison.OrdinalIgnoreCase);
-
-    // Chosen in Launchpad, as apps are chosen for its categories; each once, at most MaxMenuBarApps.
+    // Add apps by hand, chosen in Launchpad (as the dock and Stage Manager do), alongside dragging a
+    // running app's tray icon onto the bar. Each app once, at most MaxMenuBarApps.
     private async void OnAddMenuBarApps(object sender, RoutedEventArgs e)
     {
         var button = (Button)sender;
@@ -308,6 +306,11 @@ public sealed partial class MainWindow
         }
         if (added) SyncMenuBarApps();
     }
+
+    internal static bool SamePinnedAppIdentity(PinnedApp a, PinnedApp b) =>
+        string.Equals(a.Path, b.Path, StringComparison.OrdinalIgnoreCase) &&
+        string.Equals(a.Aumid, b.Aumid, StringComparison.OrdinalIgnoreCase) &&
+        string.Equals(a.Args, b.Args, StringComparison.OrdinalIgnoreCase);
 
     // A feature's own “Show on the menu bar”, right under its “Show on the taskbar”: the tray, the input
     // method, the status and the time (MainWindow.xaml), now playing and Spotlight (MainWindow.Extras.cs).
@@ -343,6 +346,10 @@ public sealed partial class MainWindow
         SideMenuBar.MenuBarDodge.Visibility = mode != "always" ? Visibility.Visible : Visibility.Collapsed;
         SideMenuBar.MenuBarFullscreenHide.Visibility = mode == "never" ? Visibility.Visible : Visibility.Collapsed;
     }
+
+    // Off (the default): a pinned app stays on the menu bar as a shortcut; on: only while it runs.
+    private void OnMenuBarRunningOnlyToggled(object s, RoutedEventArgs e) =>
+        Set(x => x.MenuBarAppsRunningOnly = MainMenuBar.MenuBarRunningOnlySwitch.IsOn);
 
     private void OnMenuBarStyleChecked(object s, RoutedEventArgs e)
     {

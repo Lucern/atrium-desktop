@@ -559,10 +559,7 @@ bool HostedSuppressesDuplicateExe(const std::vector<HostedEntry>& hosted, const 
 }
 } // namespace
 
-bool ParseExplorerRecordId(std::wstring_view recordId, uint32_t& pid, uint64_t& hwnd, uint64_t& uid)
-{
-    return ParseExplorerUidKey(recordId, pid, hwnd, uid);
-}
+bool ParseExplorerRecordId(std::wstring_view recordId, uint32_t& pid, uint64_t& hwnd, uint64_t& uid) { return ParseExplorerUidKey(recordId, pid, hwnd, uid); }
 
 std::wstring RepairMojibakeTip(const std::wstring& tip)
 {
