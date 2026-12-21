@@ -17,6 +17,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <map>
 #include <random>
 
 namespace json = winrt::Windows::Data::Json;
@@ -478,6 +479,39 @@ std::wstring SerializeWidgetLayoutJson(const WidgetLayoutData& data)
     return std::wstring(o.Stringify());
 }
 
+bool RebindWidgetDisplays(std::vector<WidgetRecord>& widgets, const std::vector<WidgetDisplay>& displays, std::vector<BYTE> (*identity)(const std::wstring&))
+{
+    std::vector<std::wstring> offline;
+    for (const auto& w : widgets)
+        if (std::ranges::find(displays, w.display, &WidgetDisplay::id) == displays.end())
+            AddUniqueDisplay(offline, w.display);
+    auto occupied = [&](const WidgetDisplay& d) { return std::ranges::find(widgets, d.id, &WidgetRecord::display) != widgets.end(); };
+    if (offline.empty() || std::ranges::all_of(displays, occupied))
+        return false;
+
+    // A path can change with the connector. Only move a whole layout on a one-to-one
+    // match, counting even occupied online displays when checking for ambiguity.
+    std::map<std::vector<BYTE>, std::vector<std::wstring>> saved, online;
+    for (const auto& id : offline)
+        saved[identity(id)].push_back(id);
+    for (const auto& d : displays)
+        online[identity(d.id)].push_back(d.id);
+    bool changed = false;
+    for (const auto& [key, sources] : saved) {
+        const auto target = online.find(key);
+        if (key.empty() || sources.size() != 1 || target == online.end() || target->second.size() != 1)
+            continue;
+        const auto& id = target->second.front();
+        if (std::ranges::find(widgets, id, &WidgetRecord::display) != widgets.end())
+            continue;
+        for (auto& w : widgets)
+            if (w.display == sources.front())
+                w.display = id;
+        changed = true;
+    }
+    return changed;
+}
+
 bool SeedMissingWidgetDisplays(std::vector<WidgetRecord>& widgets, std::vector<std::wstring>& seededDisplays, const std::vector<WidgetDisplay>& displays,
                                const std::wstring& desktopDisplayId, bool allDisplays)
 {
@@ -724,13 +758,19 @@ void DesktopWidgets::LoadDefaults()
 
 bool DesktopWidgets::SeedActiveDisplays()
 {
+    if (!allDisplays_)
+        return false;
     std::vector<WidgetRecord> records;
     records.reserve(widgets_.size());
     for (const auto& w : widgets_)
         records.push_back({w->kind, w->size, w->savedCol, w->savedRow, w->display, CopyWidgetContent(w->content)});
     const size_t before = records.size();
-    if (!SeedMissingWidgetDisplays(records, seededDisplays_, displays_, desktopDisplayId_, allDisplays_))
+    const bool rebound = RebindWidgetDisplays(records, displays_, MonitorIdentity);
+    if (!SeedMissingWidgetDisplays(records, seededDisplays_, displays_, desktopDisplayId_, allDisplays_) && !rebound)
         return false;
+    if (rebound)
+        for (size_t i = 0; i < before; ++i)
+            widgets_[i]->display = records[i].display;
     for (size_t i = before; i < records.size(); ++i)
         AddLoadedWidget(records[i].kind, records[i].size, records[i].col, records[i].row, records[i].display, records[i].content);
     return true;

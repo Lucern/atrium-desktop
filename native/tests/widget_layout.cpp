@@ -7,6 +7,42 @@
 
 using namespace atrium;
 
+TEST(WidgetLayoutTest, ReconnectMovesLayoutEvenWhenBothPathsWereSeeded)
+{
+    WidgetLayoutData layout;
+    layout.seededDisplays = {L"internal", L"old", L"new"};
+    layout.widgets = {{WidgetKind::Notes, WidgetSize::Small, 2, 3, L"old", {}}, {WidgetKind::Calendar, WidgetSize::Medium, 0, 1, L"old", {}}};
+    layout.widgets.front().content.text = L"keep me";
+    const std::vector<WidgetDisplay> screens{{L"internal"}, {L"new"}};
+    auto identity = [](const std::wstring& id) { return std::vector<BYTE>{BYTE(id == L"internal" ? 1 : 2)}; };
+    ASSERT_TRUE(RebindWidgetDisplays(layout.widgets, screens, identity));
+    EXPECT_FALSE(SeedMissingWidgetDisplays(layout.widgets, layout.seededDisplays, screens, L"internal", true));
+    WidgetLayoutData restored;
+    ASSERT_TRUE(ParseWidgetLayoutJson(SerializeWidgetLayoutJson(layout), L"internal", restored));
+    ASSERT_EQ(restored.widgets.size(), 2u);
+    EXPECT_EQ(restored.widgets.front().display, L"new");
+    EXPECT_EQ(restored.widgets.front().content.text, L"keep me");
+    EXPECT_EQ(restored.widgets.front().col, 2);
+    EXPECT_EQ(restored.widgets.front().row, 3);
+    EXPECT_EQ(restored.widgets.back().display, L"new");
+    EXPECT_EQ(restored.widgets.back().size, WidgetSize::Medium);
+    EXPECT_FALSE(RebindWidgetDisplays(restored.widgets, screens, identity));
+}
+
+TEST(WidgetLayoutTest, ReconnectNeverMergesOrGuessesBetweenLayouts)
+{
+    std::vector<WidgetRecord> widgets{{WidgetKind::Clock, WidgetSize::Small, 0, 0, L"old", {}}};
+    auto same = [](const std::wstring&) { return std::vector<BYTE>{1}; };
+    EXPECT_FALSE(RebindWidgetDisplays(widgets, {{L"new"}}, [](const std::wstring&) { return std::vector<BYTE>{}; }));
+    EXPECT_FALSE(RebindWidgetDisplays(widgets, {{L"new"}, {L"other"}}, same));
+    widgets.push_back({WidgetKind::Notes, WidgetSize::Small, 1, 1, L"other", {}});
+    EXPECT_FALSE(RebindWidgetDisplays(widgets, {{L"new"}}, same));
+    EXPECT_FALSE(
+        RebindWidgetDisplays(widgets, {{L"other"}, {L"internal"}}, [](const std::wstring& id) { return std::vector<BYTE>{BYTE(id == L"internal" ? 1 : 2)}; }));
+    EXPECT_EQ(widgets.front().display, L"old");
+    EXPECT_EQ(widgets.back().display, L"other");
+}
+
 // The card's own numbers come back from the shared layout, so the music widget draws its rows.
 TEST(WidgetLayoutTest, NowPlayingLayoutIsTheCard)
 {

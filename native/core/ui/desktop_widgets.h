@@ -88,6 +88,7 @@ RECT WidgetDisplayCellRect(const WidgetDisplay& display, int col, int row, Widge
 WidgetContent CopyWidgetContent(const WidgetContent& src);
 bool ParseWidgetLayoutJson(const std::wstring& text, const std::wstring& desktopDisplayId, WidgetLayoutData& out);
 std::wstring SerializeWidgetLayoutJson(const WidgetLayoutData& data);
+bool RebindWidgetDisplays(std::vector<WidgetRecord>& widgets, const std::vector<WidgetDisplay>& displays, std::vector<BYTE> (*identity)(const std::wstring&));
 bool SeedMissingWidgetDisplays(std::vector<WidgetRecord>& widgets, std::vector<std::wstring>& seededDisplays, const std::vector<WidgetDisplay>& displays,
                                const std::wstring& desktopDisplayId, bool allDisplays);
 WidgetDropTarget ResolveWidgetDropTarget(const std::vector<WidgetDisplay>& activeDisplays, const std::wstring& sourceDisplay, int sourceCol, int sourceRow,

@@ -4,6 +4,7 @@
 #include "win32_path.h"
 
 #include <dwmapi.h>
+#include <setupapi.h>
 #include <shellapi.h>
 #include <shellscalingapi.h>
 
@@ -237,6 +238,56 @@ bool CoversMonitor(HWND window, const RECT& r)
     MONITORINFO mi{sizeof(mi)};
     return GetMonitorInfoW(MonitorFromWindow(window, MONITOR_DEFAULTTONEAREST), &mi) && r.left <= mi.rcMonitor.left && r.top <= mi.rcMonitor.top &&
            r.right >= mi.rcMonitor.right && r.bottom >= mi.rcMonitor.bottom;
+}
+
+namespace {
+
+bool HasMonitorSerial(const std::vector<BYTE>& edid)
+{
+    if (edid.size() < 128)
+        return false;
+    DWORD serial = 0;
+    memcpy(&serial, edid.data() + 12, sizeof(serial));
+    if (serial && serial != MAXDWORD)
+        return true;
+    // Some panels carry a serial only in a text descriptor in the base block.
+    for (size_t i = 54; i < 126; i += 18) {
+        if (edid[i] || edid[i + 1] || edid[i + 2] || edid[i + 3] != 0xff)
+            continue;
+        for (size_t j = i + 5; j < i + 18; ++j)
+            if (edid[j] > ' ' && edid[j] != '0')
+                return true;
+    }
+    return false;
+}
+
+} // namespace
+
+std::vector<BYTE> MonitorIdentity(const std::wstring& interfacePath)
+{
+    // Ask SetupAPI for the device behind the saved interface, without parsing its opaque path.
+    HDEVINFO set = SetupDiCreateDeviceInfoList(nullptr, nullptr);
+    if (set == INVALID_HANDLE_VALUE)
+        return {};
+    std::vector<BYTE> edid;
+    SP_DEVICE_INTERFACE_DATA iface{sizeof(iface)};
+    if (SetupDiOpenDeviceInterfaceW(set, interfacePath.c_str(), 0, &iface)) {
+        SP_DEVINFO_DATA device{sizeof(device)};
+        // The size query populates device even though no path buffer was supplied.
+        SetupDiGetDeviceInterfaceDetailW(set, &iface, nullptr, 0, nullptr, &device);
+        HKEY key = SetupDiOpenDevRegKey(set, &device, DICS_FLAG_GLOBAL, 0, DIREG_DEV, KEY_QUERY_VALUE);
+        if (key != INVALID_HANDLE_VALUE) {
+            DWORD size = 0;
+            if (RegGetValueW(key, nullptr, L"EDID", RRF_RT_REG_BINARY, nullptr, nullptr, &size) == ERROR_SUCCESS && size) {
+                edid.resize(size);
+                if (RegGetValueW(key, nullptr, L"EDID", RRF_RT_REG_BINARY, nullptr, edid.data(), &size) != ERROR_SUCCESS || !HasMonitorSerial(edid))
+                    edid.clear();
+            }
+            RegCloseKey(key);
+        }
+    }
+    SetupDiDestroyDeviceInfoList(set);
+    return edid;
 }
 
 std::vector<DisplayInfo> ConnectedDisplays()

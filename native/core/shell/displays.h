@@ -25,6 +25,8 @@ struct DisplayInfo {
 };
 
 std::vector<DisplayInfo> ConnectedDisplays();
+// Also works for disconnected monitor interfaces still registered with Windows.
+std::vector<BYTE> MonitorIdentity(const std::wstring& interfacePath);
 // Empty or disconnected ID temporarily uses the primary display; the saved ID is retained.
 HMONITOR ResolveDisplay(const std::vector<DisplayInfo>& displays, const std::wstring& id);
 // No decision for other screens or empty frames; the first app on this screen decides.
