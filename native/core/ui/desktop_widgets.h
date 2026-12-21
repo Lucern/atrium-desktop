@@ -116,6 +116,7 @@ public:
     void ClearAddTarget();
     void OnShellRestart();
     void ReconnectMedia();
+    void SampleNetworkWith(NetworkMonitor& bar);
     static bool ParseNames(const std::wstring& kind, const std::wstring& size, WidgetKind& outKind, WidgetSize& outSize);
 
     std::function<void()> onCalendar;    // a calendar widget was clicked
@@ -123,6 +124,7 @@ public:
     // The apps' box's “+”: Launchpad picking apps (those `chosen` ticked), done with the ones ticked.
     std::function<void(const std::vector<std::wstring>& chosen, std::function<void(const std::vector<CatalogApp>&)> done)> onPickApps;
     std::function<void()> onStatusRequest;
+    std::function<bool()> menuSamplesNetwork;
     GlassMenu* menu = nullptr;           // a widget's menu (main's)
 
 private:
@@ -231,7 +233,7 @@ private:
     void PhotoWorker();
     void SampleSystem();
     void OnMedia(LPARAM lp);       // a new snapshot of the session (WM_WIDGET_MEDIA)
-    void UpdateSources();          // the media session and the desktop read only while their widgets show
+    void UpdateSources();          // membership, display layout, clock location or shelf pins changed
     bool ActivateHit(Widget& w);   // a music widget's control, an organizer's item or filter: true when one was hit
 
     friend struct DesktopWidgetsTestAccess;

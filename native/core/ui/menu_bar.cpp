@@ -27,8 +27,8 @@ namespace atrium {
 
 namespace {
 
-constexpr UINT_PTR kClockTimer = 0x4D31, kPointerTimer = 0x4D32, kTipTimer = 0x4D33, kRemoveRetryTimer = 0x4D34, kStackTimer = 0x4D35, kNetTimer = 0x4D36;
-constexpr UINT kPointerMs = 50, kRemoveRetryMs = 1000, kStackMs = 1000, kNetMs = 1000;
+constexpr UINT_PTR kClockTimer = 0x4D31, kPointerTimer = 0x4D32, kTipTimer = 0x4D33, kRemoveRetryTimer = 0x4D34, kStackTimer = 0x4D35;
+constexpr UINT kPointerMs = 50, kRemoveRetryMs = 1000, kStackMs = 1000;
 constexpr DWORD kSysMonMs = 1000, kSysMonWarmupMs = 250;
 constexpr ULONGLONG kLeaveMs = 450;
 constexpr DWORD kRadioEveryMs = 20000; // Bluetooth turned on or off elsewhere shows within this
@@ -351,7 +351,6 @@ void MenuBar::StopBar()
     KillTimer(surface_.Hwnd(), kClockTimer);
     KillTimer(surface_.Hwnd(), kStackTimer);
     KillTimer(surface_.Hwnd(), kPointerTimer);
-    KillTimer(surface_.Hwnd(), kNetTimer);
     KillTimer(surface_.Hwnd(), kFinishHideTimer);
     if (GetCapture() == surface_.Hwnd())
         ReleaseCapture();
@@ -407,23 +406,16 @@ void MenuBar::UpdateSources()
         StopRadios();
     }
     const bool netspeed = on_ && Shows(L"netspeed");
-    if (netspeed) {
-        if (!net_.Active()) {
-            net_.SetActive(true);
+    if (netspeed != net_.Active()) {
+        net_.SetActive(netspeed);
+        if (netspeed) {
             net_.Sample();
             netSpeed_ = {net_.UpBps(), net_.DownBps(), net_.Linked()};
-            if (onNetSpeedChanged)
-                onNetSpeedChanged(netSpeed_);
-            SetTimer(surface_.Hwnd(), kNetTimer, kNetMs, nullptr);
-        }
-    } else {
-        KillTimer(surface_.Hwnd(), kNetTimer);
-        if (net_.Active()) {
-            net_.SetActive(false);
+        } else {
             netSpeed_ = {};
-            if (onNetSpeedChanged)
-                onNetSpeedChanged(netSpeed_);
         }
+        if (onNetSpeedChanged)
+            onNetSpeedChanged(netSpeed_);
     }
     const bool sysmon = on_ && Shows(L"sysmon");
     if (sysmon && !sysmonThread_.joinable()) {
@@ -963,6 +955,23 @@ void MenuBar::GuardStacking()
     }
 }
 
+void MenuBar::TickNetwork()
+{
+    if (sampleNetwork)
+        sampleNetwork(net_);
+    else
+        net_.Sample();
+    const MenuBarNetSpeed next{net_.UpBps(), net_.DownBps(), net_.Linked()};
+    if (next != netSpeed_) {
+        netSpeed_ = next;
+        if (onNetSpeedChanged)
+            onNetSpeedChanged(netSpeed_);
+        surface_.Invalidate();
+    }
+    if (onNetSampled)
+        onNetSampled();
+}
+
 void MenuBar::ReleaseAppBar()
 {
     on_ = false;
@@ -1160,6 +1169,8 @@ bool MenuBar::TimerMessage(WPARAM w)
             UpdateAppBar(true, true);
         UpdateShown();
         GuardStacking();
+        if (SamplesNetwork())
+            TickNetwork();
         return true;
     }
     if (w == kPointerTimer) {
@@ -1170,23 +1181,6 @@ bool MenuBar::TimerMessage(WPARAM w)
     if (w == kTipTimer) {
         KillTimer(surface_.Hwnd(), kTipTimer);
         ShowHoverTip();
-        return true;
-    }
-    if (w == kNetTimer) {
-        if (!on_ || !ownsSources_ || !Shows(L"netspeed")) {
-            KillTimer(surface_.Hwnd(), kNetTimer);
-            return true;
-        }
-        net_.Sample();
-        const MenuBarNetSpeed next{net_.UpBps(), net_.DownBps(), net_.Linked()};
-        if (next != netSpeed_) {
-            netSpeed_ = next;
-            if (onNetSpeedChanged)
-                onNetSpeedChanged(netSpeed_);
-            surface_.Invalidate();
-        }
-        if (onNetSampled)
-            onNetSampled();
         return true;
     }
     if (w == kRemoveRetryTimer) {

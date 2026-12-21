@@ -193,6 +193,12 @@ void ConfigureMenuBarSources(MenuBar& bar)
         for (const auto& secondary : g_app.secondaryMenuBars)
             secondary->SetNetSpeed(speed);
     };
+    bar.sampleNetwork = [](NetworkMonitor& net) {
+        if (g_app.widgets)
+            g_app.widgets->SampleNetworkWith(net);
+        else
+            net.Sample();
+    };
     bar.onNetSampled = [] {
         if (g_app.control && g_app.control->Visible() && g_app.menuBar)
             g_app.control->SetNetwork(g_app.menuBar->CurrentNetwork());

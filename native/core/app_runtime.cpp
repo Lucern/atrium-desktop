@@ -181,6 +181,7 @@ void MakeExtras(HINSTANCE instance)
 void BindNoteAndWidgetCallbacks()
 {
     g_app.widgets->onStatusRequest = UpdateStatus;
+    g_app.widgets->menuSamplesNetwork = [] { return g_app.menuBar && g_app.menuBar->SamplesNetwork(); };
     g_app.widgets->menu = g_app.menu.get();
     g_app.widgets->onAddWidgets = [] { OpenSettings(L"widgets"); };
     g_app.widgets->onPickApps = [](const std::vector<std::wstring>& chosen, std::function<void(const std::vector<CatalogApp>&)> done) {

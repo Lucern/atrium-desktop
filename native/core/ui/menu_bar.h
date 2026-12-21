@@ -458,6 +458,7 @@ public:
     bool BtPresent() const { return btPresent_; }
     bool BtOn() const { return btOn_; }
     const MenuBarNetSpeed& CurrentNetSpeed() const { return netSpeed_; }
+    bool SamplesNetwork() const { return on_ && net_.Active(); }
     NetworkSnapshot CurrentNetwork() const { return net_.Snapshot(); }
     const MenuBarSysMon& CurrentSysMon() const { return sysMon_; }
     // Now playing (ExtrasHost): whether a player's session shows the entry, its level, and the track.
@@ -481,6 +482,7 @@ public:
     std::function<void(const Weather& weather)> onWeatherChanged;
     std::function<void(bool btPresent, bool btOn)> onRadioChanged;
     std::function<void(const MenuBarNetSpeed& speed)> onNetSpeedChanged;
+    std::function<void(NetworkMonitor&)> sampleNetwork;
     std::function<void()> onNetSampled;
     std::function<void(const MenuBarSysMon& usage)> onSysMonChanged;
     std::function<void(const PinnedApp& app)> onApp; // a kept app: to its window, or started
@@ -543,6 +545,7 @@ private:
     bool MouseMessage(UINT m, WPARAM w, POINT pt);
     bool TimerMessage(WPARAM w);
     void ScheduleClockTimer();
+    void TickNetwork();
     void Paint(Canvas& c);
     void PaintGroup(Canvas& c, const InkField& field, size_t begin, size_t end, InkFade& fade);
     void PaintEntry(Canvas& c, const Item& it, D2D1_COLOR_F ink);
