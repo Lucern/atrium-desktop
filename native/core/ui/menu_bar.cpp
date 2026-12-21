@@ -21,6 +21,7 @@
 #include <algorithm>
 #include <cmath>
 #include <iterator>
+#include <optional>
 
 namespace atrium {
 
@@ -34,6 +35,12 @@ constexpr DWORD kRadioEveryMs = 20000; // Bluetooth turned on or off elsewhere s
 
 std::vector<MenuBar*> g_menuBars; // all live menu bars (UI thread)
 HWINEVENTHOOK g_foregroundHooks[2]{}; // shared foreground/move-size hooks across every menu bar
+
+std::optional<MenuBarDragOverlay>& DragOverlay()
+{
+    static std::optional<MenuBarDragOverlay> overlay;
+    return overlay;
+}
 
 UINT AppBarNotice()
 {
@@ -163,8 +170,10 @@ void MenuBarDragOverlay::Cancel()
 
 MenuBarDragOverlay& SharedMenuBarDragOverlay()
 {
-    static MenuBarDragOverlay overlay(GetModuleHandleW(nullptr));
-    return overlay;
+    auto& overlay = DragOverlay();
+    if (!overlay)
+        overlay.emplace(GetModuleHandleW(nullptr));
+    return *overlay;
 }
 
 MenuBar::MenuBar(HINSTANCE instance, std::wstring display, bool ownsSources)
@@ -196,6 +205,10 @@ MenuBar::~MenuBar()
     if (appDragging_ || appDragArmed_ || dropPreview_)
         CancelAppDragging();
     std::erase(g_menuBars, this);
+    // A drop animation may still own a Surface. Release it before the UI
+    // thread's render caches are destroyed, even if its timer never fires.
+    if (g_menuBars.empty())
+        DragOverlay().reset();
     SyncForegroundHooks();
     if (surface_.Hwnd() && GetCapture() == surface_.Hwnd())
         ReleaseCapture();
