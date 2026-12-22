@@ -267,10 +267,11 @@ public sealed partial class MainWindow
 
     // Window.Close does not raise AppWindow.Closing. Both the title-bar close
     // and update button explicitly use the same save/exit path before calling it.
-    private async Task CloseRequestedAsync()
+    private async Task CloseRequestedAsync(bool quitCore = false)
     {
         if (_closePending) return;
         if (_coreChanging) { _closeAfterCore = true; return; }
+        if (quitCore && (_session.HasUnsavedChanges || _dialog != null)) Activate();
         if (_dialog != null) // a close while a dialog is up dismisses the dialog
         {
             _dialog.Hide();
@@ -306,6 +307,7 @@ public sealed partial class MainWindow
                     return;
                 }
             }
+            if (quitCore) await _client.QuitCoreAsync();
             _client.Dispose(); // the core reverts any unsaved preview on disconnect
             Close();
         }

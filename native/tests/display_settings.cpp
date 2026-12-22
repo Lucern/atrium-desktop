@@ -325,6 +325,17 @@ TEST(DisplaySettingsTest, MenuBarMonochromeRoundTrip)
     EXPECT_TRUE(parsed.menuBarMonochrome);
 }
 
+TEST(DisplaySettingsTest, MenuBarAppsRunningOnlyDefaultsToShowingEveryPinnedApp)
+{
+    Settings settings, parsed;
+    EXPECT_FALSE(settings.menuBarAppsRunningOnly) << "kept apps show as shortcuts by default";
+    EXPECT_TRUE(Settings::FromJson(LR"({})", Settings{}, parsed) && !parsed.menuBarAppsRunningOnly) << "a missing key keeps the default";
+    settings.menuBarAppsRunningOnly = true;
+    EXPECT_TRUE(Settings::FromJson(settings.ToJson(), Settings{}, parsed) && parsed.menuBarAppsRunningOnly) << "survives a round trip";
+    EXPECT_TRUE(Settings::FromJson(LR"({})", settings, parsed) && parsed.menuBarAppsRunningOnly) << "a partial update keeps it";
+    EXPECT_TRUE(Settings::FromJson(LR"({"menuBarAppsRunningOnly":false})", settings, parsed) && !parsed.menuBarAppsRunningOnly) << "an explicit false is read";
+}
+
 TEST(DisplaySettingsTest, MenuBarItemsKeepTheirOrderAndTheSystemsEntries)
 {
     Settings parsed;
@@ -368,6 +379,17 @@ TEST(DisplaySettingsTest, StageDragMergeAndFlags)
                 Settings::FromJson(LR"({"barReserve":false,"barFullscreenHide":false})", Settings{}, parsed) && !parsed.barReserve &&
                 !parsed.barFullscreenHide && Settings::FromJson(parsed.ToJson(), Settings{}, parsed) && !parsed.barReserve && !parsed.barFullscreenHide)
         << "barReserve and barFullscreenHide are on by default, and off survives saving";
+    EXPECT_TRUE(defaults.menuBarFullscreenHide && Settings::FromJson(LR"({"menuBarFullscreenHide":false})", Settings{}, parsed) &&
+                !parsed.menuBarFullscreenHide && Settings::FromJson(parsed.ToJson(), Settings{}, parsed) && !parsed.menuBarFullscreenHide)
+        << "menuBarFullscreenHide is on by default, and off survives saving";
+    EXPECT_TRUE(defaults.menuBarAutoHide == L"never" && Settings::FromJson(LR"({"menuBarAutoHide":"fullscreen"})", Settings{}, parsed) &&
+                parsed.menuBarAutoHide == L"fullscreen" && Settings::FromJson(LR"({"menuBarAutoHide":"always"})", Settings{}, parsed) &&
+                parsed.menuBarAutoHide == L"always" && Settings::FromJson(LR"({"menuBarAutoHide":"__invalid__"})", Settings{}, parsed) &&
+                parsed.menuBarAutoHide == L"never" && Settings::FromJson(parsed.ToJson(), Settings{}, parsed) && parsed.menuBarAutoHide == L"never")
+        << "menuBarAutoHide defaults to never, fullscreen/always survive saving, and bad values fall back to never";
+    EXPECT_TRUE(!defaults.menuBarDodge && Settings::FromJson(LR"({"menuBarDodge":true})", Settings{}, parsed) && parsed.menuBarDodge &&
+                Settings::FromJson(parsed.ToJson(), Settings{}, parsed) && parsed.menuBarDodge)
+        << "menuBarDodge is off by default, and on survives saving";
     EXPECT_TRUE(defaults.windowPeek && Settings::FromJson(LR"({"windowPeek":false})", Settings{}, parsed) && !parsed.windowPeek &&
                 Settings::FromJson(parsed.ToJson(), Settings{}, parsed) && !parsed.windowPeek)
         << "windowPeek is on by default, and off survives saving";

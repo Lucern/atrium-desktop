@@ -70,6 +70,7 @@ template<class Panel, class OpenFn> void TogglePopup(Panel& panel, OpenFn open)
     }
     if (GetTickCount64() - panel.LastClosed() < 400 && panel.LastClosed() > g_app.switchedBarAt)
         return;
+    g_app.activeMenuBar = nullptr;
     open();
     g_app.notes->PanelsChanged();
 }
@@ -148,6 +149,28 @@ void MakeExtras(HINSTANCE instance)
 {
     g_app.extras = std::make_unique<ExtrasHost>(instance, *g_app.catalog, [](const std::function<void(Bar&)>& each) { ForBars(each); });
     g_app.extras->onPanelsChanged = [] { g_app.notes->PanelsChanged(); };
+    g_app.extras->clearOfBars = [](HMONITOR monitor, RECT area) {
+        // The taskbars float over the work area and a menu bar need not reserve it: each bar on the display is kept clear of.
+        const auto clear = [&](RECT r, BarEdge edge) {
+            if (IsRectEmpty(&r))
+                return;
+            switch (edge) {
+            case BarEdge::Bottom: area.bottom = std::min(area.bottom, r.top); break;
+            case BarEdge::Top: area.top = std::max(area.top, r.bottom); break;
+            case BarEdge::Left: area.left = std::max(area.left, r.right); break;
+            case BarEdge::Right: area.right = std::min(area.right, r.left); break;
+            }
+        };
+        ForBars([&](Bar& bar) {
+            if (bar.Monitor() == monitor && bar.Visible())
+                clear(bar.BarRect(), bar.Edge());
+        });
+        ForMenuBars([&](MenuBar& bar) {
+            if (bar.Monitor() == monitor)
+                clear(bar.BarRect(), BarEdge::Top);
+        });
+        return area;
+    };
     g_app.extras->onOpenSettings = [](const wchar_t* page) {
         if (g_app.widgets)
             g_app.widgets->ClearAddTarget();
@@ -159,6 +182,7 @@ void MakeExtras(HINSTANCE instance)
 void BindNoteAndWidgetCallbacks()
 {
     g_app.widgets->onStatusRequest = UpdateStatus;
+    g_app.widgets->menuSamplesNetwork = [] { return g_app.menuBar && g_app.menuBar->SamplesNetwork(); };
     g_app.widgets->menu = g_app.menu.get();
     g_app.widgets->onAddWidgets = [] { OpenSettings(L"widgets"); };
     g_app.widgets->onPickApps = [](const std::vector<std::wstring>& chosen, std::function<void(const std::vector<CatalogApp>&)> done) {
@@ -175,6 +199,7 @@ void BindNoteAndWidgetCallbacks()
     g_app.notes->bellRect = [] { return ActiveBar().EntryRect(L"#notify"); };
     g_app.notes->barRect = [] { return ActiveBar().BarRect(); };
     g_app.notes->onUnread = [](int n) { ForBars([&](Bar& bar) { bar.SetUnread(n); }); };
+    g_app.notes->tryToast = [](const Notice& n) { return g_app.listener && g_app.listener->Activate(n); };
     g_app.notes->onActivate = [](const Notice& n) { return RunNoticeAction(NoticeEnv(), n); };
     g_app.notes->resolveIcon = [](const Notice& n) { return ResolveNoticeIcon(NoticeEnv(), n); };
     g_app.notes->quietIsOurs = g_app.control->quietIsOurs = [] { return g_app.chrome && g_app.chrome->QuietIsOurs(); };
@@ -362,6 +387,7 @@ void OpenTray()
 void OpenSystem(const std::wstring& what)
 {
     if (what == L"network" || what == L"volume" || what == L"battery") {
+        g_app.activeMenuBar = nullptr;
         g_app.control->Open(ActiveBar().EntryRect(L"#status"), ActiveBar().BarRect());
         g_app.notes->PanelsChanged();
         Log(L"start: system entry %s (control centre)", what.c_str());
@@ -372,6 +398,7 @@ void OpenSystem(const std::wstring& what)
         return;
     }
     if (what == L"tray") {
+        g_app.activeMenuBar = nullptr;
         g_app.trayPanel->Open(ActiveBar().EntryRect(L"#tray"), ActiveBar().BarRect(), ActiveBar().PreviousForeground());
         g_app.notes->PanelsChanged();
         Log(L"start: system entry tray (tray panel)");
@@ -396,14 +423,14 @@ void UpdateStatus()
         g_app.status->Refresh();
 }
 
-void ToggleTray(RECT)
+void ToggleTray(RECT anchor)
 {
-    TogglePopup(*g_app.trayPanel, [] { g_app.trayPanel->Open(ActiveBar().EntryRect(L"#tray"), ActiveBar().BarRect(), ActiveBar().PreviousForeground()); });
+    TogglePopup(*g_app.trayPanel, [anchor] { g_app.trayPanel->Open(anchor, ActiveBar().BarRect(), ActiveBar().PreviousForeground()); });
 }
 
-void ToggleControl(RECT)
+void ToggleControl(RECT anchor)
 {
-    TogglePopup(*g_app.control, [] { g_app.control->Open(ActiveBar().EntryRect(L"#status"), ActiveBar().BarRect()); });
+    TogglePopup(*g_app.control, [anchor] { g_app.control->Open(anchor, ActiveBar().BarRect()); });
 }
 
 void ToggleCalendar()
@@ -556,7 +583,7 @@ void InitializeSubsystems(HINSTANCE instance, Settings& settings)
     StartShellLaunch();
     g_app.bar = std::make_unique<Bar>(instance, g_app.capturable);
     g_app.activeBar = g_app.bar.get();
-    Surface::SetGlassHost(g_app.bar.get());
+    Surface::SetGlassHost(PublishGlassPanel);
     Surface::SetCapturable(g_app.capturable);
     g_app.menu = std::make_unique<GlassMenu>(instance);
     StartJumpListIndex(settings.windowsContextMenu);
@@ -571,6 +598,7 @@ void InitializeSubsystems(HINSTANCE instance, Settings& settings)
         AnnounceMoonriseFlash(window);
     });
     g_app.tasks->SetOnForeground(HandleForegroundTaskChange);
+    g_app.tasks->SetOnWindowVisibility(Bar::OnWindowVisibility);
     g_app.tasks->SetOnEntryIconsChanged([] {
         if (g_app.bar)
             ForBars([](Bar& bar) { bar.Relayout(); });

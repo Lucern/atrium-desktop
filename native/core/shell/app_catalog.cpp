@@ -72,7 +72,7 @@ std::vector<CatalogApp> Enumerate()
     return apps;
 }
 
-std::wstring ShellTarget(const std::wstring& id) { return IsPath(id) ? id : (id.starts_with(L"::{") ? L"shell:" : L"shell:AppsFolder\\") + id; }
+std::wstring ShellTarget(const std::wstring& id) { return IsPath(id) ? id : ShellParsingName(id); }
 
 struct CatalogIconEntry {
     std::wstring shellTarget;
@@ -208,7 +208,7 @@ std::vector<CatalogApp> AppCatalog::Apps() const
     return apps_;
 }
 
-std::vector<CatalogApp> AppCatalog::StartApps() const
+AppCatalog::StartSnapshot AppCatalog::StartIndex() const
 {
     std::lock_guard g(mutex_);
     return startApps_;
@@ -389,14 +389,14 @@ void AppCatalog::RunRefresh(bool forceLayout, uint64_t layoutSeq)
     {
         std::lock_guard g(mutex_);
         apps_ = std::move(apps);
-        startApps_ = std::move(startApps);
+        startApps_ = std::make_shared<const std::vector<CatalogApp>>(std::move(startApps));
         startPins_ = std::move(pins);
         startPinGroups_ = std::move(pinGroups);
         startFolders_ = std::move(folders);
         cache_.liveIds.clear();
         for (const auto& app : apps_)
             cache_.liveIds.insert(app.id);
-        for (const auto& app : startApps_)
+        for (const auto& app : *startApps_)
             cache_.liveIds.insert(app.id);
         for (const auto& app : startPins_)
             cache_.liveIds.insert(app.id);
@@ -439,7 +439,7 @@ void AppCatalog::RunIconJob(const IconKey& job)
                 identity.path = IsPath(app->id) ? app->id : std::wstring{};
                 identity.name = app->name;
                 packApplies = true;
-            } else if (std::ranges::none_of(startApps_, [&](const CatalogApp& a) { return a.id == job.first && a.searchOnly; })) {
+            } else if (std::ranges::none_of(*startApps_, [&](const CatalogApp& a) { return a.id == job.first && a.searchOnly; })) {
                 if (IsPath(job.first)) {
                     identity.path = job.first;
                 } else {
@@ -460,8 +460,8 @@ void AppCatalog::RunIconJob(const IconKey& job)
         std::wstring target = ShellTarget(job.first);
         {
             std::lock_guard g(mutex_);
-            const auto app = std::ranges::find_if(startApps_, [&](const CatalogApp& a) { return a.id == job.first && a.searchOnly; });
-            if (app != startApps_.end())
+            const auto app = std::ranges::find_if(*startApps_, [&](const CatalogApp& a) { return a.id == job.first && a.searchOnly; });
+            if (app != startApps_->end())
                 target = SystemSearchIconTarget(*app);
         }
         LoadShellImage(target, job.second, img);
@@ -531,8 +531,8 @@ bool AppCatalog::Launch(const CatalogApp& app)
 
 std::wstring AppCatalog::FileLocation(const CatalogApp& app)
 {
-    for (const std::wstring& file : {app.target, IsPath(app.id) ? app.id : std::wstring()})
-        if (!file.empty() && GetFileAttributesW(file.c_str()) != INVALID_FILE_ATTRIBUTES)
+    for (const std::wstring& file : {app.target, app.id})
+        if (IsPath(file) && GetFileAttributesW(file.c_str()) != INVALID_FILE_ATTRIBUTES)
             return file;
     return {};
 }

@@ -73,8 +73,8 @@ inline TaskReorderPlan PlanTaskbarReorder(bool wasPinned, int pinnedLeft, int to
 inline bool AreBarItemListsVisuallyEqual(const std::vector<TaskItem>& a, const std::vector<TaskItem>& b)
 {
     return std::ranges::equal(a, b, [](const TaskItem& lhs, const TaskItem& rhs) {
-        return lhs.key == rhs.key && lhs.windows.empty() == rhs.windows.empty() && lhs.active == rhs.active && lhs.attention == rhs.attention &&
-               lhs.badge == rhs.badge && lhs.iconVersion == rhs.iconVersion;
+        return lhs.key == rhs.key && lhs.windows.empty() == rhs.windows.empty() && lhs.running == rhs.running && lhs.active == rhs.active &&
+               lhs.attention == rhs.attention && lhs.badge == rhs.badge && lhs.iconVersion == rhs.iconVersion;
     });
 }
 
@@ -100,7 +100,7 @@ class Surface;
 // Every Atrium window's capture exclusion again (remote-control mode changed). UI thread.
 void RefreshCaptureExclusion();
 
-class Bar : public GlassHost, public GenieHost {
+class Bar : public GenieHost {
 public:
     // debugCapturable: development only. Leaves the bar visible to screen capture
     // and freezes the backdrop after the first frame so the glass never samples
@@ -133,6 +133,7 @@ public:
     void ExpectCover(UINT ms);
     const std::vector<TaskItem>& Items() const { return items_; }
     void SetVisible(bool visible);
+    static void OnWindowVisibility(HWND window, bool shown);
     bool Visible() const { return visible_; }
     // On screen now: module on and not slid away for auto-hide (the bubble
     // announces in its place while it is).
@@ -168,7 +169,7 @@ public:
     HWND PreviousForeground() const { return previousForeground_; }
     bool Seen() const { return visible_ && !tucked_; } // on screen, not tucked away
     // Glass layers of popup windows (GlassHost).
-    void SetPanel(const GlassPanel& panel) override;
+    void SetPanel(const GlassPanel& panel, bool ownsPanel);
     // Hardware Genie overlay (UI thread).
     HWND OverlayAnchorHwnd() const override { return visual_; }
     void SetGenieOverlay(HWND hwnd, uint64_t epoch) override;
@@ -368,6 +369,8 @@ private:
     void SetRegion(bool extended); // input region: the shape, plus the room above it while magnified
     static void CALLBACK WinEvent(HWINEVENTHOOK, DWORD event, HWND hwnd, LONG idObject, LONG idChild, DWORD thread, DWORD time);
     void InstallStackingHooks();
+    void HandleStackingEvent(DWORD event);
+    void QueueWindowMove(HWND hwnd);
     void UninstallStackingHooks();
     void GuardStacking(const wchar_t* why);
     RECT BarOverlapZone() const;
@@ -416,7 +419,7 @@ private:
     BarScene scene_;
     std::vector<Hit> hits_;
     bool previewShown_ = false; // the hovered app's windows are previewed instead of its tooltip
-    bool visible_ = true;
+    bool visible_ = false; // SyncDisplayBars decides when the first layout may be shown.
     bool tracking_ = false;
     std::wstring pressed_;
     std::wstring touchPressed_;
@@ -460,7 +463,6 @@ private:
     std::map<std::wstring, double> bounces_; // key -> start (ClockMs)
     std::map<HWND, GlassPanel> panels_;
     // Stacking guard.
-    HWINEVENTHOOK hooks_[3]{};
     bool inputDetached_ = false;
     // Auto-hide: `covered_` by a maximized or full-screen app, `revealed_` by
     // the pointer; `tucked_` slides the bar off the screen, after which its

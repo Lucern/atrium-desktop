@@ -186,6 +186,7 @@ void ReadBarSettingsJson(const json::JsonObject& o, Settings& s)
     flag(L"showDesktop", s.showDesktop);
     flag(L"autoWidth", s.autoWidth);
     flag(L"showRunning", s.showRunning);
+    flag(L"barCombine", s.barCombine);
     num(L"notifyTimeout", s.notifyTimeout);
     num(L"taskbarAppVolumeStep", s.taskbarAppVolumeStep);
     flag(L"notifyAlways", s.notifyAlways);
@@ -317,7 +318,18 @@ void ReadExtrasSettingsJson(const json::JsonObject& o, Settings& s)
     flag(L"launchpadHideLabels", s.launchpadHideLabels);
     flag(L"spotlight", s.spotlight);
     flag(L"showSpotlight", s.showSpotlight);
+    flag(L"spotlightWsl", s.spotlightWsl);
     str(L"spotlightShortcut", s.spotlightShortcut);
+    flag(L"sidebar", s.sidebar);
+    flag(L"sidebarOnLeft", s.sidebarOnLeft);
+    flag(L"sidebarClipboard", s.sidebarClipboard);
+    flag(L"sidebarRecent", s.sidebarRecent);
+    flag(L"sidebarShelf", s.sidebarShelf);
+    str(L"sidebarShortcut", s.sidebarShortcut);
+    str(L"sidebarClipboardSource", s.sidebarClipboardSource);
+    str(L"sidebarClipboardLimit", s.sidebarClipboardLimit);
+    flag(L"sidebarClipboardPaused", s.sidebarClipboardPaused);
+    str(L"sidebarRecentLimit", s.sidebarRecentLimit);
     str(L"iconPack", s.iconPack);
     flag(L"showNowPlaying", s.showNowPlaying);
     flag(L"nowPlayingShowPaused", s.nowPlayingShowPaused);
@@ -465,6 +477,7 @@ void WriteBarJson(const json::JsonObject& o, const Settings& s)
     flag(L"showDesktop", s.showDesktop);
     flag(L"autoWidth", s.autoWidth);
     flag(L"showRunning", s.showRunning);
+    flag(L"barCombine", s.barCombine);
 }
 
 void WriteExtrasJson(const json::JsonObject& o, const Settings& s)
@@ -479,7 +492,18 @@ void WriteExtrasJson(const json::JsonObject& o, const Settings& s)
     flag(L"launchpadHideLabels", s.launchpadHideLabels);
     flag(L"spotlight", s.spotlight);
     flag(L"showSpotlight", s.showSpotlight);
+    flag(L"spotlightWsl", s.spotlightWsl);
     str(L"spotlightShortcut", s.spotlightShortcut);
+    flag(L"sidebar", s.sidebar);
+    flag(L"sidebarOnLeft", s.sidebarOnLeft);
+    flag(L"sidebarClipboard", s.sidebarClipboard);
+    flag(L"sidebarRecent", s.sidebarRecent);
+    flag(L"sidebarShelf", s.sidebarShelf);
+    str(L"sidebarShortcut", s.sidebarShortcut);
+    str(L"sidebarClipboardSource", s.sidebarClipboardSource);
+    str(L"sidebarClipboardLimit", s.sidebarClipboardLimit);
+    flag(L"sidebarClipboardPaused", s.sidebarClipboardPaused);
+    str(L"sidebarRecentLimit", s.sidebarRecentLimit);
     str(L"iconPack", s.iconPack);
     flag(L"showNowPlaying", s.showNowPlaying);
     flag(L"nowPlayingShowPaused", s.nowPlayingShowPaused);
@@ -505,7 +529,11 @@ void WriteSystemJson(const json::JsonObject& o, const Settings& s)
     str(L"barEdge", s.barEdge);
     str(L"statusStyle", s.statusStyle);
     flag(L"menuBar", s.menuBar);
+    str(L"menuBarAutoHide", s.menuBarAutoHide);
+    flag(L"menuBarDodge", s.menuBarDodge);
+    flag(L"menuBarFullscreenHide", s.menuBarFullscreenHide);
     flag(L"menuBarMonochrome", s.menuBarMonochrome);
+    flag(L"menuBarAppsRunningOnly", s.menuBarAppsRunningOnly);
     str(L"menuBarStyle", s.menuBarStyle);
     WriteStringArrayJson(o, L"menuBarItems", s.menuBarItems);
     WriteStringArrayJson(o, L"controlRows", s.controlRows);
@@ -627,6 +655,14 @@ void NormalizeLaunchers(Settings& s)
         s.launchpadShortcut = L"alt+backquote";
     if (s.spotlightShortcut != L"ctrl+space" && s.spotlightShortcut != L"off")
         s.spotlightShortcut = L"alt+space";
+    if (s.sidebarShortcut != L"alt+v" && s.sidebarShortcut != L"off")
+        s.sidebarShortcut = L"ctrl+alt+v";
+    if (s.sidebarClipboardSource != L"atrium")
+        s.sidebarClipboardSource = L"system";
+    if (s.sidebarClipboardLimit != L"100" && s.sidebarClipboardLimit != L"500" && s.sidebarClipboardLimit != L"1000")
+        s.sidebarClipboardLimit = L"200";
+    if (s.sidebarRecentLimit != L"50" && s.sidebarRecentLimit != L"200")
+        s.sidebarRecentLimit = L"100";
 }
 
 void NormalizeIconPack(Settings& s)
@@ -704,6 +740,8 @@ void Settings::Clamp()
         textColor = L"auto";
     if (autoHide != L"never" && autoHide != L"always")
         autoHide = L"fullscreen";
+    if (menuBarAutoHide != L"fullscreen" && menuBarAutoHide != L"always")
+        menuBarAutoHide = L"never";
     if (barEdge != L"top" && barEdge != L"left" && barEdge != L"right")
         barEdge = L"bottom";
     if (statusStyle != L"icons")
@@ -801,7 +839,11 @@ bool Settings::FromJson(const std::wstring& text, const Settings& base, Settings
     str(L"barEdge", s.barEdge);
     str(L"statusStyle", s.statusStyle);
     flag(L"menuBar", s.menuBar);
+    str(L"menuBarAutoHide", s.menuBarAutoHide);
+    flag(L"menuBarDodge", s.menuBarDodge);
+    flag(L"menuBarFullscreenHide", s.menuBarFullscreenHide);
     flag(L"menuBarMonochrome", s.menuBarMonochrome);
+    flag(L"menuBarAppsRunningOnly", s.menuBarAppsRunningOnly);
     str(L"menuBarStyle", s.menuBarStyle);
     ReadStringArrayJson(o, L"menuBarItems", s.menuBarItems);
     if (o.HasKey(L"controlButtonSize") && o.GetNamedValue(L"controlButtonSize").ValueType() == json::JsonValueType::Number) {

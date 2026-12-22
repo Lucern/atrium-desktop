@@ -37,15 +37,38 @@ Require(BarSettings.FromJson(JsonNode.Parse("""{"nearLeave":4}""")!.AsObject(), 
     "A partial four-DIP leave update must not be replaced with the default forty-eight.");
 Require(BarSettings.FromJson([], new()).SameAs(new()), "Old files must receive display defaults.");
 var legacySpotlight = BarSettings.FromJson(new JsonObject { ["spotlight"] = false }, new());
+Require(legacySpotlight.SpotlightWsl, "Existing Spotlight configurations should include WSL files in enhanced search by default.");
 Require(!legacySpotlight.Spotlight && legacySpotlight.ShowSpotlight && !legacySpotlight.SpotlightOnTaskbar,
     "Upgrades must keep disabled Spotlight shortcuts off.");
 foreach (string shortcut in new[] { "alt+space", "ctrl+space", "off" })
 {
-    var search = new BarSettings { Spotlight = true, ShowSpotlight = false, SpotlightShortcut = shortcut };
+    var search = new BarSettings { Spotlight = true, ShowSpotlight = false, SpotlightWsl = false, SpotlightShortcut = shortcut };
     var restored = BarSettings.FromJson(search.ToJson(), new());
+    Require(!restored.SpotlightWsl, "Turning off WSL in mixed search must survive a settings round trip.");
     Require(restored.Spotlight && !restored.SpotlightOnTaskbar && restored.SpotlightShortcut == shortcut,
         "Hiding the Spotlight taskbar icon must preserve the shortcut.");
 }
+var sidebarDefaults = new BarSettings();
+Require(!sidebarDefaults.Sidebar && !sidebarDefaults.SidebarOnLeft && sidebarDefaults.SidebarClipboard &&
+        sidebarDefaults.SidebarRecent && sidebarDefaults.SidebarShelf && sidebarDefaults.SidebarShortcut == "ctrl+alt+v",
+    "Sidebar defaults off on the right with all three sections enabled and Ctrl+Alt+V.");
+foreach (string shortcut in new[] { "ctrl+alt+v", "alt+v", "off" })
+{
+    var sb = new BarSettings
+    {
+        Sidebar = true,
+        SidebarOnLeft = true,
+        SidebarClipboard = false,
+        SidebarRecent = true,
+        SidebarShelf = false,
+        SidebarShortcut = shortcut,
+    };
+    var restored = BarSettings.FromJson(sb.ToJson(), new());
+    Require(sb.SameAs(restored) && !sidebarDefaults.SameAs(restored) && restored.SidebarShortcut == shortcut,
+        "Sidebar preferences must survive a round trip and mark the settings dirty.");
+}
+Require(BarSettings.FromJson(JsonNode.Parse("""{"sidebarShortcut":"__bad__"}""")!.AsObject(), new()).SidebarShortcut == "ctrl+alt+v",
+    "Invalid sidebar shortcut must fall back to Ctrl+Alt+V.");
 var disabledLaunchpad = BarSettings.FromJson(new JsonObject { ["launchpad"] = false }, new());
 Require(!disabledLaunchpad.Launchpad && disabledLaunchpad.ShowLaunchpad && !disabledLaunchpad.LaunchpadOnTaskbar,
     "Disabling Launchpad must hide its taskbar entry while preserving the taskbar preference.");
@@ -93,6 +116,17 @@ var visibleOff = BarSettings.FromJson(JsonNode.Parse("""{"barReserve":false,"bar
 Require(new BarSettings().BarReserve && new BarSettings().BarFullscreenHide && !visibleOff.BarReserve && !visibleOff.BarFullscreenHide &&
         BarSettings.FromJson(visibleOff.ToJson(), new()) is { BarReserve: false, BarFullscreenHide: false } && !new BarSettings().SameAs(visibleOff),
     "The always-shown bar keeps room and hides for full-screen apps by default; both off survive a round trip and mark the settings dirty.");
+var menuBarFsOff = BarSettings.FromJson(JsonNode.Parse("""{"menuBarFullscreenHide":false}""")!.AsObject(), new());
+Require(new BarSettings().MenuBarFullscreenHide && !menuBarFsOff.MenuBarFullscreenHide &&
+        BarSettings.FromJson(menuBarFsOff.ToJson(), new()) is { MenuBarFullscreenHide: false } && !new BarSettings().SameAs(menuBarFsOff),
+    "The menu bar hides for full-screen apps by default, and off survives a round trip and marks the settings dirty.");
+Require(new BarSettings().MenuBarAutoHide == "never" &&
+        BarSettings.FromJson(JsonNode.Parse("""{"menuBarAutoHide":"fullscreen"}""")!.AsObject(), new()) is { MenuBarAutoHide: "fullscreen" } &&
+        BarSettings.FromJson(JsonNode.Parse("""{"menuBarAutoHide":"always"}""")!.AsObject(), new()) is { MenuBarAutoHide: "always" } &&
+        BarSettings.FromJson(JsonNode.Parse("""{"menuBarAutoHide":"__invalid__"}""")!.AsObject(), new()) is { MenuBarAutoHide: "never" } &&
+        BarSettings.FromJson(JsonNode.Parse("""{"menuBarDodge":true}""")!.AsObject(), new()) is { MenuBarDodge: true } &&
+        !new BarSettings().MenuBarDodge,
+    "The menu bar stays visible by default; fullscreen/always and dodge survive round trips and invalid modes fall back to never.");
 var dodgeOn = BarSettings.FromJson(JsonNode.Parse("""{"barDodge":true}""")!.AsObject(), new());
 Require(!new BarSettings().BarDodge && dodgeOn.BarDodge &&
         BarSettings.FromJson(dodgeOn.ToJson(), new()).BarDodge && !new BarSettings().SameAs(dodgeOn) &&
@@ -278,6 +312,7 @@ foreach (var edit in new Action<BarSettings>[]
     s => s.DockDisplayMode = "fixed", s => s.DockDisplayDelay += 50, s => s.DockDisplay += "other",
     s => s.DesktopDisplay += "other", s => s.StageDisplayMode = "all", s => s.StageOuterEdge = true,
     s => s.ShowSpotlight = !s.ShowSpotlight,
+    s => s.SpotlightWsl = !s.SpotlightWsl,
     s => s.TaskbarApps = "all", s => s.NotifyPlacement = "dock",
     s => s.NotifyFullscreen = true, s => s.NotifyAlways = true, s => s.NotifyTimeout = 15, s => s.TaskbarRightPrimaryOnly = false,
     s => s.HoverRise = true, s => s.NearEnter += 2, s => s.NearLeave += 2,

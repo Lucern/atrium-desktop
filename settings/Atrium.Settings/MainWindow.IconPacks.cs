@@ -15,7 +15,7 @@ namespace Atrium.Settings;
 // has no live preview of its own (the desktop changes as soon as a card is picked).
 public sealed partial class MainWindow
 {
-    private const int IconPackPage = 20;
+    private const int IconPackPage = 21;
     private const int IconPackMaxColumns = 4;
     private const double IconPackCardMinWidth = 236, IconPackCardGap = 12;
     private const double IconPackRowGap = Design.SpaceS;

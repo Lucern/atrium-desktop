@@ -29,6 +29,7 @@
 #include "shell/shell_launch.h"
 #include "shell/system_chrome.h"
 #include "shell/task_model.h"
+#include "shell/task_split.h"
 #include "shell/tray_model.h"
 #include "shell/update_checker.h"
 #include "shell/wechat_source.h"
@@ -45,6 +46,7 @@
 #include "ui/popup_theme.h"
 #include "ui/stage_host.h"
 #include "ui/start_menu.h"
+#include "ui/surface.h"
 #include "ui/tray_panel.h"
 #include "ui/window_preview.h"
 #include "win32_path.h"
@@ -151,7 +153,7 @@ void ApplyNotificationSources(const Settings& s, bool badgesChanged)
 {
     const bool toasts = s.notifyListener || s.notifyQQ || s.barBadges;
     if (s.bar && toasts && !g_app.listener)
-        g_app.listener = std::make_unique<NotificationListener>(g_app.host, WM_NOTICE, WM_LISTENER_ACCESS);
+        g_app.listener = std::make_unique<NotificationListener>(g_app.host, WM_NOTICE, WM_LISTENER_ACCESS, WM_TOAST_ACTIVATED);
     else if (!(s.bar && toasts) && g_app.listener)
         g_app.listener.reset();
     if (g_app.listener)
@@ -215,12 +217,14 @@ std::vector<WidgetDisplay> BuildWidgetDisplays(const Settings& s, const std::vec
 {
     const HMONITOR fixed = s.dockDisplayMode == L"fixed" ? ResolveDisplay(displays, s.dockDisplay) : nullptr;
     const BarEdge edge = ParseBarEdge(s.barEdge);
+    const std::vector<std::wstring> menuBarDisplays = ResolveMenuBarDisplays(s.menuBar, displays, s.dockDisplayMode, s.dockDisplay);
     std::vector<WidgetDisplay> out;
     out.reserve(displays.size());
     for (const DisplayInfo& d : displays) {
         const bool hasBar = s.bar && (s.dockDisplayMode != L"primary" || d.primary) && (!fixed || d.monitor == fixed);
+        const bool hasMenuBar = std::ranges::find(menuBarDisplays, d.id) != menuBarDisplays.end();
         out.push_back({d.id, d.monitor, d.bounds, d.work, d.primary, g_app.stage ? g_app.stage->StageSideOnMonitor(d.monitor) : 0,
-                       hasBar ? std::optional<BarEdge>(edge) : std::nullopt, 0.f});
+                       hasBar ? std::optional<BarEdge>(edge) : std::nullopt, 0.f, hasMenuBar});
     }
     return out;
 }
@@ -476,6 +480,7 @@ void ApplyEffectiveSettings(Settings s, bool refreshDisplays)
     ApplyMoonriseSettings(s);
     const bool badgesChanged = g_app.displaySettings.barBadges != s.barBadges;
     const bool iconPackChanged = g_app.displaySettings.iconPack != s.iconPack;
+    const bool combineChanged = g_app.displaySettings.barCombine != s.barCombine;
     g_app.desktopDisplay = s.desktopDisplay;
     g_app.displaySettings = s;
     Theme::SetGlass(s.tint, s.transparency);
@@ -495,11 +500,14 @@ void ApplyEffectiveSettings(Settings s, bool refreshDisplays)
         RequestIconPack(s.iconPack);
     ApplyDesktopAndSystemSettings(s);
     SyncDisplayBars(s, refreshDisplays);
+    if (combineChanged && g_app.tasks && g_app.bar) {
+        const std::vector<TaskItem> items = BarItems();
+        ForBars([&](Bar& bar) { bar.SetItems(items); });
+    }
     if (g_app.barOn != s.bar) {
         g_app.barOn = s.bar;
         if (!s.bar)
             CloseBarPopups();
-        ForBars([&](Bar& bar) { bar.SetVisible(s.bar); });
         Log(L"modules: bar %s", s.bar ? L"on" : L"off");
     }
     if (refreshDisplays)
@@ -694,6 +702,28 @@ void CloseBarPopups()
         g_app.notes->ToggleCenter();
 }
 
+namespace {
+
+// The window an item of the bar stands for when each window has its own icon (barCombine off).
+HWND OwnWindow(const Bar& bar, const std::wstring& key)
+{
+    if (g_app.displaySettings.barCombine)
+        return nullptr;
+    const auto& items = bar.Items();
+    const auto it = std::ranges::find_if(items, [&](const TaskItem& t) { return t.key == key; });
+    return it != items.end() && it->windows.size() == 1 ? it->windows[0] : nullptr;
+}
+
+void ActivateBarItem(Bar& bar, const std::wstring& key)
+{
+    if (HWND w = OwnWindow(bar, key))
+        g_app.tasks->ToggleWindow(w);
+    else
+        g_app.tasks->Activate(key, bar.TaskMonitor());
+}
+
+} // namespace
+
 void ConfigureBar(Bar& bar)
 {
     bar.onInteract = [&bar] {
@@ -704,7 +734,7 @@ void ConfigureBar(Bar& bar)
         g_app.switchedBarAt = GetTickCount64();
         g_app.notes->PanelsChanged();
     };
-    bar.iconProvider = [](const std::wstring& key, int px) { return g_app.tasks->Icon(key, px); };
+    bar.iconProvider = [](const std::wstring& key, int px) { return g_app.tasks->Icon(AppKeyOf(key), px); };
     bar.builtinIconProvider = [](const std::wstring& key, int px) {
         if (!g_app.iconPack || !g_app.tasks)
             return IconImage{};
@@ -726,14 +756,14 @@ void ConfigureBar(Bar& bar)
             return IconImage{};
         return g_app.tasks->EntryIcon(key, slot, px);
     };
-    bar.onActivate = [&bar](const std::wstring& key) { g_app.tasks->Activate(key, bar.TaskMonitor()); };
-    bar.onAttentionRise = [&bar](const std::wstring& key) { AnnounceMoonrise(bar, key); };
+    bar.onActivate = [&bar](const std::wstring& key) { ActivateBarItem(bar, key); };
+    bar.onAttentionRise = [&bar](const std::wstring& key) { AnnounceMoonrise(bar, AppKeyOf(key)); };
     bar.onShown = [&bar] {
         if (g_app.moonrise)
             g_app.moonrise->CancelFor(bar);
     };
-    bar.onLaunch = [](const std::wstring& key) { g_app.tasks->Launch(key); };
-    bar.audioTargets = [](const std::wstring& key) { return g_app.tasks->AudioTargets(key); };
+    bar.onLaunch = [](const std::wstring& key) { g_app.tasks->Launch(AppKeyOf(key)); };
+    bar.audioTargets = [](const std::wstring& key) { return g_app.tasks->AudioTargets(AppKeyOf(key)); };
     bar.onAppAudioChanged = [] {
         if (g_app.control)
             g_app.control->AudioChanged();
@@ -757,12 +787,17 @@ void ConfigureBar(Bar& bar)
         AdjustVolume(2 * notches);
         UpdateStatus();
     };
-    bar.onFileDragHover = [](const std::wstring& key) { g_app.tasks->Show(key); };
-    bar.canOpenFiles = [](const std::wstring& key) { return g_app.tasks->CanOpenFiles(key); };
-    bar.onDropFiles = [](const std::wstring& key, const std::vector<std::wstring>& files) { g_app.tasks->OpenFiles(key, files); };
+    bar.onFileDragHover = [&bar](const std::wstring& key) {
+        if (HWND w = OwnWindow(bar, key))
+            TaskModel::ActivateWindow(w);
+        else
+            g_app.tasks->Show(key);
+    };
+    bar.canOpenFiles = [](const std::wstring& key) { return g_app.tasks->CanOpenFiles(AppKeyOf(key)); };
+    bar.onDropFiles = [](const std::wstring& key, const std::vector<std::wstring>& files) { g_app.tasks->OpenFiles(AppKeyOf(key), files); };
     bar.onContextMenu = ShowMenu;
     bar.onPreview = [&bar](const std::wstring& key, const std::vector<HWND>& windows, POINT anchor) {
-        g_app.preview->Show(key, windows, anchor, bar.BarRect(), g_app.tasks->Icon(key, 64));
+        g_app.preview->Show(key, windows, anchor, bar.BarRect(), g_app.tasks->Icon(AppKeyOf(key), 64));
     };
     bar.onPreviewLeave = [&bar] {
         if (g_app.activeBar == &bar)
@@ -963,6 +998,21 @@ void ApplyAllBarBadges(std::vector<TaskItem>& items, const std::vector<FlashingT
     }
 }
 
+// Each window its own icon, in the order the windows came (barCombine off).
+std::vector<TaskItem> SplitBarWindows(const std::vector<TaskItem>& items)
+{
+    static std::unordered_map<HWND, uint64_t> seen;
+    static uint64_t next = 0;
+    std::erase_if(seen, [](const auto& kv) { return !IsWindow(kv.first); });
+    return SplitTaskWindows(
+        items, [](HWND w) { return seen.try_emplace(w, ++next).first->second; },
+        [](HWND w) {
+            wchar_t text[256] = {};
+            InternalGetWindowText(w, text, ARRAYSIZE(text)); // never sends WM_GETTEXT: a hung window cannot block
+            return std::wstring(text);
+        });
+}
+
 } // namespace
 
 // The bar's items, lit for attention also where an app's tray icon flashes (QQ and WeChat flash
@@ -979,10 +1029,28 @@ std::vector<TaskItem> BarItems(const std::vector<TaskItem>* allTasks)
         (wechatUnread > 0 || std::ranges::any_of(std::array{Messenger::WeChat, Messenger::QQ, Messenger::Feishu, Messenger::WeCom, Messenger::DingTalk},
                                                  [](Messenger m) { return g_app.messengerBadges.Count(m) > 0; }));
     const bool anyAppBadges = badgesOn && g_app.appBadges.Any();
-    if (flashing.empty() && !anyMessengerBadges && !anyAppBadges)
+    if (!flashing.empty() || anyMessengerBadges || anyAppBadges)
+        ApplyAllBarBadges(items, flashing, badgesOn, wechatLive, wechatUnread, anyAppBadges);
+    if (g_app.displaySettings.barCombine)
         return items;
-    ApplyAllBarBadges(items, flashing, badgesOn, wechatLive, wechatUnread, anyAppBadges);
-    return items;
+    return SplitBarWindows(items);
+}
+
+void PublishGlassPanel(const GlassPanel& panel)
+{
+    // Use the bar already capturing this output. Desktop widgets continue
+    // sharing the primary renderer's single desktop backdrop.
+    Bar* owner = g_app.bar.get();
+    if (panel.visible && !panel.desktop && !g_app.secondaryBars.empty()) {
+        const HMONITOR monitor = MonitorFromRect(&panel.window, MONITOR_DEFAULTTONEAREST);
+        for (const auto& bar : g_app.secondaryBars)
+            if (bar->Monitor() == monitor) {
+                owner = bar.get();
+                break;
+            }
+    }
+    // A popup can move across displays without hiding first.
+    ForBars([&](Bar& bar) { bar.SetPanel(panel, &bar == owner); });
 }
 
 void SyncDisplayBars(const Settings& settings, bool refresh, bool workAreaOnly)
@@ -1005,6 +1073,7 @@ void SyncDisplayBars(const Settings& settings, bool refresh, bool workAreaOnly)
     for (const auto& bar : retired)
         g_app.extras->OnBarRetiring(bar.get());
     std::ranges::for_each(retired, [](const auto& bar) { bar->SetVisible(false), bar->DetachInput(), bar->SignalStopRendering(); });
+    bool remapPanels = (refresh && !workAreaOnly) || !retired.empty();
     const size_t beforeSlow = g_app.drainingBars.size();
     CollectSlowWithinDeadline(retired, g_app.drainingBars, 200, [](const auto& bar, DWORD ms) { return bar->WaitStopRendering(ms); });
     if (g_app.drainingBars.size() > beforeSlow)
@@ -1019,6 +1088,7 @@ void SyncDisplayBars(const Settings& settings, bool refresh, bool workAreaOnly)
             bar->SetStatus(g_app.lastStatus);
             bar->SetUnread(g_app.notes->Unread()), bar->SetDoNotDisturb(g_app.notes->DoNotDisturb());
             g_app.secondaryBars.push_back(std::move(bar));
+            remapPanels = true;
         }
     const auto items = BarItems();
     ForBars([&](Bar& bar) {
@@ -1026,8 +1096,11 @@ void SyncDisplayBars(const Settings& settings, bool refresh, bool workAreaOnly)
             bar.RefreshDisplays(workAreaOnly);
         bar.Apply(settings);
         bar.SetItems(items);
-        bar.SetVisible(settings.bar);
+        // At sign-in Explorer keeps its taskbar until ApplyShellSettings can take over.
+        bar.SetVisible(settings.bar && (!settings.hideTaskbar || g_app.shellReady));
     });
+    if (remapPanels)
+        Surface::SetGlassHost(PublishGlassPanel);
     if (!workAreaOnly)
         SyncMenuBars(settings, refresh);
     SyncDesktopBackdropPause();
