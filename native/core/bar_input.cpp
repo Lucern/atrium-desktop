@@ -638,7 +638,8 @@ void Bar::WatchPointer()
         UpdateAutoHide();
         return;
     }
-    if (InEdgeRevealZone(edge_, p, window_, monitor_, scene_.bar, summonPx) || dragging_ || (keepShown && keepShown()) || now < summonGraceUntil_) {
+    if (InEdgeRevealZone(edge_, p, window_, monitor_, scene_.bar, summonPx) || dragging_ || (keepShown && keepShown()) || (previewOpen && previewOpen()) ||
+        now < summonGraceUntil_) {
         leftAt_ = 0;
         return;
     }
