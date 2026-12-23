@@ -239,6 +239,10 @@ TEST(AppProcessesTest, ShowDesktopKeepsFullscreenPlayer)
 
 TEST(AppProcessesTest, TaskRules)
 {
+    EXPECT_TRUE(AcceptUntitledTask(WS_POPUP | WS_SYSMENU | WS_MINIMIZEBOX, 0));
+    EXPECT_TRUE(AcceptUntitledTask(WS_POPUP, WS_EX_APPWINDOW));
+    EXPECT_FALSE(AcceptUntitledTask(WS_POPUP | WS_SYSMENU, 0));
+    EXPECT_FALSE(IsTaskbarWindowCandidate(WS_POPUP | WS_SYSMENU | WS_MINIMIZEBOX, 0, true, false, 900, 600));
     EXPECT_TRUE(IsTaskbarWindowCandidate(WS_OVERLAPPEDWINDOW, 0, false, false, 1200, 800)) << "normal overlapped window is accepted";
     EXPECT_TRUE(IsTaskbarWindowCandidate(WS_OVERLAPPEDWINDOW, 0, false, true, 0, 0)) << "iconic window with zero rect is accepted";
     EXPECT_TRUE(IsTaskbarWindowCandidate(WS_POPUP | WS_SYSMENU | WS_MINIMIZEBOX, 0, false, false, 1280, 720))

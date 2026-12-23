@@ -571,6 +571,13 @@ inline bool KeepCloakedTask(DWORD cloak, bool knownWindow, bool iconic, bool cur
     return cloak == DWM_CLOAKED_SHELL && (knownWindow || iconic) && currentDesktop;
 }
 
+// Called after the normal owner/tool/visibility filters. Some custom installers
+// supply their own caption but still offer the standard taskbar minimize action.
+inline bool AcceptUntitledTask(LONG_PTR style, LONG_PTR exStyle)
+{
+    return (exStyle & WS_EX_APPWINDOW) || (style & (WS_SYSMENU | WS_MINIMIZEBOX)) == (WS_SYSMENU | WS_MINIMIZEBOX);
+}
+
 inline bool IsTaskbarWindowCandidate(LONG_PTR style, LONG_PTR exStyle, bool hasOwner, bool iconic, LONG width, LONG height)
 {
     if ((exStyle & WS_EX_TRANSPARENT) && (exStyle & WS_EX_LAYERED))

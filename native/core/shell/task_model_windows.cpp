@@ -221,8 +221,8 @@ bool IsTaskAppWindow(HWND h, DWORD previousPid, IVirtualDesktopManager* desktops
     if (!IsWindowVisible(h) || !TaskWindowBounds(h, rc))
         return false;
     const LONG_PTR exStyle = GetWindowLongPtrW(h, GWL_EXSTYLE);
-    if (!IsTaskbarWindowCandidate(GetWindowLongPtrW(h, GWL_STYLE), exStyle, GetWindow(h, GW_OWNER) != nullptr, IsIconic(h) != FALSE, rc.right - rc.left,
-                                  rc.bottom - rc.top))
+    const LONG_PTR style = GetWindowLongPtrW(h, GWL_STYLE);
+    if (!IsTaskbarWindowCandidate(style, exStyle, GetWindow(h, GW_OWNER) != nullptr, IsIconic(h) != FALSE, rc.right - rc.left, rc.bottom - rc.top))
         return false;
     pid = 0;
     GetWindowThreadProcessId(h, &pid);
@@ -245,7 +245,7 @@ bool IsTaskAppWindow(HWND h, DWORD previousPid, IVirtualDesktopManager* desktops
     // InternalGetWindowText never sends WM_GETTEXT, so a hung window cannot block us.
     wchar_t text[512] = {};
     // Custom-drawn installers can explicitly request a taskbar button without setting a native caption.
-    if (InternalGetWindowText(h, text, ARRAYSIZE(text)) <= 0 && !(exStyle & WS_EX_APPWINDOW))
+    if (InternalGetWindowText(h, text, ARRAYSIZE(text)) <= 0 && !AcceptUntitledTask(style, exStyle))
         return false;
     title = text;
     return true;
