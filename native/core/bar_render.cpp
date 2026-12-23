@@ -5,6 +5,7 @@
 #include "render/capture.h"
 #include "render/glass_renderer.h"
 #include "render/panel_glass_host.h"
+#include "shell/windows_build.h"
 
 #include <psapi.h>
 
@@ -273,8 +274,12 @@ struct BarRender {
         }
         // Right after wake DXGI can briefly enumerate no output for this monitor (#492).
         // Give it one normal retry before opening WGC, which shows a border on Windows 10.
-        const bool missingOutput = why == DXGI_ERROR_NOT_FOUND && !elsewhere && duplicationRetryAtMs == 0;
-        if (missingOutput || DuplicationCapture::Temporary(why)) {
+        const bool missingOutput = why == DXGI_ERROR_NOT_FOUND && !elsewhere;
+        if (why == DXGI_ERROR_NOT_FOUND && !gpu.factory->IsCurrent()) {
+            stop = Bar::SessionEnd::Retry; // Re-enumerate adapters on a new factory.
+            return DuplicationOpenOutcome::Stop;
+        }
+        if ((missingOutput && duplicationRetryAtMs == 0) || DuplicationCapture::Temporary(why)) {
             if (DeviceLost(gpu, L"select capture")) {
                 duplicationRetryAtMs = 0;
                 stop = Bar::SessionEnd::Retry;
@@ -289,6 +294,12 @@ struct BarRender {
         if (IsDeviceRemovedHr(why) || DeviceLost(gpu, L"duplication init")) {
             stop = Bar::SessionEnd::Retry;
             return DuplicationOpenOutcome::Stop;
+        }
+        if (missingOutput && bar.capturePolicy_.DeferBorderedCapture(WindowsBuild(), GetTickCount64(), monitorId, captureGeneration)) {
+            Log(L"render: no DXGI output after wake; wallpaper until the next display probe");
+            blackOut = true;
+            outCapture = std::make_unique<WallpaperCapture>(gpu, snap.hmonitor, bar.frame_, L"wallpaper");
+            return DuplicationOpenOutcome::Opened;
         }
         if (elsewhere)
             PreferPowerSavingGpu();
@@ -332,17 +343,22 @@ struct BarRender {
         return SelectFallbackCapture(gpu, monitorId, stop);
     }
 
-    bool ProbeCaptureRecovery(const Gpu& gpu, bool needScreen, bool captureKeepsOwnOut, ULONGLONG tickMs, Bar::SessionEnd& stop)
+    bool ProbeCaptureRecovery(const Gpu& gpu, std::unique_ptr<BackdropSource>& capture, ULONGLONG tickMs, Bar::SessionEnd& stop)
     {
         const auto monitorId = reinterpret_cast<uintptr_t>(captureMonitor);
-        if (bar.capturePolicy_.ShouldProbeDuplication(needScreen, remote, captureKeepsOwnOut, monitorId, captureGeneration, tickMs)) {
+        if (bar.capturePolicy_.ShouldProbeDuplication(true, remote, capture->KeepsOwnWindowsOut(), monitorId, captureGeneration, tickMs)) {
             HRESULT why = S_OK;
             bool elsewhere = false;
-            if (DuplicationCapture::Create(gpu, snap.hmonitor, why, elsewhere)) {
+            if (auto recovered = DuplicationCapture::Create(gpu, snap.hmonitor, why, elsewhere)) {
+                // Keep the swap chain and the last glass frame. Opening the same output
+                // again after a successful probe used to blank the bar during recovery.
+                capture = std::move(recovered);
+                freeze = false;
+                frozen = nullptr;
+                missedFrame = true;
                 bar.capturePolicy_.OnDuplicationRecovered();
                 Log(L"render: desktop duplication available again");
-                stop = Bar::SessionEnd::Switch;
-                return true;
+                return false;
             }
             if (IsDeviceRemovedHr(why) || DeviceLost(gpu, L"duplication probe")) {
                 stop = Bar::SessionEnd::Retry;
@@ -352,7 +368,7 @@ struct BarRender {
                 bar.capturePolicy_.OnDuplicationUnavailable(tickMs, CapturePolicy::DuplicationFailure::Elsewhere, monitorId, captureGeneration);
             }
         }
-        if (bar.capturePolicy_.ShouldExitBlackoutWallpaper(needScreen, blackOut, tickMs)) {
+        if (bar.capturePolicy_.ShouldExitBlackoutWallpaper(blackOut, tickMs)) {
             Log(L"render: back to capturing the screen");
             stop = Bar::SessionEnd::Switch;
             return true;
@@ -738,15 +754,21 @@ struct BarRender {
         anyScreenPaused = !needAnyScreen && duplicationRetryAtMs == 0;
         if (!capture || !needPrimaryScreen)
             return RenderHiddenSessionStep(gpu, renderer, nullptr, panelHost, genieRenderer, nullptr, false, t0, stop);
-        ID3D11Texture2D* frame = capture->Acquire();
+        const ULONGLONG now = GetTickCount64();
+        if (ProbeCaptureRecovery(gpu, capture, now, stop))
+            return false;
+        // Leave the newest frame queued until the slide ends, including on an
+        // otherwise idle desktop where WGC may not signal another frame.
+        const bool hold = now < snap.holdBackdropUntil && snap.visible &&
+                          CapturePolicy::HoldDesktopBackdrop(now, snap.holdBackdropUntil, renderer.HasBackdrop(), EqualRect(&backdropAt, &snap.window) != FALSE,
+                                                             panelHost.HasAnyVisibleScreenPanel(snap.panels));
+        ID3D11Texture2D* frame = hold ? nullptr : capture->Acquire();
         if (capture->Lost() || DeviceLost(gpu, L"acquire")) {
             if (frame)
                 capture->Release();
             stop = Bar::SessionEnd::Retry; // a new source (display mode change, secure desktop, WDDM reset)
             return false;
         }
-        if (ProbeCaptureRecovery(gpu, needPrimaryScreen, capture->KeepsOwnWindowsOut(), GetTickCount64(), stop))
-            return false;
         if (!snap.visible)
             return RenderHiddenSessionStep(gpu, renderer, capture.get(), panelHost, genieRenderer, frame, needPrimaryScreen, t0, stop);
         if (wasHidden) {
@@ -846,10 +868,17 @@ struct BarRender {
         // Idle, a clock with seconds wakes just past the next whole second: a plain second's
         // timeout drifts by the work of each pass, and every so often a second is skipped.
         DWORD idle = ComputeIdleWaitTimeoutMs(anyScreenPaused, panelHost.DesktopBackdropPending());
+        if (snap.holdBackdropUntil) {
+            const auto now = GetTickCount64();
+            if (now < snap.holdBackdropUntil)
+                idle = std::min(idle, static_cast<DWORD>(snap.holdBackdropUntil - now));
+            else
+                snap.holdBackdropUntil = 0;
+        }
         if (!anyScreenPaused && snap.settings.showClock && snap.settings.showClockSeconds) {
             SYSTEMTIME t{};
             GetLocalTime(&t);
-            idle = NextSecondDelayMs(t.wMilliseconds);
+            idle = std::min<DWORD>(idle, NextSecondDelayMs(t.wMilliseconds));
         }
         const bool primaryPolling = capture && !paused && capture->RequiresPolling();
         const bool pollPrimary = primaryPolling && (snap.visible || panelHost.HasVisibleGlassScreenPanelOnCaptureMonitor(snap.panels));

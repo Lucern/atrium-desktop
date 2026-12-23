@@ -89,6 +89,7 @@ public:
     void SetOnForeground(std::function<void(HWND)> onForeground);
     // Top-level windows, including owned flyouts that have no task entry.
     void SetOnWindowVisibility(std::function<void(HWND, bool)> callback);
+    void SetOnDesktopSwitch(std::function<void()> callback);
 
     // Icon for an item at `sizePx` (square), cached per key and size. Never
     // blocks for long: returns empty until loaded, then onChanged fires.
@@ -217,7 +218,7 @@ struct TaskPin {
 
 std::wstring TaskHwndKey(HWND h);
 TaskWinInfo ComputeTaskWinInfo(HWND h, DWORD pid, const wchar_t* cls);
-bool IsTaskAppWindow(HWND h, DWORD previousPid, IVirtualDesktopManager* desktops, DWORD& pid, wchar_t* cls, int clsCap, std::wstring& title);
+bool IsTaskAppWindow(HWND h, DWORD previousPid, IVirtualDesktopManager* desktops, DWORD& pid, wchar_t* cls, int clsCap, std::wstring& title, bool& switched);
 bool ReadTaskLink(const std::wstring& path, std::wstring& target, std::wstring& aumid, std::wstring* args = nullptr);
 std::wstring TaskFileDescription(const std::wstring& path);
 std::wstring TaskShellDisplayName(const std::wstring& parsingName);

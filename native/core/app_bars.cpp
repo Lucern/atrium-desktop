@@ -1094,8 +1094,10 @@ void SyncDisplayBars(const Settings& s, bool refresh, bool workAreaOnly)
     std::ranges::for_each(retired, [](const auto& bar) { bar->SetVisible(false), bar->DetachInput(), bar->SignalStopRendering(); });
     bool remapPanels = (refresh && !workAreaOnly) || !retired.empty();
     const size_t beforeSlow = g_app.drainingBars.size();
-    CollectSlowWithinDeadline(retired, g_app.drainingBars, 200, [](const auto& bar, DWORD ms) { return bar->WaitStopRendering(ms); });
-    if (g_app.drainingBars.size() > beforeSlow)
+    // During a display notification DXGI may still be waiting on the display
+    // change itself. The status timer already reaps detached renderers.
+    CollectSlowWithinDeadline(retired, g_app.drainingBars, refresh ? 0 : 200, [](const auto& bar, DWORD ms) { return bar->WaitStopRendering(ms); });
+    if (!refresh && g_app.drainingBars.size() > beforeSlow)
         Log(L"core: %zu secondary display renderer(s) slow during removal; draining", g_app.drainingBars.size() - beforeSlow);
     if (all)
         for (const DisplayInfo& display : shown) {

@@ -136,6 +136,7 @@ public:
     const std::vector<TaskItem>& Items() const { return items_; }
     void SetVisible(bool visible);
     static void OnWindowVisibility(HWND window, bool shown);
+    static void OnDesktopSwitch();
     bool Visible() const { return visible_; }
     // On screen now: module on and not slid away for auto-hide (the bubble
     // announces in its place while it is).
@@ -273,6 +274,7 @@ private:
         bool visible = true;
         unsigned generation = 0;
         unsigned displayGeneration = 0;
+        ULONGLONG holdBackdropUntil = 0;
         std::vector<GlassPanel> panels;
     };
     struct Hit {

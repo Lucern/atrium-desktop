@@ -22,6 +22,9 @@ inline bool WaitRenderShutdown(HANDLE thread, HWND visual, UINT captureMsg, DWOR
         *iterations = 0;
     if (!thread)
         return true;
+    // A poll during display reconciliation must not dispatch messages back into it.
+    if (!timeoutMs)
+        return WaitForSingleObject(thread, 0) == WAIT_OBJECT_0;
     const ULONGLONG until = GetTickCount64() + timeoutMs;
     for (;;) {
         if (iterations)

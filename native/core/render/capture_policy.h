@@ -23,6 +23,11 @@ public:
     static constexpr float kBlackLumaThreshold = 0.01f;
     static constexpr int kMaxBlackRestarts = 2;
 
+    static bool HoldDesktopBackdrop(uint64_t nowMs, uint64_t untilMs, bool hasBackdrop, bool sameBounds, bool panelsVisible)
+    {
+        return nowMs < untilMs && hasBackdrop && sameBounds && !panelsVisible;
+    }
+
     static constexpr uint64_t RenderRetryDelayMs(int consecutiveFailures)
     {
         if (consecutiveFailures <= 1)
@@ -135,6 +140,17 @@ public:
         monitorFailedGeneration_ = captureGeneration;
         wallpaperUntil_ = nowMs + monitorFailureBackoffMs_;
         monitorFailureBackoffMs_ = std::min<uint64_t>(monitorFailureBackoffMs_ * 2, kMaxRetryBackoffMs);
+    }
+
+    // Windows 10 22H2 cannot disable WGC's monitor border. If DXGI has not
+    // enumerated the output yet, use the existing wallpaper retry once before
+    // resorting to WGC. Permanently missing outputs still get live glass.
+    bool DeferBorderedCapture(unsigned build, uint64_t nowMs, uintptr_t monitorId, unsigned captureGeneration)
+    {
+        if (!build || build >= 20348 || monitorFailed_)
+            return false;
+        OnMonitorCaptureFailed(nowMs, monitorId, captureGeneration);
+        return true;
     }
 
     bool ShouldExitBlackoutWallpaper(bool needScreen, bool blackOut, uint64_t nowMs) const { return needScreen && blackOut && nowMs >= wallpaperUntil_; }

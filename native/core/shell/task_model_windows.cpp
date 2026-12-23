@@ -215,7 +215,7 @@ TaskWinInfo ComputeTaskWinInfo(HWND h, DWORD pid, const wchar_t* cls)
 }
 
 // The Windows taskbar's rules for what gets a button.
-bool IsTaskAppWindow(HWND h, DWORD previousPid, IVirtualDesktopManager* desktops, DWORD& pid, wchar_t* cls, int clsCap, std::wstring& title)
+bool IsTaskAppWindow(HWND h, DWORD previousPid, IVirtualDesktopManager* desktops, DWORD& pid, wchar_t* cls, int clsCap, std::wstring& title, bool& switched)
 {
     RECT rc{};
     if (!IsWindowVisible(h) || !TaskWindowBounds(h, rc))
@@ -231,8 +231,12 @@ bool IsTaskAppWindow(HWND h, DWORD previousPid, IVirtualDesktopManager* desktops
     DWORD cloak = 0;
     if (SUCCEEDED(DwmGetWindowAttribute(h, DWMWA_CLOAKED, &cloak, sizeof(cloak))) && cloak) {
         BOOL current = FALSE;
-        if (cloak != DWM_CLOAKED_SHELL || !desktops || FAILED(desktops->IsWindowOnCurrentVirtualDesktop(h, &current)) ||
-            !KeepCloakedTask(cloak, previousPid == pid, IsIconic(h) != FALSE, current != FALSE))
+        if (cloak != DWM_CLOAKED_SHELL || !desktops || FAILED(desktops->IsWindowOnCurrentVirtualDesktop(h, &current)))
+            return false;
+        // Only a task that just left this desktop signals a transition. Other
+        // desktops' windows remain cloaked on every subsequent scan.
+        switched |= previousPid == pid && !current;
+        if (!KeepCloakedTask(cloak, previousPid == pid, IsIconic(h) != FALSE, current != FALSE))
             return false;
     }
     if (!GetClassNameW(h, cls, clsCap))

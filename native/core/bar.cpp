@@ -322,7 +322,8 @@ bool Bar::WaitStopRendering(DWORD timeoutMs)
     // The render thread may wait for this thread (ShowOwnWindowsToCapture, DirectComposition):
     // keep its messages flowing while waiting, never a bare join.
     if (!WaitRenderShutdown(render_.native_handle(), visual_, WM_BAR_CAPTURE, timeoutMs)) {
-        Log(L"core: the render thread did not stop in %lu ms", timeoutMs);
+        if (timeoutMs)
+            Log(L"core: the render thread did not stop in %lu ms", timeoutMs);
         return false;
     }
     render_.join();
@@ -683,6 +684,19 @@ void Bar::NotifyGenieDeviceLost()
     }
     if (hwnd && hadFlights)
         PostMessageW(hwnd, WM_GENIE_DEVICE_LOST, static_cast<WPARAM>(epoch), 0);
+}
+
+void Bar::OnDesktopSwitch()
+{
+    // Keep the last settled backdrop during the shell's slide. The task list,
+    // input and the rest of the scene continue to update normally.
+    const ULONGLONG until = GetTickCount64() + 250;
+    ForVisibleBars([until](Bar& bar) {
+        std::lock_guard g(bar.lock_);
+        bar.snapshot_.holdBackdropUntil = until;
+        bar.publishSeq_.fetch_add(1, std::memory_order_release);
+        SetEvent(bar.wake_);
+    });
 }
 
 void Bar::OnWindowVisibility(HWND window, bool shown)

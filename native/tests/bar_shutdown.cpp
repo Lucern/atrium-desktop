@@ -137,6 +137,12 @@ TEST(BarShutdownTest, PreserveQuitAndFilterMessages)
     EventHandle hold;
     ASSERT_NE(hold.handle, nullptr) << "CreateEventW(hold) must succeed";
 
+    ASSERT_TRUE(PostMessageW(win.hwnd, kCaptureMsg, 0, 0));
+    EXPECT_FALSE(WaitRenderShutdown(hold.handle, win.hwnd, kCaptureMsg, 0));
+    EXPECT_FALSE(win.state.captureHandled) << "Polling a detached bar must not reenter the UI";
+    MSG pending{};
+    ASSERT_TRUE(PeekMessageW(&pending, win.hwnd, kCaptureMsg, kCaptureMsg, PM_REMOVE));
+
     PostQuitMessage(77);
     std::thread quick([h = hold.handle] { WaitForSingleObject(h, 20); });
     const bool quitRunOk = WaitRenderShutdown(quick.native_handle(), win.hwnd, kCaptureMsg, 2000);

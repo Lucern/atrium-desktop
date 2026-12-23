@@ -622,6 +622,7 @@ void InitializeSubsystems(HINSTANCE instance, Settings& settings)
     });
     g_app.tasks->SetOnForeground(HandleForegroundTaskChange);
     g_app.tasks->SetOnWindowVisibility(Bar::OnWindowVisibility);
+    g_app.tasks->SetOnDesktopSwitch(Bar::OnDesktopSwitch);
     g_app.tasks->SetOnEntryIconsChanged([] {
         if (g_app.bar)
             ForBars([](Bar& bar) { bar.Relayout(); });

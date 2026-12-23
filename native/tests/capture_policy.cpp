@@ -309,6 +309,22 @@ TEST(CapturePolicyTest, MonitorCaptureFailureAndRenderRetryBackoff)
         << "display generation change resets MonitorCapture backoff and tries Duplication again";
 }
 
+TEST(CapturePolicyTest, MissingOutputGrantsOneBorderlessRecoveryWindowOnWindows10)
+{
+    CapturePolicy policy;
+    policy.BeginSession(1, 3);
+    EXPECT_FALSE(policy.DeferBorderedCapture(22621, 1000, 1, 3));
+    ASSERT_TRUE(policy.DeferBorderedCapture(19045, 1000, 1, 3));
+    policy.BeginSession(1, 3);
+    EXPECT_EQ(policy.ChooseInitialSource(false, 2000), CapturePolicy::InitialSource::Wallpaper);
+    EXPECT_EQ(policy.ChooseInitialSource(false, 16000), CapturePolicy::InitialSource::Duplication);
+    EXPECT_FALSE(policy.DeferBorderedCapture(19045, 17000, 1, 3));
+    policy.OnDuplicationRecovered();
+    EXPECT_TRUE(policy.DeferBorderedCapture(19045, 20000, 1, 3));
+    policy.BeginSession(1, 4);
+    EXPECT_EQ(policy.ChooseInitialSource(false, 20001), CapturePolicy::InitialSource::Duplication);
+}
+
 TEST(CapturePolicyTest, DefersBlackoutExitWhileScreenHidden)
 {
     constexpr uintptr_t kMonA = 0x1001;
@@ -322,6 +338,15 @@ TEST(CapturePolicyTest, DefersBlackoutExitWhileScreenHidden)
     EXPECT_FALSE(policy.ShouldExitBlackoutWallpaper(false, true, 17000)) << "defers blackout exit when needScreen is false";
     EXPECT_TRUE(policy.ShouldExitBlackoutWallpaper(true, true, 17000)) << "exits blackout once screen demand returns";
     EXPECT_FALSE(policy.ShouldExitBlackoutWallpaper(true, false, 17000)) << "no blackout exit when not in blackout wallpaper";
+}
+
+TEST(CapturePolicyTest, DesktopSwitchOnlyHoldsUsableBarFrames)
+{
+    EXPECT_TRUE(CapturePolicy::HoldDesktopBackdrop(100, 350, true, true, false));
+    EXPECT_FALSE(CapturePolicy::HoldDesktopBackdrop(350, 350, true, true, false));
+    EXPECT_FALSE(CapturePolicy::HoldDesktopBackdrop(110, 350, false, true, false));
+    EXPECT_FALSE(CapturePolicy::HoldDesktopBackdrop(110, 350, true, false, false));
+    EXPECT_FALSE(CapturePolicy::HoldDesktopBackdrop(110, 350, true, true, true));
 }
 
 TEST(CapturePolicyTest, DesktopBackdropRenderWaitPolicy)

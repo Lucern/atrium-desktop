@@ -55,6 +55,7 @@ struct TaskModel::Impl {
     std::function<void(HWND)> onFlash;
     std::function<void(HWND)> onForeground;
     std::function<void(HWND, bool)> onWindowVisibility;
+    std::function<void()> onDesktopSwitch;
     bool comOwned = false;
     winrt::com_ptr<IVirtualDesktopManager> desktops;
     UINT shellHookMsg = 0, readyMsg = 0, restoreMsg = 0;

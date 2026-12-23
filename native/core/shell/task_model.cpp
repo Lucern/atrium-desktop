@@ -340,6 +340,7 @@ BOOL CALLBACK TaskModel::Impl::CollectWindow(HWND h, LPARAM lp)
 
 void TaskModel::Impl::Rescan()
 {
+    bool switched = false;
     std::vector<HWND> all;
     EnumWindows(&Impl::CollectWindow, reinterpret_cast<LPARAM>(&all));
     scan.clear();
@@ -353,7 +354,7 @@ void TaskModel::Impl::Rescan()
         std::wstring title;
         auto it = infos.find(h);
         const DWORD previousPid = it == infos.end() ? 0 : it->second.pid;
-        if (!detail::IsTaskAppWindow(h, previousPid, desktops.get(), pid, cls, ARRAYSIZE(cls), title))
+        if (!detail::IsTaskAppWindow(h, previousPid, desktops.get(), pid, cls, ARRAYSIZE(cls), title, switched))
             continue;
         if (it == infos.end() || it->second.pid != pid) {
             it = infos.insert_or_assign(h, detail::ComputeTaskWinInfo(h, pid, cls)).first;
@@ -373,6 +374,8 @@ void TaskModel::Impl::Rescan()
     }
     std::erase_if(infos, [&](const auto& kv) { return !seen.contains(kv.first); });
     std::erase_if(reidentify, [&](const auto& kv) { return !seen.contains(kv.first); });
+    if (switched && onDesktopSwitch)
+        onDesktopSwitch();
     ULONGLONG earliestRetryMs = 0;
     for (const auto& entry : reidentify) {
         const TaskReidentifyPolicy& state = entry.second;
@@ -937,6 +940,7 @@ void TaskModel::SetOnFlash(std::function<void(HWND)> onFlash) { impl_->onFlash =
 
 void TaskModel::SetOnForeground(std::function<void(HWND)> onForeground) { impl_->onForeground = std::move(onForeground); }
 void TaskModel::SetOnWindowVisibility(std::function<void(HWND, bool)> callback) { impl_->onWindowVisibility = std::move(callback); }
+void TaskModel::SetOnDesktopSwitch(std::function<void()> callback) { impl_->onDesktopSwitch = std::move(callback); }
 
 IconImage TaskModel::Icon(const std::wstring& key, int sizePx) { return impl_->Icon(key, sizePx); }
 
