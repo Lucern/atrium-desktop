@@ -38,6 +38,21 @@ TEST(LyricsTest, LineTimedFormatRepeatsALineAtEachOfItsTimes)
     EXPECT_EQ(lines[2].Text(), L"Again");
 }
 
+TEST(LyricsTest, SupplementaryCharactersStayWholeWhenSplittingWords)
+{
+    const auto lines = ParseLrc(L"[00:01.50]A\U0001F3B5\U00020BB7\n");
+    ASSERT_EQ(lines.size(), 1u);
+    ASSERT_EQ(lines.front().words.size(), 3u);
+    EXPECT_EQ(lines.front().words[1].text, L"\U0001F3B5");
+    EXPECT_EQ(lines.front().words[2].text, L"\U00020BB7");
+}
+
+TEST(LyricsTest, CreditsAloneDoNotPreventTryingAnotherSource)
+{
+    const auto lines = ParseLrc(L"[00:00.00]Song - Singer\n[00:01.00]Composer: Someone\n");
+    EXPECT_TRUE(ArrangeLyrics(lines, {L"Song", L"Singer", L"", 60000}).empty());
+}
+
 TEST(LyricsTest, ArrangingDropsCreditsAndAddsTheTitleAndInterludes)
 {
     const auto line = [](int start, int end, const wchar_t* text) { return LyricLine{Kind::Sung, start, end, {{start, end, text}}, {}}; };

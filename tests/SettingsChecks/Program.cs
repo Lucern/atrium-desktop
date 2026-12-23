@@ -375,6 +375,10 @@ Require(!perScreen.ConnectedView(laptop, [laptop, external]).Taskbar && perScree
 var offEverywhere = perScreen.Clone();
 offEverywhere.SetDisplay(external.Id, d => d with { Taskbar = false });
 Require(!offEverywhere.ConnectedView(laptop, [laptop]).Taskbar && perScreen.ViewOf(external).Taskbar, "All off is distinct from a detached bar.");
+perScreen.SetDisplay(laptop.Id, d => d with { Sidebar = false });
+perScreen.SetDisplay(external.Id, d => d with { Sidebar = true });
+Require(perScreen.ConnectedView(laptop, [laptop]).Sidebar && !perScreen.ViewOf(laptop).Sidebar &&
+    !perScreen.ConnectedView(laptop, [laptop, external]).Sidebar, "Preview the sidebar on the laptop only while its display is detached.");
 
 nint addFrom = WidgetTarget.FromArgs(["--page", "widgets", "--add-from", "ff010abc"]);
 nint editWidget = WidgetTarget.FromArgs(["--widget", "ff010abc"]);

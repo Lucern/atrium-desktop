@@ -221,6 +221,10 @@ std::vector<LyricLine> ParseLrc(std::wstring_view text)
         const std::wstring all = line.words.front().text;
         std::vector<std::pair<std::wstring, float>> parts;
         for (const wchar_t ch : all) {
+            if (IS_LOW_SURROGATE(ch) && !parts.empty() && IS_HIGH_SURROGATE(parts.back().first.back())) {
+                parts.back().first += ch;
+                continue;
+            }
             const bool space = iswspace(ch) != 0, wide = IsWide(ch);
             const bool starts = parts.empty() || wide || (!space && (iswspace(parts.back().first.back()) || IsWide(parts.back().first.back())));
             if (starts && !space)
@@ -418,8 +422,7 @@ std::vector<LyricLine> ArrangeLyrics(std::vector<LyricLine> lines, const LyricsQ
                 (Fold(s).find(title) != std::wstring::npos || Fold(s.substr(dash + 3)).find(title) != std::wstring::npos)); // either way round
     };
     const auto sung = std::ranges::find_if_not(lines, credit);
-    if (sung != lines.end())
-        lines.erase(lines.begin(), sung);
+    lines.erase(lines.begin(), sung);
     if (lines.empty())
         return lines;
 
@@ -624,6 +627,8 @@ struct LyricsSource::State {
                 q = std::move(*asked);
                 asked.reset();
             }
+            if (q.title.empty())
+                continue;
             const std::wstring key = q.title + L"\n" + q.artist + L"\n" + q.neteaseId + L"\n" + std::to_wstring(q.lengthMs / 1000);
             auto it = kept.find(key);
             std::shared_ptr<const Lyrics> lyrics = it != kept.end() ? it->second : Find(q);

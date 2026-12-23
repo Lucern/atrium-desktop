@@ -2,6 +2,8 @@
 
 #include <windows.h>
 #include <audioclient.h>
+#include <ks.h>
+#include <ksmedia.h>
 #include <mmdeviceapi.h>
 
 #include <winrt/base.h>
@@ -22,6 +24,15 @@ constexpr float kFallMs = 480, kBeatMs = 340;         // how slowly a level and 
 constexpr float kLoudestHalfMs = 6000, kFaint = 0.002f; // the recent loudest: its half-life and least
 constexpr DWORD kDeviceMs = 1000;                     // how often the default output is asked for
 
+bool FloatMix(const WAVEFORMATEX& format)
+{
+    if (!format.nChannels || format.wBitsPerSample != 32 || format.nBlockAlign != format.nChannels * sizeof(float))
+        return false;
+    return format.wFormatTag == WAVE_FORMAT_IEEE_FLOAT ||
+           (format.wFormatTag == WAVE_FORMAT_EXTENSIBLE && format.cbSize >= sizeof(WAVEFORMATEXTENSIBLE) - sizeof(WAVEFORMATEX) &&
+            reinterpret_cast<const WAVEFORMATEXTENSIBLE&>(format).SubFormat == KSDATAFORMAT_SUBTYPE_IEEE_FLOAT);
+}
+
 std::wstring IdOf(IMMDevice* device)
 {
     wchar_t* raw = nullptr;
@@ -37,6 +48,24 @@ class Bands {
 public:
     explicit Bands(float rate) : low_(Coefficient(kLowHz, rate)), high_(Coefficient(kHighHz, rate)), step_(size_t(rate * kStepMs / 1000)) {}
 
+    void Packet(const BYTE* data, UINT32 frames, size_t channels, DWORD flags)
+    {
+        if (flags & AUDCLNT_BUFFERFLAGS_SILENT) {
+            Silence(frames);
+            return;
+        }
+        const float* samples = reinterpret_cast<const float*>(data);
+        for (UINT32 i = 0; i < frames; ++i, samples += channels) {
+            float x = 0;
+            for (size_t k = 0; k < channels; ++k)
+                x += samples[k];
+            Add(x / float(channels));
+        }
+    }
+    void Idle() { Silence(step_); }
+    MusicPulse::Levels Now() const { return {level_[0], level_[1], level_[2], beat_}; }
+
+private:
     void Add(float x)
     {
         first_ += (x - first_) * low_;
@@ -48,14 +77,12 @@ public:
         if (++count_ == step_)
             Step();
     }
-    void Silence()
+    void Silence(size_t frames)
     {
-        for (size_t i = 0; i < step_; ++i)
+        for (size_t i = 0; i < frames; ++i)
             Add(0);
     }
-    MusicPulse::Levels Now() const { return {level_[0], level_[1], level_[2], beat_}; }
 
-private:
     static float Coefficient(float hz, float rate) { return 1 - std::exp(-2 * std::numbers::pi_v<float> * hz / rate); }
     void Step()
     {
@@ -107,7 +134,7 @@ void MusicPulse::Run(const std::stop_token& stop)
             WAVEFORMATEX* format = nullptr;
             const bool open = SUCCEEDED(devices->GetDefaultAudioEndpoint(eRender, eMultimedia, device.put())) &&
                               SUCCEEDED(device->Activate(__uuidof(IAudioClient), CLSCTX_ALL, nullptr, client.put_void())) &&
-                              SUCCEEDED(client->GetMixFormat(&format)) && // floats, as every shared mix
+                              SUCCEEDED(client->GetMixFormat(&format)) && FloatMix(*format) &&
                               SUCCEEDED(client->Initialize(AUDCLNT_SHAREMODE_SHARED, AUDCLNT_STREAMFLAGS_LOOPBACK, 2000000, 0, format, nullptr)) &&
                               SUCCEEDED(client->GetService(IID_PPV_ARGS(capture.put()))) && SUCCEEDED(client->Start());
             const size_t channels = format ? format->nChannels : 0;
@@ -126,18 +153,12 @@ void MusicPulse::Run(const std::stop_token& stop)
                 DWORD flags = 0;
                 ++idle;
                 while ((hr = capture->GetBuffer(&data, &frames, &flags, nullptr, nullptr)) == S_OK) {
-                    const float* samples = reinterpret_cast<const float*>(data);
-                    for (UINT32 i = 0; i < frames; ++i, samples += channels) {
-                        float x = 0;
-                        for (size_t k = 0; k < channels; ++k)
-                            x += samples[k];
-                        bands.Add(flags & AUDCLNT_BUFFERFLAGS_SILENT ? 0 : x / float(channels));
-                    }
+                    bands.Packet(data, frames, channels, flags);
                     capture->ReleaseBuffer(frames);
                     idle = 0;
                 }
                 if (idle > 3) // nothing plays: no packets come at all
-                    bands.Silence();
+                    bands.Idle();
                 levels_.store(bands.Now(), std::memory_order_relaxed);
                 if (GetTickCount64() - asked > kDeviceMs) {
                     asked = GetTickCount64();
@@ -148,6 +169,7 @@ void MusicPulse::Run(const std::stop_token& stop)
                 }
             }
             client->Stop();
+            levels_.store(Levels{}, std::memory_order_relaxed);
         }
     }
     winrt::uninit_apartment();

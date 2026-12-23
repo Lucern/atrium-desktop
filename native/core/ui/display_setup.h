@@ -11,6 +11,7 @@
 
 #include <algorithm>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace atrium {
@@ -24,12 +25,18 @@ struct DisplayView {
     bool sidebar = true, sidebarOnLeft = false; // opposite Stage Manager where that shows
 };
 
-inline DisplayView DisplayViewFor(const Settings& s, const std::wstring& id, bool primary)
+inline const DisplaySetup& SetupForDisplay(const Settings& s, std::wstring_view id)
 {
-    DisplaySetup own;
     if (s.displays)
         if (const auto it = std::ranges::find(*s.displays, id, &DisplaySetup::id); it != s.displays->end())
-            own = *it;
+            return *it;
+    static const DisplaySetup kDefaults;
+    return kDefaults;
+}
+
+inline DisplayView DisplayViewFor(const Settings& s, std::wstring_view id, bool primary)
+{
+    const auto& own = SetupForDisplay(s, id);
     const bool stage = own.stage.value_or(primary), stageRight = own.stageRight.value_or(s.stageOnRight);
     return {.taskbar = own.taskbar.value_or(primary),
             .edge = ParseBarEdge(own.barEdge.empty() ? s.barEdge : own.barEdge),
@@ -62,6 +69,7 @@ inline DisplayView ConnectedView(const Settings& s, const DisplayInfo& d, const 
     fallback(&DisplayView::menuBar, &DisplaySetup::menuBar);
     fallback(&DisplayView::stage, &DisplaySetup::stage);
     fallback(&DisplayView::widgets, &DisplaySetup::widgets);
+    fallback(&DisplayView::sidebar, &DisplaySetup::sidebar);
     if (s.stageManager && view.stage)
         view.sidebarOnLeft = view.stageRight;
     return view;

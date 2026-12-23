@@ -35,9 +35,10 @@ template<class F> void Sidebar::EachItem(size_t sec, F f)
             f(i, clipSnap_.items[clipCards_[i].itemIndex].id, D2D1::Point2F(0, clipCards_[i].y), clipCards_[i].h, clipCards_[i].motion);
         break;
     case sidebar::Section::Recent:
-        for (size_t i = 0; i < recentRows_.size(); ++i)
-            f(i, recentRows_[i].header ? L"#" + recentRows_[i].title : recentRows_[i].path, D2D1::Point2F(0, recentRows_[i].y), recentRows_[i].h,
-              recentRows_[i].motion);
+        for (size_t i = 0; i < recentRows_.size(); ++i) {
+            RecentRow& row = recentRows_[i];
+            f(i, row.header ? row.title : row.path, D2D1::Point2F(0, row.y), row.h, row.motion);
+        }
         break;
     case sidebar::Section::Shelf:
         for (size_t i = 0; i < shelfTiles_.size(); ++i) {
@@ -49,7 +50,7 @@ template<class F> void Sidebar::EachItem(size_t sec, F f)
 }
 
 // Where a section's items are now, before its list changes.
-Sidebar::Before Sidebar::Capture(sidebar::Section section)
+Sidebar::Before Sidebar::Capture(sidebar::Section section, bool leave)
 {
     Before before;
     if (retracting_ || animValue_ < 0.999f) // on its way in or out: the lists are simply there
@@ -60,7 +61,7 @@ Sidebar::Before Sidebar::Capture(sidebar::Section section)
     EachItem(sec, [&](size_t i, const std::wstring& key, D2D1_POINT_2F at, float h, const Motion& m) {
         const D2D1_POINT_2F now = D2D1::Point2F(at.x + m.dx, at.y - scroll_[sec] + m.dy);
         before.at[key] = {now.x, now.y, m.alpha};
-        if (now.y + h <= 0 || now.y >= bodyH)
+        if (!leave || now.y + h <= 0 || now.y >= bodyH)
             return;
         Leaving item{section, key, now, h};
         if (section == sidebar::Section::Clipboard) {
@@ -78,7 +79,7 @@ Sidebar::Before Sidebar::Capture(sidebar::Section section)
 
 // The list has changed: what stayed starts from where it was, what is new fades in, and what is
 // gone leaves (not for a search, whose matches change with every key).
-void Sidebar::Settle(sidebar::Section section, Before before, bool leave)
+void Sidebar::Settle(sidebar::Section section, Before before)
 {
     if (!before.settled)
         return;
@@ -98,8 +99,6 @@ void Sidebar::Settle(sidebar::Section section, Before before, bool leave)
     itemsMoving_[sec] = true;
     const double now = ClockMs();
     appearAt_[sec] = moved ? now + kMakeRoomMs : now;
-    if (!leave)
-        return;
     int n = 0;
     for (Leaving& item : before.seen)
         if (before.at.contains(item.key)) {

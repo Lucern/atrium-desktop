@@ -119,13 +119,15 @@ public:
         std::map<std::wstring, double> engines;
         if (auto gpu = gpu_.lock())
             gpu->VisitLast([&](std::wstring_view instance, double percent) {
+                const auto pid = keyOf.find(GpuEngines::ProcessId(instance));
+                if (pid == keyOf.end())
+                    return;
                 const std::wstring engine = GpuEngines::Key(instance);
-                const auto pid =
-                    keyOf.find(DWORD(wcstoul(std::wstring(instance.substr(std::min<size_t>(4, instance.size()))).c_str(), nullptr, 10))); // "pid_N_"
-                if (engine.empty() || pid == keyOf.end())
+                if (engine.empty())
                     return;
                 engines[engine] += percent;
-                byApp[{pid->second, engine}] += percent;
+                if (percent > 0) // idle engines still identify the adapter, but apps already start at zero
+                    byApp[{pid->second, engine}] += percent;
             });
         for (const auto& [id, percent] : byApp)
             apps[id.first].gpu = std::max(apps[id.first].gpu, std::min(percent, 100.0));

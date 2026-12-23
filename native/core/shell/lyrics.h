@@ -61,7 +61,7 @@ public:
     ~LyricsSource();
     LyricsSource(const LyricsSource&) = delete;
     LyricsSource& operator=(const LyricsSource&) = delete;
-    // Looks `query` up, giving up the one before it. UI thread.
+    // Replaces the previous lookup. An empty title only cancels it. UI thread.
     void Request(LyricsQuery query);
 
 private:

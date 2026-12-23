@@ -204,13 +204,13 @@ void Sidebar::RebuildAll()
         OnMouseUp(false);
     std::array<Before, sidebar::kSectionCount> before;
     for (size_t i = 0; i < before.size(); ++i)
-        before[i] = Capture(static_cast<sidebar::Section>(i));
+        before[i] = Capture(static_cast<sidebar::Section>(i), false);
     RebuildClipboardMetrics();
     RebuildRecentRows();
     RebuildShelfTiles();
     UpdateLayout();
     for (size_t i = 0; i < before.size(); ++i)
-        Settle(static_cast<sidebar::Section>(i), std::move(before[i]), false);
+        Settle(static_cast<sidebar::Section>(i), std::move(before[i]));
 }
 
 void Sidebar::OnClipboardSnapshot(std::unique_ptr<clipboard::Snapshot> snap)
@@ -220,7 +220,7 @@ void Sidebar::OnClipboardSnapshot(std::unique_ptr<clipboard::Snapshot> snap)
     const bool pressed = press_.sec == static_cast<int>(sidebar::Section::Clipboard);
     const auto index = static_cast<size_t>(press_.index);
     const auto id = pressed ? clipSnap_.items[clipCards_[index].itemIndex].id : std::wstring{};
-    Before before = Capture(sidebar::Section::Clipboard);
+    Before before = Capture(sidebar::Section::Clipboard, true);
     for (const clipboard::Item& old : clipSnap_.items)
         if (old.kind == clipboard::ItemKind::Image)
             surface_.ForgetImage(L"sbc|" + old.id);
@@ -229,7 +229,7 @@ void Sidebar::OnClipboardSnapshot(std::unique_ptr<clipboard::Snapshot> snap)
     if (pressed && (index >= clipCards_.size() || clipSnap_.items[clipCards_[index].itemIndex].id != id))
         OnMouseUp(false);
     UpdateLayout();
-    Settle(sidebar::Section::Clipboard, std::move(before), true);
+    Settle(sidebar::Section::Clipboard, std::move(before));
     if (surface_.Visible())
         surface_.Invalidate();
 }
@@ -238,11 +238,11 @@ void Sidebar::OnRecentSnapshot(std::unique_ptr<RecentSnapshot> snap)
 {
     if (press_.sec == static_cast<int>(sidebar::Section::Recent))
         OnMouseUp(false);
-    Before before = Capture(sidebar::Section::Recent);
+    Before before = Capture(sidebar::Section::Recent, true);
     recent_ = std::move(*snap);
     RebuildRecentRows();
     UpdateLayout();
-    Settle(sidebar::Section::Recent, std::move(before), true);
+    Settle(sidebar::Section::Recent, std::move(before));
     std::vector<std::wstring> paths;
     paths.reserve(recent_.entries.size());
     for (const recent::Entry& e : recent_.entries)
@@ -386,10 +386,10 @@ void Sidebar::ShelfChanged()
 {
     if (press_.sec == static_cast<int>(sidebar::Section::Shelf))
         OnMouseUp(false);
-    Before before = Capture(sidebar::Section::Shelf);
+    Before before = Capture(sidebar::Section::Shelf, true);
     RebuildShelfTiles();
     UpdateLayout();
-    Settle(sidebar::Section::Shelf, std::move(before), true);
+    Settle(sidebar::Section::Shelf, std::move(before));
     std::vector<std::wstring> paths;
     paths.reserve(shelf_.Items().size());
     for (const shelf::Item& it : shelf_.Items())

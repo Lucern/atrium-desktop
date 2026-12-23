@@ -14,10 +14,29 @@ std::wstring GpuEngines::Key(std::wstring_view instance)
     if (luidPos == std::wstring_view::npos || engPos == std::wstring_view::npos)
         return {};
     const size_t physPos = instance.find(L"_phys_", luidPos);
-    std::wstring key(physPos != std::wstring_view::npos ? instance.substr(luidPos, physPos - luidPos) : instance.substr(luidPos));
+    const auto adapter = instance.substr(luidPos, physPos - luidPos);
+    const auto engine = instance.substr(engPos);
+    std::wstring key;
+    key.reserve(adapter.size() + 1 + engine.size());
+    key.append(adapter);
     key.push_back(L'|');
-    key.append(instance.substr(engPos));
+    key.append(engine);
     return key;
+}
+
+DWORD GpuEngines::ProcessId(std::wstring_view instance)
+{
+    if (!instance.starts_with(L"pid_"))
+        return 0;
+    DWORD pid = 0;
+    for (const wchar_t ch : instance.substr(4)) {
+        if (ch == L'_')
+            return pid;
+        if (ch < L'0' || ch > L'9')
+            return 0;
+        pid = pid * 10 + DWORD(ch - L'0');
+    }
+    return 0;
 }
 
 void GpuEngines::Open()

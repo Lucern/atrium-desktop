@@ -197,8 +197,8 @@ private:
 
     // Motion (sidebar_motion.cpp).
     template<class F> void EachItem(size_t sec, F f);
-    Before Capture(sidebar::Section section);
-    void Settle(sidebar::Section section, Before before, bool leave);
+    Before Capture(sidebar::Section section, bool leave);
+    void Settle(sidebar::Section section, Before before);
     void StepItems(Canvas& c, float dt);
     bool StepLayout(double now);
     bool Leaves(size_t sec) const;

@@ -61,7 +61,7 @@ private:
     float plate_ = 0;
     MusicPulse pulse_;
     bool playing_ = false, band_ = false; // music plays; immersive, on screen
-    double playedMs_ = -1e9;
+    double holdUntilMs_ = 0;
     float lit_ = 0, words_ = 0; // how far the light and the words have come in
     POINT grab_{}; // the pointer from the window's corner
 };

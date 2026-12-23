@@ -150,7 +150,7 @@ bool Bar::ResolveLayoutTarget(RelayoutTarget& out)
         return false;
     out.primary = (out.mi.dwFlags & MONITORINFOF_PRIMARY) != 0;
     const auto shownOn = std::ranges::find(displays_, out.mon, &DisplayInfo::monitor);
-    view_ = DisplayViewFor(settings_, shownOn != displays_.end() ? shownOn->id : std::wstring{}, out.primary);
+    view_ = DisplayViewFor(settings_, shownOn != displays_.end() ? shownOn->id : std::wstring_view{}, out.primary);
     filterTasks_ = FilterTasksOnDisplay(view_.apps, out.primary);
     items_ = TaskItemsForDisplay(allItems_, view_.apps, out.primary, out.mon, GetAncestor(GetForegroundWindow(), GA_ROOTOWNER),
                                  [](HWND window) { return MonitorFromWindow(window, MONITOR_DEFAULTTONEAREST); });

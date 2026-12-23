@@ -370,9 +370,11 @@ void ExtrasHost::ApplyLyrics(const Settings& s)
     o.display = s.desktopLyricsDisplay;
     desktopLyrics_.Configure(o);
     if (!desktopLyricsOn_ && !menuLyricsOn_) {
-        lyricsSource_.reset();
-        lyricsQuery_ = {};
-        ShowLyrics(nullptr);
+        if (lyricsSource_) {
+            lyricsSource_.reset();
+            lyricsQuery_ = {};
+            ShowLyrics(nullptr);
+        }
     } else if (!lyricsSource_) {
         lyricsSource_ = std::make_unique<LyricsSource>(host_, WM_LYRICS);
     }
@@ -385,7 +387,8 @@ void ExtrasHost::UpdateLyrics()
     if (!lyricsSource_)
         return;
     LyricsQuery query;
-    if (PlaysMusic(last_)) {
+    const bool music = PlaysMusic(last_);
+    if (music) {
         query = {last_.title, last_.artist, last_.trackId, 0};
         if (last_.timeline.Seekable())
             query.lengthMs = int((last_.timeline.endUs - last_.timeline.startUs) / 1000);
@@ -393,12 +396,13 @@ void ExtrasHost::UpdateLyrics()
     if (query != lyricsQuery_) {
         const bool other = query.title != lyricsQuery_.title || query.artist != lyricsQuery_.artist;
         lyricsQuery_ = query;
-        if (other)
-            ShowLyrics(nullptr);
-        if (!query.title.empty())
-            lyricsSource_->Request(std::move(query));
+        if (other) {
+            lyrics_.reset();
+            desktopLyrics_.SetLyrics(nullptr);
+        }
+        lyricsSource_->Request(std::move(query));
     }
-    desktopLyrics_.SetMedia(last_, PlaysMusic(last_));
+    desktopLyrics_.SetMedia(last_, music);
     if (menuLyrics_)
         menuLyrics_(lyrics_, last_);
 }

@@ -49,6 +49,7 @@ internal sealed partial class BarSettings
             Taskbar = view.Taskbar || Fallback(d => d.Taskbar, d => d.Taskbar),
             MenuBar = view.MenuBar || Fallback(d => d.MenuBar, d => d.MenuBar),
             Stage = stage,
+            Sidebar = view.Sidebar || Fallback(d => d.Sidebar, d => d.Sidebar),
             SidebarOnLeft = StageManager && stage ? view.StageRight : view.SidebarOnLeft,
             Widgets = view.Widgets || Fallback(d => d.Widgets, d => d.Widgets),
         };

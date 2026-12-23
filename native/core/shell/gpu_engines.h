@@ -30,6 +30,7 @@ public:
     // Adapter and engine type of an instance ("luid_0x.._0x..|engtype_3D"): Task Manager adds the
     // processes up per such key and shows the busiest one. Empty when it is neither.
     static std::wstring Key(std::wstring_view instance);
+    static DWORD ProcessId(std::wstring_view instance);
 
 private:
     PDH_HQUERY query_ = nullptr;

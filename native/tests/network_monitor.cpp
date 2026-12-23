@@ -1,4 +1,5 @@
 #include "render/wifi_glyph.h"
+#include "shell/gpu_engines.h"
 #include "shell/network_monitor.h"
 #include "shell/radios.h"
 #include "shell/system_status.h"
@@ -12,6 +13,18 @@
 using namespace atrium;
 
 namespace {
+
+TEST(GpuEnginesTest, ProcessesShareAnEngineOnlyOnTheSameAdapter)
+{
+    constexpr std::wstring_view kFirst = L"pid_1234_luid_0x00000000_0x00012345_phys_0_eng_0_engtype_3D";
+    constexpr std::wstring_view kSecond = L"pid_56789_luid_0x00000000_0x00012345_phys_0_eng_1_engtype_3D";
+    EXPECT_EQ(GpuEngines::ProcessId(kFirst), 1234u);
+    EXPECT_EQ(GpuEngines::ProcessId(kSecond), 56789u);
+    EXPECT_EQ(GpuEngines::Key(kFirst), L"luid_0x00000000_0x00012345|engtype_3D");
+    EXPECT_EQ(GpuEngines::Key(kFirst), GpuEngines::Key(kSecond));
+    EXPECT_NE(GpuEngines::Key(kFirst), GpuEngines::Key(L"pid_1234_luid_0x00000000_0x00067890_phys_0_eng_0_engtype_3D"));
+    EXPECT_NE(GpuEngines::Key(kFirst), GpuEngines::Key(L"pid_1234_luid_0x00000000_0x00012345_phys_0_eng_1_engtype_Copy"));
+}
 
 TEST(NetworkMonitorTest, SharingCountersPreservesIndependentHistoryAndBaselines)
 {

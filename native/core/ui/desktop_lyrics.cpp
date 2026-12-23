@@ -38,8 +38,12 @@ void DesktopLyrics::Configure(const Options& options)
     surface_.SetClickThrough(options_.locked || options_.immersive);
     if (options_.on)
         SetTimer(surface_.Hwnd(), kWatchTimer, 1000, nullptr);
-    else
+    else {
         KillTimer(surface_.Hwnd(), kWatchTimer);
+        KillTimer(surface_.Hwnd(), kWakeTimer);
+        playing_ = false;
+        holdUntilMs_ = 0;
+    }
     Update();
     surface_.Invalidate();
 }
@@ -59,6 +63,8 @@ void DesktopLyrics::SetLyrics(std::shared_ptr<const Lyrics> lyrics)
 
 void DesktopLyrics::SetMedia(const MediaSnapshot& media, bool music)
 {
+    if (!options_.on)
+        return;
     playing_ = music && media.state == MediaPlaybackState::Playing;
     clock_.Set(media.timeline);
     if (media.artworkVersion != artVersion_) {
@@ -67,15 +73,15 @@ void DesktopLyrics::SetMedia(const MediaSnapshot& media, bool music)
     }
     if (options_.immersive)
         Update();
-    surface_.Invalidate();
+    else
+        surface_.Invalidate();
 }
 
 HMONITOR DesktopLyrics::Monitor() const
 {
-    for (const DisplayInfo& d : ConnectedDisplays())
-        if (d.id == options_.display)
-            return d.monitor;
-    return MonitorFromPoint(POINT{0, 0}, MONITOR_DEFAULTTOPRIMARY);
+    if (options_.display.empty())
+        return MonitorFromPoint(POINT{0, 0}, MONITOR_DEFAULTTOPRIMARY);
+    return ResolveDisplay(ConnectedDisplays(), options_.display);
 }
 
 RECT DesktopLyrics::Room(HMONITOR monitor) const
@@ -104,12 +110,17 @@ void DesktopLyrics::Update()
 {
     if (dragging_)
         return;
-    const HMONITOR monitor = Monitor();
+    const double now = ClockMs();
     if (playing_)
-        playedMs_ = ClockMs();
-    const bool clear = options_.on && !FullScreenInFront(monitor), band = clear && options_.immersive && ClockMs() - playedMs_ < kPauseMs;
-    const bool dock = dockAside && dockAside(band ? monitor : nullptr);
+        holdUntilMs_ = now + kPauseMs;
+    const bool wanted = options_.on && (options_.immersive ? now < holdUntilMs_ : active_);
+    if (!wanted && !band_ && !surface_.Visible())
+        return;
+    const HMONITOR monitor = wanted ? Monitor() : nullptr;
+    const bool clear = monitor && !FullScreenInFront(monitor), band = clear && options_.immersive;
+    const bool dock = (band || band_) && dockAside && dockAside(band ? monitor : nullptr);
     pulse_.Listen(band);
+    const bool wasBand = std::exchange(band_, band); // Show paints immediately, then PaintBand requests each frame
     if (band) {
         MONITORINFO mi{sizeof(mi)};
         GetMonitorInfoW(monitor, &mi);
@@ -117,18 +128,17 @@ void DesktopLyrics::Update()
         if (!dock) // the system's taskbar stays
             at.bottom = mi.rcWork.bottom;
         at.top = at.bottom - std::lround((Size() * (kTop + kLamp) + LyricStage::Below(Style())) * PopupScale(at));
-        if (surface_.Visible() && (band_ || lit_ > 0))
+        if (surface_.Visible() && (wasBand || lit_ > 0))
             surface_.Move(at, true);
         else
             surface_.Show(at, false, POINT{(at.left + at.right) / 2, at.bottom}, false);
-        band_ = true;
-        surface_.Invalidate();
         return;
     }
-    if (std::exchange(band_, false))
+    if (wasBand)
         surface_.Invalidate(); // the light goes out first
-    if (!clear || !active_ || options_.immersive) {
-        if (lit_ == 0 || !clear)
+    if (!clear) {
+        const bool fading = options_.on && options_.immersive && !wanted && lit_ > 0;
+        if (!fading)
             surface_.Hide();
         return;
     }
@@ -209,7 +219,7 @@ bool DesktopLyrics::Message(UINT m, WPARAM w, LPARAM, LRESULT& result)
             Update();
         } else if (w == kGoneTimer) {
             KillTimer(hwnd, kGoneTimer);
-            if (!band_)
+            if (options_.immersive && !band_)
                 surface_.Hide(false);
         } else {
             return false;

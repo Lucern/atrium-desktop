@@ -46,8 +46,11 @@ protected:
     }
     void TearDown() override
     {
-        if (initialized_)
+        if (initialized_) {
+            // The next test starts a new apartment even when the whole suite runs in one process.
+            winrt::clear_factory_cache();
             OleUninitialize();
+        }
     }
 
 private:

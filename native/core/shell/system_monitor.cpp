@@ -26,6 +26,8 @@ struct SystemMonitor::Impl {
     {
         std::unordered_map<std::wstring, double> engines;
         const GpuEngines::Result read = gpu->Read([&](std::wstring_view instance, double percent) {
+            if (percent == 0 && !engines.empty())
+                return; // one valid engine distinguishes idle from unavailable
             if (const std::wstring key = GpuEngines::Key(instance); !key.empty())
                 engines[key] += percent;
         });

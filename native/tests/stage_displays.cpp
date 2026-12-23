@@ -54,6 +54,21 @@ TEST(DisplaySetupTest, UpgradeUnpluggedThenReconnect)
     EXPECT_EQ(view.apps, L"window");
 }
 
+TEST(DisplaySetupTest, SidebarBorrowsPrimaryOnlyWhileItsOnlyTargetIsAway)
+{
+    using namespace atrium;
+    Settings settings;
+    settings.displays = std::vector<DisplaySetup>{{.id = L"laptop", .sidebar = false}, {.id = L"desk", .sidebar = true}};
+    const auto main = MakeDisplay(nullptr, L"laptop", {0, 0, 1920, 1080}, true);
+    const auto desk = MakeDisplay(nullptr, L"desk", {1920, 0, 3840, 1080}, false);
+    const auto other = MakeDisplay(nullptr, L"other", {1920, 0, 3840, 1080}, false);
+    EXPECT_TRUE(ConnectedView(settings, main, {main}).sidebar);
+    EXPECT_FALSE(ConnectedView(settings, main, {main, desk}).sidebar);
+    EXPECT_FALSE(ConnectedView(settings, main, {main, other}).sidebar); // a new screen already shows it
+    settings.displays->back().sidebar = false;
+    EXPECT_FALSE(ConnectedView(settings, main, {main}).sidebar);
+}
+
 TEST(DisplaySetupTest, DisabledEverywhereDoesNotForceABar)
 {
     using namespace atrium;
