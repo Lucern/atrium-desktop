@@ -272,6 +272,8 @@ void MenuBar::Apply(bool on, MenuBarStyle style, const std::vector<std::wstring>
     appsRunningOnly_ = appsRunningOnly;
     ApplyKeptApps(apps, appsChanged, slotsModeChanged);
     if (on == on_) {
+        if (on && appsChanged)
+            LoadAppIcons();
         ApplyBarWhileOn(on, visibilityChanged, changed, iconsChanged, settleDrop);
         return;
     }
@@ -301,9 +303,8 @@ void MenuBar::ApplyKeptApps(const std::vector<PinnedApp>& apps, bool appsChanged
         appIds_.clear();
         for (const PinnedApp& app : apps_)
             appIds_.push_back(appIdentity ? appIdentity(app) : std::pair<std::wstring, std::wstring>{});
-        appIcons_.assign(apps_.size(), IconImage{});
+        appIcons_.clear();
         ++iconGen_;
-        LoadAppIcons();
         SyncAppSlots();
     } else if (slotsModeChanged) {
         SyncAppSlots();
@@ -426,12 +427,13 @@ void MenuBar::UpdateSources()
         if (onSysMonChanged)
             onSysMonChanged(sysMon_);
         sysmonQuit_ = CreateEventW(nullptr, TRUE, FALSE, nullptr);
-        sysmonThread_ = std::thread([hwnd = surface_.Hwnd(), quit = sysmonQuit_] {
-            SystemMonitor mon;
-            mon.Prime();
+        auto monitor = std::make_unique<SystemMonitor>();
+        engines_ = monitor->Engines();
+        sysmonThread_ = std::thread([hwnd = surface_.Hwnd(), quit = sysmonQuit_, monitor = std::move(monitor)] {
+            monitor->Prime();
             DWORD waitMs = kSysMonWarmupMs;
             while (WaitForSingleObject(quit, waitMs) == WAIT_TIMEOUT) {
-                const SystemUsage u = mon.Sample();
+                const SystemUsage u = monitor->Sample();
                 PostMessageW(hwnd, kMsgSysMon, WPARAM((u.cpuPercent & 0xFF) | ((u.ramPercent & 0xFF) << 8)), LPARAM(u.gpuPercent));
                 waitMs = kSysMonMs;
             }
@@ -447,6 +449,7 @@ void MenuBar::LoadAppIcons()
     const HWND hwnd = surface_.Hwnd();
     if (apps_.empty() || !hwnd)
         return;
+    appIcons_.resize(apps_.size());
     struct IconJob {
         unsigned gen = 0;
         HWND hwnd = nullptr;
@@ -509,7 +512,10 @@ void MenuBar::SetIconPack(std::shared_ptr<IconPack> pack)
         return;
     // The kept apps' icons are read anew; the old ones stay until the new ones arrive.
     ++iconGen_;
-    LoadAppIcons();
+    if (on_)
+        LoadAppIcons();
+    else
+        appIcons_.clear();
 }
 
 void MenuBar::StopRadios()
@@ -528,6 +534,7 @@ void MenuBar::StopSysMon()
         return;
     SetEvent(sysmonQuit_);
     sysmonThread_.join();
+    engines_.reset();
     CloseHandle(sysmonQuit_);
     sysmonQuit_ = nullptr;
 }
@@ -643,11 +650,12 @@ void MenuBar::Place(bool reRegister)
     scale_ = PopupScale(mi.rcMonitor);
     rect_ = RECT{mi.rcMonitor.left, mi.rcMonitor.top, mi.rcMonitor.right, mi.rcMonitor.top + LONG(std::lround(kHeight * scale_))};
     hasMonitorAbove_ = HasDisplayAbove(ConnectedDisplays(), monitor_, rect_);
-    if (scale_ != prevScale && !apps_.empty()) {
+    // While disabled we only track pins. Read their icons once, at the actual display scale.
+    if (!apps_.empty() && (appIcons_.empty() || scale_ != prevScale)) {
         for (auto& cache : slotBitmapCache_)
             cache = {};
         ++iconGen_;
-        appIcons_.assign(apps_.size(), IconImage{});
+        appIcons_.clear();
         LoadAppIcons();
     }
     const bool monitorChanged = prevMonitor != nullptr && prevMonitor != monitor_;
@@ -1104,6 +1112,8 @@ bool MenuBar::HandleStateMessage(UINT m, WPARAM w, LPARAM l)
     }
     if (m == kMsgSysMon) {
         const MenuBarSysMon next{int(w & 0xFF), int(l), int((w >> 8) & 0xFF)};
+        if (onSysMonSampled)
+            onSysMonSampled(next);
         if (next != sysMon_) {
             const bool gpuVisChanged = (next.gpu >= 0) != (sysMon_.gpu >= 0);
             sysMon_ = next;
@@ -1449,6 +1459,7 @@ bool MenuBar::OnMenuLeftUp(POINT pt)
     if (GetCapture() == surface_.Hwnd())
         ReleaseCapture();
     surface_.Invalidate();
+    pressX_ = float(pt.x) / scale_;
     if (same)
         Press(i);
     return true;
