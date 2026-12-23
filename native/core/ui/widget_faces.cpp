@@ -714,9 +714,37 @@ void PaintNetworkFace(Canvas& c, WidgetSize size, const WidgetWorld& w, const Pa
     PaintNetworkCardBody(c, n->Snapshot(), D2D1::RectF(pad, 34, fw - pad, 154), p.text, p.sub, p.track, down, up);
 }
 
-// A note: its title, then the text; while editing, the caret and the selection, and the text
-// scrolled up when the caret goes below the card. A pointer's press or drag (n.place) becomes the
-// caret here, where the text's layout is.
+// Notes and reminders share the wrapped text layout for selection, hit testing and the caret.
+D2D1_RECT_F PaintEditingText(Canvas& c, WidgetContent& n, const Pal& p, D2D1_RECT_F box)
+{
+    const std::wstring& text = n.EditText();
+    const float size = design::kTypeBody;
+    D2D1_RECT_F caret = c.Caret(text, box, size, DWRITE_FONT_WEIGHT_NORMAL, n.caret);
+    float scroll = std::max(0.f, caret.bottom - box.bottom);
+    if (n.place) {
+        const size_t at = c.TextPosition(text, box, size, DWRITE_FONT_WEIGHT_NORMAL, D2D1::Point2F(n.place->x, n.place->y + scroll));
+        if (!n.placeExtends)
+            n.anchor = at;
+        else if (n.anchor == kNoSelection)
+            n.anchor = n.caret;
+        n.caret = at;
+        n.place.reset();
+        caret = c.Caret(text, box, size, DWRITE_FONT_WEIGHT_NORMAL, n.caret);
+        scroll = std::max(0.f, caret.bottom - box.bottom);
+    }
+    c.Clip(box);
+    if (n.anchor != kNoSelection && n.anchor != n.caret)
+        for (D2D1_RECT_F r : c.TextRange(text, box, size, DWRITE_FONT_WEIGHT_NORMAL, std::min(n.anchor, n.caret), std::max(n.anchor, n.caret)))
+            c.Fill(D2D1::RectF(r.left, r.top - scroll, r.right, r.bottom - scroll), 2.f, WidgetAlpha(p.orange, 0.24f));
+    c.Text(text, D2D1::RectF(box.left, box.top - scroll, box.right, box.bottom + scroll + 64.f), size, p.text, DWRITE_FONT_WEIGHT_NORMAL, 0, true);
+    caret.top -= scroll;
+    caret.bottom -= scroll;
+    if (n.caretOn)
+        c.Fill(caret, 0.75f, p.orange);
+    c.Unclip();
+    return caret;
+}
+
 void PaintNotes(Canvas& c, WidgetContent& n, const Pal& p, float fw, float fh, std::vector<WidgetHit>& hits)
 {
     c.Text(Tr(L"Notes"), D2D1::RectF(kPad + 2, kPad - 2, fw - kPad, kPad + 18), design::kTypeBody, p.orange, DWRITE_FONT_WEIGHT_SEMI_BOLD);
@@ -731,43 +759,43 @@ void PaintNotes(Canvas& c, WidgetContent& n, const Pal& p, float fw, float fh, s
         c.Text(n.text, box, size, p.text, DWRITE_FONT_WEIGHT_NORMAL, 0, true);
         return;
     }
-    D2D1_RECT_F caret = c.Caret(n.text, box, size, DWRITE_FONT_WEIGHT_NORMAL, n.caret);
-    float scroll = std::max(0.f, caret.bottom - box.bottom);
-    if (n.place) {
-        const size_t at = c.TextPosition(n.text, box, size, DWRITE_FONT_WEIGHT_NORMAL, D2D1::Point2F(n.place->x, n.place->y + scroll));
-        if (!n.placeExtends)
-            n.anchor = at;
-        else if (n.anchor == kNoSelection)
-            n.anchor = n.caret;
-        n.caret = at;
-        n.place.reset();
-        caret = c.Caret(n.text, box, size, DWRITE_FONT_WEIGHT_NORMAL, n.caret);
-        scroll = std::max(0.f, caret.bottom - box.bottom);
+    hits.push_back({PaintEditingText(c, n, p, box), L"caret"});
+}
+
+float LayoutReminders(Canvas& c, WidgetContent& r, float fw, float view)
+{
+    const float width = fw - 2 * kPad - 26;
+    const bool resized = r.reminderWidth != width || r.reminderScale != c.scale;
+    r.reminderWidth = width;
+    r.reminderScale = c.scale;
+    float total = 0;
+    for (size_t idx = 0; idx < r.items.size(); ++idx) {
+        auto& it = r.items[idx];
+        // Caret blinks and scrolling reuse the measured rows.
+        if (resized || it.height == 0)
+            it.height = std::max(kReminderRow, std::ceil(c.TextSize(it.text, design::kTypeBody, width).height) + 8.f);
+        if (r.revealCaret && r.editing && r.item == int(idx)) {
+            const auto caret = c.Caret(it.text, D2D1::RectF(0, total + 4, width, total + it.height), design::kTypeBody, DWRITE_FONT_WEIGHT_NORMAL, r.caret);
+            r.scroll = std::clamp(r.scroll, std::max(0.f, caret.bottom + 4 - view), caret.top - 4);
+        }
+        total += it.height;
     }
-    c.Clip(box);
-    if (n.anchor != kNoSelection && n.anchor != n.caret)
-        for (D2D1_RECT_F r : c.TextRange(n.text, box, size, DWRITE_FONT_WEIGHT_NORMAL, std::min(n.anchor, n.caret), std::max(n.anchor, n.caret)))
-            c.Fill(D2D1::RectF(r.left, r.top - scroll, r.right, r.bottom - scroll), 2.f, WidgetAlpha(p.orange, 0.24f));
-    c.Text(n.text, D2D1::RectF(box.left, box.top - scroll, box.right, box.bottom + scroll + 64.f), size, p.text, DWRITE_FONT_WEIGHT_NORMAL, 0, true);
-    caret.top -= scroll;
-    caret.bottom -= scroll;
-    if (n.caretOn)
-        c.Fill(caret, 0.75f, p.orange);
-    c.Unclip();
-    hits.push_back({caret, L"caret"});
+    r.revealCaret = false;
+    return std::max(0.f, total + kReminderRow - view);
 }
 
 // Reminders: the title and the count still to do, then the list
 // in their original order, each with its circle; a last row adds one.
-void PaintReminders(Canvas& c, const WidgetContent& r, const Pal& p, float fw, float fh, std::vector<WidgetHit>& hits)
+void PaintReminders(Canvas& c, WidgetContent& r, const Pal& p, float fw, float fh, std::vector<WidgetHit>& hits)
 {
     int open = int(std::count_if(r.items.begin(), r.items.end(), [](const Reminder& i) { return !i.done; }));
     c.Text(Tr(L"Reminders"), D2D1::RectF(kPad + 2, kPad - 2, fw - kPad - 40, kPad + 18), design::kTypeBody, p.orange, DWRITE_FONT_WEIGHT_SEMI_BOLD);
     c.Text(std::to_wstring(open), D2D1::RectF(fw - kPad - 48, kPad - 6, fw - kPad - 2, kPad + 22), design::kTypeTitle, p.orange, DWRITE_FONT_WEIGHT_SEMI_BOLD,
            2);
     const float bottom = fh - kReminderBottom, view = bottom - kReminderTop;
-    const float limit = std::max(0.f, float(r.items.size() + 1) * kReminderRow - view);
-    const float scroll = std::clamp(r.scroll, 0.f, limit);
+    const float limit = LayoutReminders(c, r, fw, view);
+    r.scroll = std::clamp(r.scroll, 0.f, limit);
+    const float scroll = r.scroll;
     auto hit = [&](D2D1_RECT_F rect, const std::wstring& id) {
         rect.top = std::max(rect.top, kReminderTop);
         rect.bottom = std::min(rect.bottom, bottom);
@@ -777,31 +805,35 @@ void PaintReminders(Canvas& c, const WidgetContent& r, const Pal& p, float fw, f
     Theme rt = WidgetTheme(p);
     rt.accent = p.orange;
     c.Clip(D2D1::RectF(kPad - 4, kReminderTop, fw - kPad, bottom));
-    int first = int(scroll / kReminderRow);
-    int last = std::min(int(r.items.size()), int(std::ceil((scroll + view) / kReminderRow)));
-    for (int idx = first; idx < last; ++idx) {
-        const Reminder& it = r.items[size_t(idx)];
-        float y = kReminderTop + kReminderRow * float(idx) - scroll;
-        float cy = y + kReminderRow / 2;
+    float y = kReminderTop - scroll;
+    for (size_t idx = 0; idx < r.items.size() && y < bottom; ++idx) {
+        const Reminder& it = r.items[idx];
+        const float top = y;
+        y += it.height;
+        if (y <= kReminderTop)
+            continue;
+        const float cy = top + kReminderRow / 2;
         kit::Checkbox(c, rt, D2D1::Point2F(kPad, cy - design::kControlCheckboxSize / 2), it.done, {});
-        hit(D2D1::RectF(kPad - 4, y, kPad + 22, y + kReminderRow), L"toggle:" + std::to_wstring(idx));
-        D2D1_RECT_F text = D2D1::RectF(kPad + 26, y, fw - kPad, y + kReminderRow);
-        bool editing = r.editing && r.item == idx;
-        c.Text(it.text.empty() && !editing ? Tr(L"New Reminder") : it.text, text, design::kTypeBody, it.done ? p.sub : it.text.empty() ? p.faint : p.text);
-        if (it.done && !it.text.empty())
-            c.Line(text.left, cy, std::min(text.right, text.left + c.TextWidth(it.text, design::kTypeBody)), cy, p.sub);
-        if (editing) {
-            // One line: the caret after the text up to it.
-            float x = text.left + c.TextWidth(it.text.substr(0, std::min(r.caret, it.text.size())), design::kTypeBody);
-            D2D1_RECT_F caret = D2D1::RectF(std::min(x, text.right - 2), cy - 9, std::min(x, text.right - 2) + 1.5f, cy + 9);
-            if (r.caretOn)
-                c.Fill(caret, 0.75f, p.orange);
-            hit(caret, L"caret");
+        hit(D2D1::RectF(kPad - 4, top, kPad + 22, top + kReminderRow), L"toggle:" + std::to_wstring(idx));
+        const D2D1_RECT_F box = D2D1::RectF(kPad + 26, top + 4, fw - kPad, y);
+        const bool editing = r.editing && r.item == int(idx);
+        if (editing)
+            hit(PaintEditingText(c, r, p, box), L"caret");
+        else
+            c.Text(it.text.empty() ? Tr(L"New Reminder") : it.text, box, design::kTypeBody,
+                   it.done         ? p.sub :
+                   it.text.empty() ? p.faint :
+                                     p.text,
+                   DWRITE_FONT_WEIGHT_NORMAL, 0, true);
+        if (it.done && !it.text.empty()) {
+            for (const auto& line : c.TextRange(it.text, box, design::kTypeBody, DWRITE_FONT_WEIGHT_NORMAL, 0, it.text.size())) {
+                const float mid = (line.top + line.bottom) / 2;
+                c.Line(line.left, mid, line.right, mid, p.sub);
+            }
         }
-        hit(text, L"item:" + std::to_wstring(idx));
+        hit(D2D1::RectF(box.left, top, box.right, y), L"item:" + std::to_wstring(idx));
     }
     if (!r.editing) {
-        float y = kReminderTop + kReminderRow * float(r.items.size()) - scroll;
         if (y < bottom) {
             c.Text(L"+", D2D1::RectF(kPad - 1, y, kPad + 19, y + kReminderRow), design::kTypeHeadline, p.faint, DWRITE_FONT_WEIGHT_NORMAL, 1);
             c.Text(r.items.empty() ? Tr(L"Tap to add a reminder") : Tr(L"New Reminder"), D2D1::RectF(kPad + 26, y, fw - kPad, y + kReminderRow),
@@ -812,8 +844,8 @@ void PaintReminders(Canvas& c, const WidgetContent& r, const Pal& p, float fw, f
     c.Unclip();
     if (limit > 0) {
         float thumb = std::max(18.f, view * view / (view + limit));
-        float y = kReminderTop + (view - thumb) * scroll / limit;
-        kit::Scrollbar(c, rt, fw, y, thumb, 1.f, false, {});
+        const float thumbTop = kReminderTop + (view - thumb) * scroll / limit;
+        kit::Scrollbar(c, rt, fw, thumbTop, thumb, 1.f, false, {});
     }
 }
 
@@ -864,7 +896,10 @@ Pal Face(Canvas& c, WidgetKind kind, WidgetMaterial material, const WidgetWorld&
 
 float ReminderScrollMax(const WidgetContent& content, WidgetSize size)
 {
-    return std::max(0.f, float(content.items.size() + 1) * kReminderRow - (WidgetHeight(size) - kReminderTop - kReminderBottom));
+    float height = kReminderRow; // add row
+    for (const Reminder& it : content.items)
+        height += std::max(kReminderRow, it.height);
+    return std::max(0.f, height - (WidgetHeight(size) - kReminderTop - kReminderBottom));
 }
 
 std::vector<std::wstring> WidgetMetrics(const std::vector<std::wstring>& chosen)

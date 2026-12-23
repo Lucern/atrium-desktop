@@ -184,6 +184,7 @@ struct WidgetLocationConfig {
 struct Reminder {
     std::wstring text;
     bool done = false;
+    float height = 0; // wrapped row in DIP, measured on first paint after an edit
 };
 
 // A widget's own content and its editing state.
@@ -206,8 +207,12 @@ struct WidgetContent {
     bool editing = false;
     int item = -1;     // reminders: the item being edited
     size_t caret = 0;  // in the text being edited
-    size_t anchor = kNoSelection; // notes: the selection's other end (kNoSelection: none)
-    // Notes: where the pointer pressed or dragged (content DIP), turned into the caret by the next paint
+    size_t anchor = kNoSelection; // the selection's other end (kNoSelection: none)
+    float reminderWidth = 0, reminderScale = 0;
+    bool revealCaret = false;
+    std::wstring& EditText() { return item < 0 ? text : items[size_t(item)].text; }
+    const std::wstring& EditText() const { return item < 0 ? text : items[size_t(item)].text; }
+    // Where the pointer pressed or dragged (content DIP), turned into the caret by the next paint
     // (its layout); `placeExtends` keeps the anchor (a drag, Shift+click).
     std::optional<D2D1_POINT_2F> place;
     bool placeExtends = false;

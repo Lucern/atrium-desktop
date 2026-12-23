@@ -1244,8 +1244,6 @@ void DesktopWidgets::Paint(Widget& w, Canvas& c)
     world_.city = ResolveWidgetCity(&w);
     world_.weather = w.content.location ? w.forecast : sharedWeather_;
     std::tie(world_.disk, world_.diskFreeGb) = disks_[w.content.drive];
-    if (w.kind == WidgetKind::Reminders)
-        w.content.scroll = std::clamp(w.content.scroll, 0.f, ReminderScrollMax(w.content, w.size));
     if (w.kind == WidgetKind::Music)
         StepBars(w, c);
     const float scrollTo = w.content.scroll;
@@ -1254,7 +1252,8 @@ void DesktopWidgets::Paint(Widget& w, Canvas& c)
         w.content.scroll = GlideScroll(w, c);
     }
     PaintWidget(c, w.kind, w.size, material_, w.content, world_, w.hits);
-    w.content.scroll = scrollTo;
+    if (w.kind == WidgetKind::DeskFiles || w.kind == WidgetKind::DeskApps)
+        w.content.scroll = scrollTo;
     if (Resizable(w.kind)) {
         // Both corners use the same quiet arc; either can be dragged to resize.
         const float a = w.gripFade.Step((w.hover || w.resizing) && !w.dragging, c.now);

@@ -7,6 +7,22 @@
 
 using namespace atrium;
 
+TEST(WidgetLayoutTest, WrappedReminderMovesTheAddRowAndEditingStaysInOneItem)
+{
+    WidgetContent content;
+    content.items = {{L"first", true}, {L"second", false}};
+    content.item = 1;
+    content.EditText() += L"\ncontinued";
+    EXPECT_EQ(content.items[0].text, L"first");
+    EXPECT_EQ(content.items[1].text, L"second\ncontinued");
+    EXPECT_TRUE(content.text.empty());
+    const float view = WidgetHeight(WidgetSize::Small) - kReminderTop - kReminderBottom;
+    content.items[1].height = view;
+    EXPECT_FLOAT_EQ(ReminderScrollMax(content, WidgetSize::Small), 2 * kReminderRow);
+    content.items[1].height = 0;
+    EXPECT_FLOAT_EQ(ReminderScrollMax(content, WidgetSize::Small), std::max(0.f, 3 * kReminderRow - view));
+}
+
 TEST(WidgetLayoutTest, GeometryChangesKeepPerDisplayOptions)
 {
     WidgetDisplay right{L"right"};
