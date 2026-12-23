@@ -261,6 +261,10 @@ public sealed partial class MainWindow
 
     private async void OnClosing(AppWindow sender, AppWindowClosingEventArgs args)
     {
+        // Let AppWindow finish a normal close. Calling Window.Close synchronously from
+        // its own Closing callback can tear down the WinUI window while it is still dispatching.
+        if (!_closePending && !_coreChanging && _dialog == null && !_session.HasUnsavedChanges && _restartUpdate == null)
+            return;
         args.Cancel = true;
         await CloseRequestedAsync();
     }
