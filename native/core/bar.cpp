@@ -752,6 +752,14 @@ void Bar::ExpectCover(UINT ms)
     SetTimer(input_, kCoverTimer, ms + 20, nullptr); // then by what is really in front
 }
 
+void Bar::SetAside(bool on)
+{
+    if (on == aside_)
+        return;
+    aside_ = on;
+    UpdateCover();
+}
+
 void Bar::Reveal()
 {
     if (!covered_ || revealed_ || !visible_ || BlocksEdgeReveal(hmonitor_))

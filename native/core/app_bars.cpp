@@ -252,6 +252,7 @@ void ApplyDesktopAndSystemSettings(const Settings& s)
     widgetLoc.coords = s.widgetLocationCoords;
     widgetLoc.timezone = s.widgetLocationTimezone;
     g_app.widgets->SetLocation(widgetLoc);
+    g_app.widgets->SetAtriumLyrics(s.nowPlayingLyrics == L"atrium" ? std::optional(s.desktopLyrics) : std::nullopt);
     g_app.widgets->SetEnabled(s.widgets);
     g_app.widgetsOn = s.widgets;
     ApplyDesktopIcons(s, displays);

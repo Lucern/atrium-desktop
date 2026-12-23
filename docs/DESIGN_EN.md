@@ -62,6 +62,8 @@ MiSans weights run one step lighter than their file names. Atrium uses only thre
 
 Synthetic bold is prohibited. Input method glyphs (中, あ, 가, A, a) are built-in vector outlines; see §7.
 
+**The serif is for lyrics only.** Desktop lyrics can be set in a serif: EB Garamond (600) for Latin, Noto Serif SC SemiBold for Chinese and Japanese. Both ship with Atrium (SIL OFL 1.1), one file each, and appear nowhere else.
+
 #### Type Scale
 
 Eight steps. Line heights snap to the 4 DIP grid: sizes 20 and below use ⌈size × 1.33⌉₄ (never less than MiSans's 1.326 em line box); larger sizes use round₄(size × 1.25).
@@ -364,6 +366,11 @@ Pop uses a higher bounce because its travel is only 8%: the peak overshoots the 
 | Calendar month switch | 260 ms | Ease Out |
 | Widget snap to grid, resize | 240 ms | Ease Out |
 | Notification dismiss | 340 ms | Ease Out |
+| List item removed, list cleared | 340 ms: moves 36 towards its screen edge, shrinks 7%, fades out; when clearing, 30 ms between neighbours, over at most 8 steps | Ease Out |
+| List items closing up, changing places | Closing up waits 100 ms after a removal | Approach 16/s |
+| List item appearing | 80 ms after the others make room, scales 0.9 → 1 and fades in | Approach 12/s |
+| Section collapse, expand, height change | 240 ms | Ease Out |
+| Menu bar lyrics turning into playback buttons | 220 ms cross-fade after a 100 ms rest | Smoothstep |
 | Click ripple | 520 ms (panel) / 720 ms (bar), opacity decays as (1 − t)² | Ease Out |
 | Ink transition | 450 ms | Ease Out |
 | App launch icon hop | Single 480 ms hop, height 0.32 × icon | sin² (zero velocity at lift-off and landing) |
@@ -526,6 +533,8 @@ A 24-tall strip along the top of the screen. On the left sit the three titles At
 - Icons use the 16 box, with ink width determining entry width: magnifier 14 × 14, Bluetooth 8.4 × 12.6, wired network 14 × 13.7, airplane 14 × 12.5, Wi‑Fi 13.3 × 10, weather Ø14, battery 22 × 12, tray chevron 9.8 × 5.7, app icons 14 tall and at most 22 wide.
 - Control centre icon: two outlined capsules 5.5 tall with a 1 gap (14 × 12), each containing a solid knob of diameter 4—top left, bottom right—inside the stroke centreline.
 - Now playing: five bars, 14 × 14, bar width 1.75.
+- **Lyrics** (optional, `lyrics`): right after the three titles, Body Medium, what has been sung in Text and the rest at 54% of it. The entry is as wide as the current line, at most 420, and hidden with less than 80 of room; a longer line scrolls as it is sung, fading at both ends.
+- **Playback buttons on the lyrics:** after the pointer rests on the lyrics for 100 ms, the words blur and fade out while previous, play / pause and next surface in the middle of the entry, each 28 wide with its own plate, the marks at 0.62 of the Now Playing card's. While the pointer is there the entry keeps its width and the buttons stay between tracks; those the player does not support are Faint. The lyrics themselves take no click and have no tooltip.
 - Network speed: "↓ 1.8 MB/s  ↑ 12 KB/s" on one line, values left-aligned directly after their arrows.
 - Tooltip: the control library's tooltip, 4 from the bar.
 - When a kept app has new messages, the control library's attention dot (Red, pulsing) appears at the top-right corner of its icon.
@@ -544,7 +553,7 @@ Optional monochrome mode desaturates app and tray icons to match text ink. Visib
 
 #### Popups
 
-Panels opened from menu bar entries share the same glass and structure as the control centre: weather opens the weather page (§14), network speed opens the network page (the contents of the Medium network widget), and other entries follow their respective sections.
+Panels opened from menu bar entries share the same glass and structure as the control centre: weather opens the weather page (§14), network speed opens the network page (the contents of the Medium network widget), CPU, GPU and RAM open the system page with the one clicked chosen, and the battery opens the battery page (§14), and other entries follow their respective sections.
 
 ### 13 Taskbar
 
@@ -665,6 +674,9 @@ Popups sit 12 above the bar and stay within the workspace. The start menu aligns
 | Wi‑Fi | Selecting a secured network expands a card below with the control library's password field and a "Connect" button; errors use an inline notice |
 | Cast | One tile (height 72) for each of the four projection modes, illustrating two displays |
 | VPN | The tile and round button are not switches — clicking opens the VPN sub-page; fills with Accent when any connection is up, with "Connected" or "Not connected" on the tile's state line. Each sub-page row (height 44) shows the connection name and state (Connected, Not connected, Connecting…, Disconnecting… or a plain failure reason) with a small "Connect" or "Disconnect" button on hover; when none exist, uses the control library's empty state (`vpn` icon, "No VPN connections", and a note that only VPNs added in Windows Settings appear here), keeping the "VPN settings" footer link |
+| System | Opens from the menu bar's CPU, GPU and RAM. Three rings on top (radius 24, percentage inside in Footnote Semibold), the chosen one on Card with a 2-wide accent stroke; Orange from 70%, Red from 90%, Green otherwise. Below, what the chosen one is and its last minute as a line (Accent, the newest second at the right edge), then "Using the most": each app with a 24 icon, its name and value; a click switches to its window. Footer "Open Task Manager" |
+| Battery | Opens from the menu bar's battery. Charge ring (radius 28), percentage (Title) and the time left or until full, with the power on the right; one row for the energy saver switch; battery health and charge cycles where the device reports them. Footer "Battery settings" |
+| Studio effects | One row with a switch for each effect the camera supports; under one that is on and has several kinds, 40-tall rows list them, the chosen one filled with Accent and ticked. The activity indicator shows until they are read. Footer "More camera settings" |
 
 #### Calendar
 
@@ -709,6 +721,21 @@ One card per window: title row 32 (16 app icon and Footnote title, with a 24 clo
 | Multiple players | "1/2" capsule at the top right; click to cycle |
 
 The artwork's dominant colour (sampled from saturated, bright regions and lifted for legibility on glass) tints the visualiser bars and hovered progress.
+
+#### Desktop Lyrics
+
+The lyrics button on the Now Playing card turns on either the player's own desktop lyrics or Atrium's. Atrium's light up word by word in three colours of the album artwork (the main one in the middle, lifted to read on the desktop; near-whites for a grey cover) over a 55% dark halo.
+
+| Part | Specification |
+| --- | --- |
+| Size | Small 28, Medium 36, Large 48, Semibold; the current line in Skyline is another 1.18 × |
+| Typeface | Sans serif (MiSans) or serif (§2) |
+| Place | Bottom centre of the desktop by default, clear of the bars. Locked, clicks go through; unlocked, it can be dragged and shows a plate under the pointer |
+| Flowing light | The current line centred, the next line (0.56 ×) and the translation (0.42 ×) below. The sweep has a soft edge and a word rises 5.5% of the type size as it is sung; a held word swells 6% and glows, with small motes of light rising around it. Lines move up on a spring, 50 ms after one another |
+| Skyline | The current line spreads from the middle with words of the lyrics adrift on both sides, in four depths. New words surface with each line at fixed places, and with every further line move one depth outwards to both ends: 0.62 → 1.24 × in size, darker, fainter and softer, quick at first and then slow. The words beside the line do not bob, tilt or drift |
+| Makes way | Hidden while a full-screen app is in front |
+
+**Immersive mode** (`desktopLyricsImmersive`). While music plays, the lyrics take the whole bottom of the display and the taskbar moves off screen; it comes back when the music stops or has been paused for 4 s. A black veil, 60% at its deepest, fades out upwards; along the very bottom runs a lamp about 70% of the display's width in the album's three colours, its brightness following the lows, mids, highs and beat of the sound. Light and words fade in over 900 ms.
 
 #### Weather
 
@@ -848,7 +875,7 @@ Dropping on Shelf's grid adds to Shelf (as a reference; the file does not move),
 | Reveal | Dwell the pointer against the chosen screen edge for 250 ms, or push further outwards; inactive over full-screen windows; also opens by keyboard shortcut |
 | Focus | When revealed from the edge it takes no focus and the window in front keeps typing; clicking the search field or opening by shortcut gives Sidebar focus with typing going to the search field. Esc first clears the search, then closes |
 | Dismiss | When edge-revealed, hides 400 ms after the pointer leaves; when opened by shortcut, click outside or press Esc; never dismisses during a drag or an in-place confirmation |
-| Motion | Slides in from its edge over 280 ms cubic Ease Out while fading in; retracts in 200 ms; no rotation, staying distinct from Stage Manager's angled cards |
+| Motion | Slides in from its edge over 280 ms cubic Ease Out while fading in; retracts in 200 ms; no rotation, staying distinct from Stage Manager's angled cards. Items leaving, closing up and appearing and sections collapsing and expanding follow §8; after clearing, the empty state fades in once the items have left; hover actions fade in with the plate while the text makes room. During a search the items that stay slide to their new places and those filtered out simply go |
 
 ### 18 Widgets
 
@@ -880,10 +907,11 @@ Other widgets:
 | Digital clock | Small, Medium | City, time (Hero), weekday (Accent) and date; Medium adds three cities on the right |
 | Calendar | Small, Medium, Large | Small: weekday, day (Hero), lunar date; Medium adds a compact month grid; Large: full month with Body solar dates, Caption lunar dates and Accent for today |
 | Battery | Small | Ring (radius 44) with device icon inside and charge level below (Title) |
-| System | Small, Medium | CPU, GPU and memory: three progress bars on Small, three rings on Medium; Orange above 70%, Red above 90%, Green otherwise |
+| Weather and calendar | Medium, Large | Medium: the Small weather on the left, a compact month on the right; Large: the Medium weather with its hours above, the month and the lunar date below, a divider between |
+| System | Small, Medium | Up to three of CPU, GPU, memory and disk, in any order: progress bars on Small (one alone is a ring), rings on Medium; Orange from 70%, Red from 90%, Green otherwise |
 | Notes | Small, Medium, Large | Orange title, Body text, editable in place |
 | Reminders | Small, Medium, Large | Title and remaining count (Orange), each item a check box and label; completed items use Subtext with strikethrough; add at the end |
-| Photos | Small, Medium, Large | Full-bleed photo, cycling every 10 minutes |
+| Photos | Small, Medium, Large | Full-bleed photo, changing every 10 minutes by default; the interval can be set, or none |
 | Music | Small, Medium | Artwork, visualiser bars, titles and controls matching the Now Playing card; Medium adds a scrubber |
 | Desktop files | Medium, Large | Five columns of file icons (Medium 32, Large 40), Caption labels; Large adds five compact filter chips along the top; add tile at the end |
 | Desktop apps | Small, Medium, Large | Small: 3 × 3 grid of 36 icons without labels; Medium and Large: four columns of 40 / 48 icons; add tile at the end |
@@ -923,6 +951,10 @@ Settings is Atrium's only regular window: a fixed top bar above three columns—
 Settings and the native interface share one definition of every control ([control library](CONTROLS_EN.md)). Supplementary notes for individual options live in tooltips and never occupy row space; notes affecting a whole group or needing to be seen beforehand sit below the group in Footnote Subtext.
 
 The App icons page has no live preview: the workspace is the grid of icon pack cards, each showing a few of its pictures as thumbnails; picking a card switches to that pack and the desktop icons update at once.
+
+**Displays page.** On top is a live preview of the chosen display at its real proportions, with its taskbar, menu bar, sidebar, Stage Manager and widgets; below, all displays as Windows arranges them, where a click chooses one, marked with an accent stroke. The inspector is grouped by module: a switch for each, and once on, its place on that display. With a single display the "All displays" group is hidden.
+
+**Widgets page.** Every widget has its own settings: choosing one in the preview shows its size and options in the inspector (cities, place, metrics, photos, lunar dates and so on). Changes apply at once, without saving.
 
 ---
 

@@ -29,6 +29,7 @@
 #include <optional>
 #include <string>
 #include <thread>
+#include <unordered_map>
 #include <vector>
 
 namespace atrium {
@@ -105,6 +106,11 @@ private:
         bool Item() const { return sec >= 0 && index >= 0; }
     };
 
+    // An item on its way to its place: how far off it still is, and how much of it is there.
+    struct Motion {
+        float dx = 0, dy = 0, alpha = 1;
+    };
+
     struct ClipCard {
         size_t itemIndex = 0;
         float y = 0, h = 0;
@@ -113,17 +119,39 @@ private:
         std::wstring text; // three lines at most, ending in "…" when cut
         std::wstring metaText;
         std::wstring fileTitle, fileFolder;
+        Motion motion;
     };
 
     struct RecentRow {
         bool header = false;
         std::wstring title, subtitle, path;
         float y = 0, h = 0;
+        Motion motion;
     };
 
     struct ShelfTile {
         size_t itemIndex = 0;
-        std::wstring name;
+        std::wstring name, path;
+        bool missing = false;
+        Motion motion;
+    };
+
+    // An item taken off its list, as it was, until it has faded; `at` from the body's top left.
+    struct Leaving {
+        sidebar::Section section{};
+        std::wstring key;
+        D2D1_POINT_2F at{};
+        float h = 0;
+        double startMs = 0;
+        ClipCard card;
+        clipboard::Item clip;
+        RecentRow row;
+        ShelfTile tile;
+    };
+    struct Before {
+        bool settled = false;
+        std::unordered_map<std::wstring, Motion> at; // dx, dy: from the body's top left
+        std::vector<Leaving> seen;
     };
 
     struct RecentSnapshot {
@@ -153,17 +181,29 @@ private:
     void PaintSearch(Canvas& c, const Theme& t);
     void PaintSectionHeader(Canvas& c, const Theme& t, sidebar::Section sec);
     void PaintClipboardBody(Canvas& c, const Theme& t, const D2D1_RECT_F& body);
-    void PaintClipboardCard(Canvas& c, const Theme& t, size_t idx, const ClipCard& card, float y);
+    void PaintClipboardCard(Canvas& c, const Theme& t, const ClipCard& card, const clipboard::Item& item, float y, const Hit& self);
     void PaintRecentBody(Canvas& c, const Theme& t, const D2D1_RECT_F& body);
-    void PaintRecentRow(Canvas& c, const Theme& t, size_t idx, const RecentRow& row, float y);
+    void PaintRecentRow(Canvas& c, const Theme& t, const RecentRow& row, float y, const Hit& self);
     void PaintShelfBody(Canvas& c, const Theme& t, const D2D1_RECT_F& body);
-    void PaintShelfTile(Canvas& c, const Theme& t, size_t idx, D2D1_RECT_F r);
-    void PaintActions(Canvas& c, const Theme& t, const Hit& item, float right, float midY);
+    void PaintShelfTile(Canvas& c, const Theme& t, const ShelfTile& tile, D2D1_RECT_F r, const Hit& self);
+    void PaintActions(Canvas& c, const Theme& t, const Hit& self, const std::vector<Action>& actions, D2D1_POINT_2F anchor, float shown);
+    bool Pressed(const Hit& item) const { return item.Item() && press_.sec == item.sec && press_.index == item.index; }
+    bool Hovered(const Hit& item) const { return item.Item() && hover_.sec == item.sec && hover_.index == item.index; }
     bool PaintEmpty(Canvas& c, const Theme& t, sidebar::Section sec, const D2D1_RECT_F& body, const kit::EmptyContent& e);
     void PaintSplitters(Canvas& c, const Theme& t);
     void PaintScrollbar(Canvas& c, const Theme& t, size_t secIdx, const D2D1_RECT_F& body);
     void PaintFileIcon(Canvas& c, const Theme& t, const std::wstring& path, D2D1_RECT_F at, int px);
     void BeginSectionScrollFade(Canvas& c, const D2D1_RECT_F& body, size_t secIdx, bool& faded) const;
+
+    // Motion (sidebar_motion.cpp).
+    template<class F> void EachItem(size_t sec, F f);
+    Before Capture(sidebar::Section section);
+    void Settle(sidebar::Section section, Before before, bool leave);
+    void StepItems(Canvas& c, float dt);
+    bool StepLayout(double now);
+    bool Leaves(size_t sec) const;
+    static void BeginItem(Canvas& c, const Motion& m, const D2D1_RECT_F& r);
+    void PaintLeaving(Canvas& c, const Theme& t, size_t sec, const D2D1_RECT_F& body);
 
     // Input and hit testing (sidebar_input.cpp).
     bool Message(UINT m, WPARAM w, LPARAM l, LRESULT& result);
@@ -185,6 +225,9 @@ private:
     int EmptyActionAt(D2D1_POINT_2F p) const;
     Hit ItemAt(D2D1_POINT_2F p) const;
     std::vector<Action> ActionsOf(const Hit& item) const;
+    static std::vector<Action> ActionsFor(sidebar::Section sec, bool files);
+    static D2D1_POINT_2F ActionAnchorIn(sidebar::Section sec, const D2D1_RECT_F& r, float contentH);
+    size_t ItemCount(size_t sec) const;
     D2D1_RECT_F ItemRect(const Hit& item) const;
     void ActionAnchor(const Hit& item, float& right, float& midY) const;
     D2D1_RECT_F SearchRect() const;
@@ -215,7 +258,7 @@ private:
     bool SectionEmpty(sidebar::Section sec) const;
 
     // State, layout and workers (sidebar.cpp).
-    void UpdateLayout();
+    void UpdateLayout(bool glide = false); // glide: the sections move to their new heights
     void PublishGlass(float slideX, float alpha, bool animating);
     void FinishClose();
     void PollEdgeSummon();
@@ -240,7 +283,8 @@ private:
     bool onLeft_ = false;
     float radius_ = sidebar::kRadius;
     sidebar::SectionConfig config_;
-    sidebar::Layout layout_;
+    sidebar::Layout layout_, layoutFrom_, layoutTo_; // as drawn; the ends of its way
+    double layoutStartMs_ = 0;
     kit::TextField search_;
 
     float w_ = sidebar::kWidth, h_ = 640.f, winW_ = sidebar::kWidth + sidebar::kEdgeMargin, panelLeft_ = 0.f;
@@ -275,6 +319,11 @@ private:
     std::unique_ptr<file_sizes::SizeCalculator> recentSizer_, shelfSizer_;
     Size recentSize_, shelfSize_;
     std::wstring query_;
+
+    std::vector<Leaving> leaving_;
+    std::array<bool, sidebar::kSectionCount> itemsMoving_{};
+    std::array<double, sidebar::kSectionCount> closeUpAt_{}, appearAt_{};
+    std::array<float, sidebar::kSectionCount> emptyShown_{};
 
     std::array<std::optional<D2D1_RECT_F>, sidebar::kSectionCount> emptyActionRects_{};
     std::array<D2D1_RECT_F, sidebar::kSectionCount> headerActionRects_{};

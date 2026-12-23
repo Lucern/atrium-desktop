@@ -130,6 +130,8 @@ public:
     std::function<void(const std::wstring& id, bool addFrom)> onWidgetSettings; // gallery on this display, or edit this widget
     // The apps' box's “+”: Launchpad picking apps (those `chosen` ticked), done with the ones ticked.
     std::function<void(const std::vector<std::wstring>& chosen, std::function<void(const std::vector<CatalogApp>&)> done)> onPickApps;
+    void SetAtriumLyrics(std::optional<bool> on); // nowPlayingLyrics atrium: whether they show; none: the player's own
+    std::function<void(bool on)> onLyrics;
     std::function<void()> onStatusRequest;
     std::function<bool()> menuSamplesNetwork;
     GlassMenu* menu = nullptr;           // a widget's menu (main's)
@@ -282,6 +284,8 @@ private:
     std::unique_ptr<MediaSessionWatcher> media_; // while a music widget shows
     std::shared_ptr<MusicFeed> beat_;              // its player's level, for the bars
     MediaSnapshot mediaSnap_;
+    std::optional<bool> atriumLyrics_; // the lyrics button is for Atrium's desktop lyrics: whether they show
+    void ShowLyricsButton();
     uint64_t mediaArtVersion_ = 0;
     std::unique_ptr<DesktopShelf> shelf_;        // the desktop's items, while an organizer shows
     std::vector<ShelfItem> shelfItems_;

@@ -294,6 +294,10 @@ void ConfigureMenuBar(MenuBar& bar)
         if (g_app.extras)
             g_app.extras->ToggleNowPlaying(anchor, strip);
     };
+    bar.onMediaKey = [](MediaCommand command) {
+        if (g_app.extras)
+            g_app.extras->Command(command);
+    };
     bar.onAtrium = [] { OpenSettings(); }; // as macOS's apple menu opens the system's settings
     bar.onApp = OpenKeptApp;
     bar.onAppReorder = [&bar](size_t from, size_t to) {
@@ -460,6 +464,12 @@ void InitializeMenuBar(HINSTANCE instance)
                 ForMenuBars([&](MenuBar& bar) { bar.SetMusic(feed, shown, tip); });
             },
             [] { ForMenuBars([](MenuBar& bar) { bar.WakeMusic(); }); });
+    if (g_app.extras)
+        g_app.extras->SetMenuLyrics([](const std::shared_ptr<const Lyrics>& lyrics, const MediaSnapshot& media) {
+            g_app.menuLyrics = lyrics;
+            g_app.menuMedia = media;
+            ForMenuBars([&](MenuBar& bar) { bar.SetLyrics(lyrics, media); });
+        });
     g_app.menuBar->SetStatus(g_app.lastStatus);
 }
 
@@ -535,6 +545,7 @@ void SyncMenuBars(const Settings& settings, bool refresh)
             bar->SetSysMon(g_app.menuBar->CurrentSysMon());
             if (g_app.menuMusicFeed)
                 bar->SetMusic(g_app.menuMusicFeed, g_app.menuMusicShown, g_app.menuMusicTip);
+            bar->SetLyrics(g_app.menuLyrics, g_app.menuMedia);
             g_app.secondaryMenuBars.push_back(std::move(bar));
         }
     }

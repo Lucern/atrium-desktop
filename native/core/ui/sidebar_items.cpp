@@ -195,17 +195,22 @@ void Sidebar::RebuildShelfTiles()
     const std::vector<shelf::Item>& items = shelf_.Items();
     for (size_t i = 0; i < items.size(); ++i)
         if (std::wstring name = FileName(items[i].path); sidebar::MatchesQuery(name, query_))
-            shelfTiles_.push_back({i, std::move(name)});
+            shelfTiles_.push_back({i, std::move(name), items[i].path, items[i].missing});
 }
 
 void Sidebar::RebuildAll()
 {
     if (press_.Item())
         OnMouseUp(false);
+    std::array<Before, sidebar::kSectionCount> before;
+    for (size_t i = 0; i < before.size(); ++i)
+        before[i] = Capture(static_cast<sidebar::Section>(i));
     RebuildClipboardMetrics();
     RebuildRecentRows();
     RebuildShelfTiles();
     UpdateLayout();
+    for (size_t i = 0; i < before.size(); ++i)
+        Settle(static_cast<sidebar::Section>(i), std::move(before[i]), false);
 }
 
 void Sidebar::OnClipboardSnapshot(std::unique_ptr<clipboard::Snapshot> snap)
@@ -215,6 +220,7 @@ void Sidebar::OnClipboardSnapshot(std::unique_ptr<clipboard::Snapshot> snap)
     const bool pressed = press_.sec == static_cast<int>(sidebar::Section::Clipboard);
     const auto index = static_cast<size_t>(press_.index);
     const auto id = pressed ? clipSnap_.items[clipCards_[index].itemIndex].id : std::wstring{};
+    Before before = Capture(sidebar::Section::Clipboard);
     for (const clipboard::Item& old : clipSnap_.items)
         if (old.kind == clipboard::ItemKind::Image)
             surface_.ForgetImage(L"sbc|" + old.id);
@@ -223,6 +229,7 @@ void Sidebar::OnClipboardSnapshot(std::unique_ptr<clipboard::Snapshot> snap)
     if (pressed && (index >= clipCards_.size() || clipSnap_.items[clipCards_[index].itemIndex].id != id))
         OnMouseUp(false);
     UpdateLayout();
+    Settle(sidebar::Section::Clipboard, std::move(before), true);
     if (surface_.Visible())
         surface_.Invalidate();
 }
@@ -231,9 +238,11 @@ void Sidebar::OnRecentSnapshot(std::unique_ptr<RecentSnapshot> snap)
 {
     if (press_.sec == static_cast<int>(sidebar::Section::Recent))
         OnMouseUp(false);
+    Before before = Capture(sidebar::Section::Recent);
     recent_ = std::move(*snap);
     RebuildRecentRows();
     UpdateLayout();
+    Settle(sidebar::Section::Recent, std::move(before), true);
     std::vector<std::wstring> paths;
     paths.reserve(recent_.entries.size());
     for (const recent::Entry& e : recent_.entries)
@@ -377,8 +386,10 @@ void Sidebar::ShelfChanged()
 {
     if (press_.sec == static_cast<int>(sidebar::Section::Shelf))
         OnMouseUp(false);
+    Before before = Capture(sidebar::Section::Shelf);
     RebuildShelfTiles();
     UpdateLayout();
+    Settle(sidebar::Section::Shelf, std::move(before), true);
     std::vector<std::wstring> paths;
     paths.reserve(shelf_.Items().size());
     for (const shelf::Item& it : shelf_.Items())
@@ -422,7 +433,7 @@ void Sidebar::OnHeaderAction(sidebar::Section sec)
         confirmAtMs_ = GetTickCount64();
         config_.headerExtra[static_cast<size_t>(i)] = sidebar::kConfirmNoteH;
         SetTimer(surface_.Hwnd(), kConfirmTimer, kConfirmMs, nullptr);
-        UpdateLayout();
+        UpdateLayout(true);
         surface_.Invalidate();
         return;
     }
@@ -439,7 +450,7 @@ void Sidebar::CancelConfirm()
     KillTimer(surface_.Hwnd(), kConfirmTimer);
     config_.headerExtra = {};
     confirmSec_ = -1;
-    UpdateLayout();
+    UpdateLayout(true);
     surface_.Invalidate();
 }
 
@@ -451,6 +462,7 @@ void Sidebar::StartDrag()
     if (GetCapture() == surface_.Hwnd())
         ReleaseCapture();
     dragging_ = true;
+    surface_.Invalidate();
     const HWND owner = surface_.Hwnd();
     if (std::vector<std::wstring> paths = PathsOf(item); !paths.empty()) {
         drag_out::DragFiles(owner, paths);

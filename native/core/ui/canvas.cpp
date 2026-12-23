@@ -703,7 +703,7 @@ void Canvas::BeginBlur()
     d2d_->SetTarget(blurList_.get());
 }
 
-void Canvas::EndBlur(float radius)
+void Canvas::EndBlur(float radius, bool fine)
 {
     if (!blurList_ || !blurTarget_)
         return;
@@ -719,7 +719,8 @@ void Canvas::EndBlur(float radius)
         s_.blur_->SetInput(0, list.get());
         s_.blur_->SetValue(D2D1_GAUSSIANBLUR_PROP_STANDARD_DEVIATION, radius * scale);
         s_.blur_->SetValue(D2D1_GAUSSIANBLUR_PROP_BORDER_MODE, D2D1_BORDER_MODE_SOFT);
-        s_.blur_->SetValue(D2D1_GAUSSIANBLUR_PROP_OPTIMIZATION, D2D1_GAUSSIANBLUR_OPTIMIZATION_SPEED); // downsampled: a frame's budget
+        s_.blur_->SetValue(D2D1_GAUSSIANBLUR_PROP_OPTIMIZATION,
+                           fine ? D2D1_GAUSSIANBLUR_OPTIMIZATION_QUALITY : D2D1_GAUSSIANBLUR_OPTIMIZATION_SPEED); // downsampled: a frame's budget
         d2d_->DrawImage(s_.blur_.get());
         s_.blur_->SetInput(0, nullptr);
     } else {

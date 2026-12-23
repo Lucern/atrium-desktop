@@ -8,6 +8,7 @@
 #include "motion.h"
 #include "../posted.h"
 #include "shell/displays.h"
+#include "shell/media_players.h"
 #include "shell/media_session.h"
 #include "shell/system_monitor.h"
 #include "ui/now_playing_card.h"
@@ -1083,6 +1084,7 @@ void DesktopWidgets::OnMedia(LPARAM lp)
     if (snapshot->appId != mediaSnap_.appId || !snapshot->canLyrics)
         world_.mediaLyricsOn = false; // another player's lyrics are not known to be on
     mediaSnap_ = *snapshot;
+    ShowLyricsButton();
     world_.media = &mediaSnap_;
     if (mediaSnap_.artworkVersion != mediaArtVersion_) {
         mediaArtVersion_ = mediaSnap_.artworkVersion;
@@ -1094,6 +1096,26 @@ void DesktopWidgets::OnMedia(LPARAM lp)
         world_.mediaTint = mediaSnap_.artwork && !mediaSnap_.artwork->Empty() ? ArtworkTint(*mediaSnap_.artwork) : std::nullopt;
     }
     InvalidateKind(WidgetKind::Music);
+}
+
+void DesktopWidgets::SetAtriumLyrics(std::optional<bool> on)
+{
+    if (on == atriumLyrics_)
+        return;
+    atriumLyrics_ = on;
+    mediaSnap_.canLyrics = PlayerShowsLyrics(PlayerOf(mediaSnap_.appId));
+    world_.mediaLyricsOn = false;
+    ShowLyricsButton();
+    InvalidateKind(WidgetKind::Music);
+}
+
+// The music widget's lyrics button turns Atrium's own on and off, whatever the player.
+void DesktopWidgets::ShowLyricsButton()
+{
+    if (!atriumLyrics_)
+        return;
+    mediaSnap_.canLyrics = mediaSnap_.active;
+    world_.mediaLyricsOn = *atriumLyrics_;
 }
 
 void DesktopWidgets::SampleSystem()

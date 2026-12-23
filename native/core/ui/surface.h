@@ -142,7 +142,7 @@ public:
     // What is drawn between the two, blurred by `radius` (DIP, the standard deviation; 0: sharp).
     // No nesting; clips pushed inside are popped inside.
     void BeginBlur();
-    void EndBlur(float radius);
+    void EndBlur(float radius, bool fine = false); // fine: a smoother edge, for more of the frame's time
     // What is drawn between the two fades along the line `from` to `to` (DIP): `stops` give the
     // opacity (their colour's alpha) at positions 0..1 of it. May sit inside a blur.
     void BeginFade(D2D1_POINT_2F from, D2D1_POINT_2F to, std::span<const D2D1_GRADIENT_STOP> stops, D2D1_RECT_F contentBounds = D2D1::InfiniteRect());
@@ -190,6 +190,8 @@ public:
     // Whether popups may show in screenshots: true while the bar's backdrop
     // (Desktop Duplication) leaves them out by itself. UI thread.
     static void SetCaptureVisible(bool visible);
+    // Clicks reach what is below, or the window takes them (as the constructor's clickThrough).
+    void SetClickThrough(bool on);
     // Never in screenshots (notification cards with their text hidden).
     void SetPrivate(bool on);
 

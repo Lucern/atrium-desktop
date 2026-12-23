@@ -18,8 +18,8 @@ namespace atrium {
 
 // The menu bar's entries (menuBarItems): Atrium at its left, then those on its right, from the left, in
 // the bar's order where the bar has them (optional monitors, the tray, the input method, the status, now playing, the clock).
-inline constexpr const wchar_t* kMenuBarItems[] = {L"atrium",    L"settings", L"files",   L"sysmon",    L"netspeed", L"tray",       L"ime",  L"weather",
-                                                   L"bluetooth", L"battery",  L"network", L"spotlight", L"control",  L"nowplaying", L"clock"};
+inline constexpr const wchar_t* kMenuBarItems[] = {L"atrium",  L"settings",  L"files",   L"lyrics",  L"sysmon",    L"netspeed", L"tray",       L"ime",
+                                                   L"weather", L"bluetooth", L"battery", L"network", L"spotlight", L"control",  L"nowplaying", L"clock"};
 inline constexpr const wchar_t* kMenuBarDefaultItems[] = {L"atrium",  L"settings", L"files",     L"tray",    L"ime",        L"weather", L"bluetooth",
                                                           L"battery", L"network",  L"spotlight", L"control", L"nowplaying", L"clock"};
 // Always on it: the system's own state (no switch for them).
@@ -141,6 +141,16 @@ struct Settings {
     std::wstring nowPlayingRhythm = L"live";   // live: the bars follow the sound | loop: a steady animation
     std::wstring nowPlayingAppMode = L"all";   // all | allow | block
     std::vector<std::wstring> nowPlayingApps;  // AUMIDs or exe names (max 64)
+    std::wstring nowPlayingLyrics = L"player"; // the lyrics button: player (the player's own desktop lyrics) | atrium (ui/desktop_lyrics.h)
+    bool desktopLyrics = true;                 // atrium: shown (the button turns them on and off)
+    bool desktopLyricsLocked = true;           // clicks go through; else dragged to another place
+    bool desktopLyricsTranslation = true;
+    std::wstring desktopLyricsSize = L"medium"; // small | medium | large
+    std::wstring desktopLyricsStyle = L"flow";  // flow | skyline
+    std::wstring desktopLyricsFont = L"sans";   // sans | serif
+    bool desktopLyricsImmersive = false;        // along the bottom edge, with light and no taskbar, while music plays
+    int desktopLyricsX = 500, desktopLyricsY = 940; // thousandths of the display's room
+    std::wstring desktopLyricsDisplay;          // a monitor's device-interface ID (empty: the main display)
     bool showFolderStacks = false;   // the folder stack entry left of the tray
     std::wstring folderStackLayout = L"fan";   // fan | column
     int folderStackMax = 8;          // 4..24

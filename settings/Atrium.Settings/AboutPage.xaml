@@ -69,6 +69,8 @@
         <StackPanel Spacing="8" Margin="4,0,0,0">
             <TextBlock Style="{StaticResource FootnoteStyle}"
                        Text="Interface font: MiSans, copyright Xiaomi Inc., used under the MiSans Font Intellectual Property License Agreement." />
+            <TextBlock Style="{StaticResource FootnoteStyle}"
+                       Text="Lyrics serif: EB Garamond and Noto Serif SC, used under the SIL Open Font License 1.1." />
             <TextBlock Style="{StaticResource FootnoteStyle}">
                 <Hyperlink NavigateUri="https://unsplash.com/@martz90" UnderlineStyle="None">Sample photo: Martin Martz / Unsplash</Hyperlink>
             </TextBlock>

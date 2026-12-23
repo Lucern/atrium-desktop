@@ -94,6 +94,17 @@ internal sealed partial class BarSettings
     public string NowPlayingRhythm { get; set; } = "live"; // live | loop
     public string NowPlayingAppMode { get; set; } = "all";   // all | allow | block
     public List<string> NowPlayingApps { get; set; } = [];
+    public string NowPlayingLyrics { get; set; } = "player"; // player | atrium (its own desktop lyrics)
+    public bool DesktopLyrics { get; set; } = true;
+    public bool DesktopLyricsLocked { get; set; } = true;    // clicks go through; off: dragged to another place
+    public bool DesktopLyricsTranslation { get; set; } = true;
+    public string DesktopLyricsSize { get; set; } = "medium"; // small | medium | large
+    public string DesktopLyricsStyle { get; set; } = "flow"; // flow | skyline
+    public string DesktopLyricsFont { get; set; } = "sans"; // sans | serif
+    public int DesktopLyricsX { get; set; } = 500;           // its place on the display, thousandths; set by dragging it
+    public int DesktopLyricsY { get; set; } = 940;
+    public bool DesktopLyricsImmersive { get; set; }         // along the bottom edge, the taskbar away, while music plays
+    public string DesktopLyricsDisplay { get; set; } = "";
     public bool ShowFolderStacks { get; set; }
     public string FolderStackLayout { get; set; } = "fan";   // fan | column
     public int FolderStackMax { get; set; } = 8;
@@ -117,8 +128,8 @@ internal sealed partial class BarSettings
     // The menu bar's entries, in this order; kMenuBarItems in native/core/settings.h. The fixed ones are always on it; optional monitors default off.
     public static readonly string[] MenuBarItemIds =
     [
-        "atrium", "settings", "files", "sysmon", "netspeed", "tray", "ime", "weather", "bluetooth", "battery", "network", "spotlight", "control", "nowplaying",
-        "clock",
+        "atrium", "settings", "files", "lyrics", "sysmon", "netspeed", "tray", "ime", "weather", "bluetooth", "battery", "network", "spotlight", "control",
+        "nowplaying", "clock",
     ];
     public static readonly string[] MenuBarDefaultItemIds =
         ["atrium", "settings", "files", "tray", "ime", "weather", "bluetooth", "battery", "network", "spotlight", "control", "nowplaying", "clock"];
@@ -318,6 +329,10 @@ internal sealed partial class BarSettings
         ShowNowPlaying == o.ShowNowPlaying &&
         NowPlayingShowPaused == o.NowPlayingShowPaused && NowPlayingMotion == o.NowPlayingMotion && NowPlayingRhythm == o.NowPlayingRhythm &&
         NowPlayingAppMode == o.NowPlayingAppMode && NowPlayingApps.SequenceEqual(o.NowPlayingApps, StringComparer.OrdinalIgnoreCase) &&
+        NowPlayingLyrics == o.NowPlayingLyrics && DesktopLyrics == o.DesktopLyrics && DesktopLyricsLocked == o.DesktopLyricsLocked &&
+        DesktopLyricsTranslation == o.DesktopLyricsTranslation && DesktopLyricsSize == o.DesktopLyricsSize &&
+        DesktopLyricsStyle == o.DesktopLyricsStyle && DesktopLyricsFont == o.DesktopLyricsFont && DesktopLyricsImmersive == o.DesktopLyricsImmersive &&
+        DesktopLyricsX == o.DesktopLyricsX && DesktopLyricsY == o.DesktopLyricsY && DesktopLyricsDisplay == o.DesktopLyricsDisplay &&
         ShowFolderStacks == o.ShowFolderStacks &&
         FolderStackLayout == o.FolderStackLayout && FolderStackMax == o.FolderStackMax &&
         FolderStacks.SequenceEqual(o.FolderStacks, StringComparer.OrdinalIgnoreCase) &&

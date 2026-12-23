@@ -42,6 +42,7 @@ add_executable(atrium_unit_tests
     launchpad_categories.cpp
     launchpad_model.cpp
     list_scroll.cpp
+    lyrics.cpp
     media_model.cpp
     menu_bar_interaction.cpp
     messengers.cpp

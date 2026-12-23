@@ -5,6 +5,7 @@
 #include "posted.h"
 #include "settings.h"
 #include "shell/keyboard_hook.h"
+#include "shell/media_players.h"
 
 #include <algorithm>
 
@@ -19,6 +20,7 @@ constexpr UINT WM_MEDIA_WAKE = WM_APP + 3;
 constexpr UINT WM_SPOTLIGHT = WM_APP + 4; // its shortcut, from the hook thread
 constexpr UINT WM_LAUNCHPAD_KEY = WM_APP + 5; // Launchpad's shortcut, from the hook thread
 constexpr UINT WM_SIDEBAR_KEY = WM_APP + 6;   // Sidebar's shortcut, from the hook thread
+constexpr UINT WM_LYRICS = WM_APP + 7;        // lParam: LyricsResult*
 constexpr wchar_t kWindowClass[] = L"AtriumExtras";
 
 // nowPlayingMotion as the bars' reach.
@@ -29,6 +31,21 @@ float Intensity(const std::wstring& motion)
     if (motion == L"subtle")
         return 0.55f;
     return motion == L"vivid" ? 1.45f : 1.f;
+}
+
+// Music, not a page or a film: only then is the track's name looked up.
+bool PlaysMusic(const MediaSnapshot& m)
+{
+    if (!m.active || m.title.empty())
+        return false;
+    if (PlayerOf(m.appId) != MediaPlayer::Other)
+        return true;
+    std::wstring app = m.appId;
+    CharLowerBuffW(app.data(), DWORD(app.size()));
+    return !m.artist.empty() && std::ranges::none_of(std::initializer_list<const wchar_t*>{L"chrome", L"edge", L"firefox", L"308046b0af4a39cb", L"brave",
+                                                                                           L"opera", L"vivaldi", L"browser", L"360", L"arc", L"zen",
+                                                                                           L"potplayer", L"vlc", L"mpv", L"bilibili", L"zunevideo", L"douyin"},
+                                                     [&](const wchar_t* one) { return app.find(one) != std::wstring::npos; });
 }
 
 // A click on an entry whose popup is open closes it; the click that just closed it (the popup lost
@@ -57,6 +74,12 @@ LRESULT CALLBACK ExtrasHost::Proc(HWND h, UINT m, WPARAM w, LPARAM l)
         const auto snapshot = TakePosted<MediaSnapshot>(l); // always taken back; a stale one is dropped
         if (self && self->media_ && snapshot)
             self->OnMedia(*snapshot);
+        return 0;
+    }
+    if (m == WM_LYRICS) {
+        auto found = TakePosted<LyricsResult>(l);
+        if (self && self->lyricsSource_ && found->query == self->lyricsQuery_)
+            self->ShowLyrics(std::move(found->lyrics));
         return 0;
     }
     if (self && m == WM_STACKS_READY) {
@@ -92,10 +115,18 @@ ExtrasHost::ExtrasHost(HINSTANCE instance, AppCatalog& catalog, ForEachBar forBa
       stackModel_(host_, WM_STACKS_READY),
       stacks_(instance, stackModel_),
       spotlight_(instance, catalog),
-      sidebar_(instance)
+      sidebar_(instance),
+      desktopLyrics_(instance)
 {
     card_.SetFeed(feed_);
+    desktopLyrics_.clearOfBars = [this](HMONITOR monitor, RECT work) { return clearOfBars(monitor, work); };
+    desktopLyrics_.dockAside = [this](HMONITOR monitor) { return dockAside(monitor); };
+    desktopLyrics_.onMoved = [this](int x, int y, const std::wstring& display) { onDesktopLyricsMoved(x, y, display); };
     card_.onCommand = [this](MediaCommand command, int64_t positionUs) {
+        if (command == MediaCommand::Lyrics && atriumLyrics_) {
+            onDesktopLyrics(!desktopLyricsOn_);
+            return;
+        }
         if (media_)
             media_->Command(command, positionUs);
     };
@@ -134,7 +165,10 @@ void ExtrasHost::Apply(const Settings& s, float radius)
     const bool rhythmChanged = loop != feed_->loop.exchange(loop, std::memory_order_relaxed);
     liveRhythm_ = s.nowPlayingMotion != L"off" && !loop;
     musicMenu_ = s.menuBar && std::ranges::find(s.menuBarItems, L"nowplaying") != s.menuBarItems.end();
-    musicOn_ = s.showNowPlaying || musicMenu_;
+    atriumLyrics_ = s.nowPlayingLyrics == L"atrium";
+    desktopLyricsOn_ = atriumLyrics_ && s.desktopLyrics;
+    menuLyricsOn_ = s.menuBar && std::ranges::find(s.menuBarItems, L"lyrics") != s.menuBarItems.end();
+    musicOn_ = s.showNowPlaying || musicMenu_ || desktopLyricsOn_ || menuLyricsOn_;
     if (musicOn_ && !media_) {
         samplingActive_.reset();
         const std::shared_ptr<MusicFeed> feed = feed_;
@@ -162,6 +196,7 @@ void ExtrasHost::Apply(const Settings& s, float radius)
         media_->SetFilter(s.nowPlayingShowPaused, s.nowPlayingAppMode, s.nowPlayingApps);
         UpdateSampling();
     }
+    ApplyLyrics(s);
     feed_->playing.store(musicOn_ && last_.active && last_.state == MediaPlaybackState::Playing, std::memory_order_relaxed);
     if (motionChanged || rhythmChanged)
         WakeMusic();
@@ -305,8 +340,87 @@ void ExtrasHost::OnMedia(const MediaSnapshot& snapshot)
         menuMusic_(feed_, shown, tip);
     if (changed)
         Log(L"now playing: entry %s", shown ? L"shown" : L"gone");
-    card_.Update(snapshot);
+    UpdateCard();
+    UpdateLyrics();
     UpdateSampling();
+}
+
+// The card's lyrics button turns Atrium's own on and off, whatever the player.
+void ExtrasHost::UpdateCard()
+{
+    MediaSnapshot shown = last_;
+    shown.canLyrics |= atriumLyrics_ && last_.active;
+    card_.Update(shown);
+    if (atriumLyrics_)
+        card_.SetLyricsOn(desktopLyricsOn_);
+}
+
+void ExtrasHost::ApplyLyrics(const Settings& s)
+{
+    DesktopLyrics::Options o;
+    o.on = desktopLyricsOn_;
+    o.locked = s.desktopLyricsLocked;
+    o.translation = s.desktopLyricsTranslation;
+    o.size = s.desktopLyricsSize == L"small" ? 28.f : s.desktopLyricsSize == L"large" ? 48.f : 36.f;
+    o.skyline = s.desktopLyricsStyle == L"skyline";
+    o.serif = s.desktopLyricsFont == L"serif";
+    o.immersive = s.desktopLyricsImmersive;
+    o.x = s.desktopLyricsX;
+    o.y = s.desktopLyricsY;
+    o.display = s.desktopLyricsDisplay;
+    desktopLyrics_.Configure(o);
+    if (!desktopLyricsOn_ && !menuLyricsOn_) {
+        lyricsSource_.reset();
+        lyricsQuery_ = {};
+        ShowLyrics(nullptr);
+    } else if (!lyricsSource_) {
+        lyricsSource_ = std::make_unique<LyricsSource>(host_, WM_LYRICS);
+    }
+    UpdateCard();
+    UpdateLyrics();
+}
+
+void ExtrasHost::UpdateLyrics()
+{
+    if (!lyricsSource_)
+        return;
+    LyricsQuery query;
+    if (PlaysMusic(last_)) {
+        query = {last_.title, last_.artist, last_.trackId, 0};
+        if (last_.timeline.Seekable())
+            query.lengthMs = int((last_.timeline.endUs - last_.timeline.startUs) / 1000);
+    }
+    if (query != lyricsQuery_) {
+        const bool other = query.title != lyricsQuery_.title || query.artist != lyricsQuery_.artist;
+        lyricsQuery_ = query;
+        if (other)
+            ShowLyrics(nullptr);
+        if (!query.title.empty())
+            lyricsSource_->Request(std::move(query));
+    }
+    desktopLyrics_.SetMedia(last_, PlaysMusic(last_));
+    if (menuLyrics_)
+        menuLyrics_(lyrics_, last_);
+}
+
+void ExtrasHost::ShowLyrics(std::shared_ptr<const Lyrics> lyrics)
+{
+    lyrics_ = std::move(lyrics);
+    desktopLyrics_.SetLyrics(lyrics_);
+    if (menuLyrics_)
+        menuLyrics_(lyrics_, last_);
+}
+
+void ExtrasHost::SetMenuLyrics(std::function<void(const std::shared_ptr<const Lyrics>& lyrics, const MediaSnapshot& media)> changed)
+{
+    menuLyrics_ = std::move(changed);
+    menuLyrics_(lyrics_, last_);
+}
+
+void ExtrasHost::Command(MediaCommand command)
+{
+    if (media_)
+        media_->Command(command, 0);
 }
 
 void ExtrasHost::SetMenuMusic(std::function<void(const std::shared_ptr<MusicFeed>& feed, bool shown, const std::wstring& tip)> changed,
@@ -590,6 +704,7 @@ bool ExtrasHost::AnyPopupVisible() const { return launchpad_.Visible() || card_.
 void ExtrasHost::Shutdown()
 {
     ClosePopups();
+    lyricsSource_.reset();
     media_.reset();
 }
 

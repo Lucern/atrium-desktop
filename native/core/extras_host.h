@@ -7,7 +7,9 @@
 
 #include "render/music_bars.h"
 #include "shell/folder_stacks.h"
+#include "shell/lyrics.h"
 #include "shell/media_session.h"
+#include "ui/desktop_lyrics.h"
 #include "ui/folder_stack_popup.h"
 #include "ui/launchpad.h"
 #include "ui/now_playing_card.h"
@@ -64,6 +66,13 @@ public:
     // with them; its click opens or closes the card below it.
     void SetMenuMusic(std::function<void(const std::shared_ptr<MusicFeed>& feed, bool shown, const std::wstring& tip)> changed, std::function<void()> wake);
     void ToggleNowPlaying(RECT entry, RECT bar);
+    // The menu bar's lyrics: the song's words (null: none) and the player, whose keys they turn into.
+    void SetMenuLyrics(std::function<void(const std::shared_ptr<const Lyrics>& lyrics, const MediaSnapshot& media)> changed);
+    void Command(MediaCommand command);
+    std::function<bool(HMONITOR monitor)> dockAside; // DesktopLyrics::dockAside
+    std::function<void(bool on)> onDesktopLyrics; // Atrium's desktop lyrics turned on or off by the lyrics button
+    // Where they were dragged to.
+    std::function<void(int x, int y, const std::wstring& display)> onDesktopLyricsMoved;
     void SetAppMenu(decltype(Launchpad::onAppMenu) menu, GlassMenu* popup = nullptr)
     {
         launchpad_.onAppMenu = std::move(menu);
@@ -85,6 +94,10 @@ private:
     static HWND CreateHost(HINSTANCE instance, ExtrasHost* self);
     void Click(Bar& bar, const std::wstring& key, RECT entry);
     void OnMedia(const MediaSnapshot& snapshot);
+    void ApplyLyrics(const Settings& s);
+    void UpdateLyrics();    // the lyrics of the track playing, looked up while something shows them
+    void ShowLyrics(std::shared_ptr<const Lyrics> lyrics);
+    void UpdateCard();
     std::wstring MusicTip() const; // the entry's tooltip: the track
     void UpdateSampling();   // the player's level is read only while a bar shows it
     void WakeMusic();        // wakes bar render threads and the card on audio or rhythm changes
@@ -116,6 +129,12 @@ private:
     bool musicOn_ = false, musicMenu_ = false, musicShown_ = false, stacksOn_ = false, launchpadOn_ = false, spotlightOn_ = false, sidebarOn_ = false;
     std::function<void(const std::shared_ptr<MusicFeed>&, bool, const std::wstring&)> menuMusic_;
     std::function<void()> menuMusicWake_;
+    std::unique_ptr<LyricsSource> lyricsSource_; // while something shows them
+    LyricsQuery lyricsQuery_;
+    std::shared_ptr<const Lyrics> lyrics_;
+    DesktopLyrics desktopLyrics_;
+    std::function<void(const std::shared_ptr<const Lyrics>&, const MediaSnapshot&)> menuLyrics_;
+    bool atriumLyrics_ = false, desktopLyricsOn_ = false, menuLyricsOn_ = false;
     bool liveRhythm_ = false, stacksCached_ = false;
     std::optional<bool> samplingActive_;
     std::vector<std::wstring> lastFolderStacks_;

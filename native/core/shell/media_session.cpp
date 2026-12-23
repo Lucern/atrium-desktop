@@ -194,9 +194,10 @@ bool ReadStreamBytes(IStream* stream, std::vector<uint8_t>& bytes)
 bool SnapshotChanged(const MediaSnapshot& a, const MediaSnapshot& b)
 {
     return TimelineChanged(a.timeline, b.timeline) || a.active != b.active || a.sessionId != b.sessionId || a.appId != b.appId || a.appName != b.appName ||
-           a.title != b.title || a.artist != b.artist || a.album != b.album || a.state != b.state || a.canPlayPause != b.canPlayPause ||
-           a.canNext != b.canNext || a.canPrevious != b.canPrevious || a.canSeek != b.canSeek || a.canLike != b.canLike || a.liked != b.liked ||
-           a.canLyrics != b.canLyrics || a.artworkVersion != b.artworkVersion || a.sessionIndex != b.sessionIndex || a.sessionCount != b.sessionCount;
+           a.title != b.title || a.artist != b.artist || a.album != b.album || a.trackId != b.trackId || a.state != b.state ||
+           a.canPlayPause != b.canPlayPause || a.canNext != b.canNext || a.canPrevious != b.canPrevious || a.canSeek != b.canSeek || a.canLike != b.canLike ||
+           a.liked != b.liked || a.canLyrics != b.canLyrics || a.artworkVersion != b.artworkVersion || a.sessionIndex != b.sessionIndex ||
+           a.sessionCount != b.sessionCount;
 }
 
 bool IsRpcError(HRESULT hr)
@@ -592,7 +593,7 @@ private:
         // What the players do beyond Windows' controls (media_players.h).
         outSnap.canLike = PlayerLikes(player);
         if (player == MediaPlayer::Netease)
-            outSnap.liked = ts.netease.Liked(ts.title, ts.artist);
+            outSnap.liked = ts.netease.Liked(ts.title, ts.artist), outSnap.trackId = NeteaseTrackId(ts.title, ts.artist);
         outSnap.canLyrics = PlayerShowsLyrics(player);
         if (player == MediaPlayer::QqMusic)
             outSnap.canSeek = outSnap.canSeek || outSnap.timeline.Seekable(); // /seekto, where Windows' seek is refused

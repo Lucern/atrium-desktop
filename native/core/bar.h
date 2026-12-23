@@ -152,6 +152,7 @@ public:
     // An auto-hidden bar comes up (the Windows key's start menu, startWithBar); it goes again as
     // when the pointer brought it, once nothing keeps it shown.
     void Reveal();
+    void SetAside(bool on); // tucked away, the pointer at the edge bringing it up: something else has its place
     // Over a game in front (only the Windows key brings the bar there): up without taking the focus from
     // the game, a moment for the pointer to reach it, then gone again when the pointer is not on it.
     // False: it was up already.
@@ -470,6 +471,7 @@ private:
     // Auto-hide: `covered_` by a maximized or full-screen app, `revealed_` by
     // the pointer; `tucked_` slides the bar off the screen, after which its
     // windows are hidden (`slidOut_`).
+    bool aside_ = false;
     bool covered_ = false, revealed_ = false, revealedOverGame_ = false, tucked_ = false, slidOut_ = false;
     EdgeDwellState edgeDwell_;
     // The pointer just above the glass: its place along the bar, and what answers it —

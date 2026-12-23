@@ -497,6 +497,9 @@ Require(new PinnedApp("Explorer", "", "", "Microsoft.Windows.Explorer").AllowsMu
         s => s.ShowNowPlaying = false, s => s.NowPlayingShowPaused = false,
         s => s.NowPlayingMotion = "subtle", s => s.NowPlayingRhythm = "loop", s => s.NowPlayingAppMode = "allow",
         s => s.NowPlayingApps = ["a.exe"],
+        s => s.NowPlayingLyrics = "atrium", s => s.DesktopLyrics = false, s => s.DesktopLyricsLocked = false, s => s.DesktopLyricsTranslation = false,
+        s => s.DesktopLyricsSize = "large", s => s.DesktopLyricsStyle = "skyline", s => s.DesktopLyricsFont = "serif",
+        s => s.DesktopLyricsImmersive = true, s => s.DesktopLyricsX = 100, s => s.DesktopLyricsY = 100, s => s.DesktopLyricsDisplay = "external",
         s => s.ShowFolderStacks = true, s => s.FolderStackLayout = "column",
         s => s.FolderStackMax = 10, s => s.FolderStacks = [@"D:\Work"], s => s.FolderStackFiles = [@"D:\Notes.pdf"],
     })

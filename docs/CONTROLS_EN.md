@@ -59,6 +59,9 @@ Capsule, Body text, with an optional 16 icon box before the label (gap 4).
 | Plain | No plate; appears on hover and press | Toolbars, inline rows, panel footers |
 | Tinted | Card plate | Standalone buttons |
 | Accent | Accent fill, white text; horizontal padding 16 | The single primary action on a surface |
+| Destructive | Red fill, white text | In-place confirmation (below) |
+
+**In-place confirmation.** After a click on "Clear", the button widens at Approach 20/s while turning from Plain into the Destructive "Confirm clear"; a line stating the consequence slides out under the header (240 ms) and the affected content dims to 60%. Cancelling reverses it. For the rules see Design Guidelines §9.
 
 ### Icon button
 
@@ -79,6 +82,8 @@ Circle with a centred icon. Close, clear, page navigation, expand and media cont
 | Destructive | Red fill, 8% lighter on hover, white text | The irreversible action of an in-place confirmation ("Confirm clear", see DESIGN §9) |
 
 Close buttons never use red.
+
+**Playback marks.** Previous and next are two joined triangles, pause is two bars and play is one triangle, 17 tall in the 40 button. The ones on the menu bar's lyrics are the same marks at 0.62 on plates 28 wide, as tall as the bar's hover plate. An action the player does not support is Faint and ignores the pointer.
 
 ### Switch
 
@@ -248,6 +253,19 @@ A selectable colour: diameter 24 circle with a 1 Border stroke and 32 hit target
 
 Appends a new item at the end of a grid or card set: same size and corner radius as sibling tiles, transparent fill, 1 dashed Border stroke (dash 4, gap 3), centred 24 icon box plus in Subtext. Card Hover fill on hover; scales down to 0.92 on press.
 
+### List changes
+
+When the contents of a list, grid or set of cards change, every item is seen to come and go (Sidebar; for durations and curves see Design Guidelines §8):
+
+| Change | Behaviour |
+| --- | --- |
+| Remove | Moves 36 towards its screen edge, shrinks 7% and fades out in 340 ms; the items below slide up after 100 ms |
+| Clear | Items leave one after another, 30 ms apart; the empty state fades in once all have left |
+| Add | The others make room first; 80 ms later the new item grows from 0.9 and fades in |
+| Filter | Items that stay slide to their new places, those filtered out simply go |
+
+None of this plays while the panel itself is opening or closing.
+
 ### Disclosure
 
 A title row with a 16 icon box downward chevron (Subtext) at its trailing edge. On expand, the chevron rotates to point up while content height and opacity animate together over 240 ms Ease Out; collapsing reverses the motion.
@@ -315,7 +333,7 @@ A draggable section divider: 1-wide Divider with a 4 hit margin above and below;
 
 ### Shelf tile
 
-An 82 × 96 tile with a 64 icon or thumbnail (radius 8) above and a single-line centred Footnote label below; uses a state plate on hover and can be dragged out; empty containers use the add tile's dashed frame.
+An 82 × 96 tile with a 56 icon or thumbnail above and a single-line centred Footnote label below; uses a state plate on hover and can be dragged out; empty containers use the add tile's dashed frame.
 
 ---
 
@@ -346,13 +364,15 @@ An 82 × 96 tile with a 64 icon or thumbnail (radius 8) above and a single-line 
 | Avatar | `Avatar` | — |
 | Swatch | — | `SwatchButtonStyle` |
 | Add tile | `AddTile` | — |
-| Disclosure | — | `DisclosureAnimator` |
+| Disclosure | `Sidebar::StepLayout` (sections) | `DisclosureAnimator` |
 | Activity indicator | `Activity`, `ActivityLabel` | `ActivityRingStyle` |
 | Empty state | `EmptyState` | `EmptyTitleStyle`, `EmptyNoteStyle` |
 | Banner | — (native uses inline notices) | `BannerBar` |
 | Dialog | — | `AtriumDialogStyle`, `G3ContentDialogTemplate` |
-| Splitter | Pending | Pending |
-| Shelf tile | Pending | Pending |
+| Splitter | `Sidebar::PaintSplitters` (used by Sidebar only) | the preview in `MainWindow.SidebarScene.cs` |
+| Shelf tile | `Sidebar::PaintShelfTile` (used by Sidebar only) | the preview in `MainWindow.SidebarScene.cs` |
+| Playback marks | `PaintMediaMark` (`now_playing_card.h`) | — |
+| List changes | `sidebar_motion.cpp` | — |
 
 Previews in Settings that mirror native surfaces (Start menu, Launchpad, Spotlight, Sidebar, control centre, Now Playing, calendar, Stage Manager) use `SceneKit` (`settings/Atrium.Settings/SceneKit.cs`), which maps one-to-one with `kit::` and draws colours from the same ink table (`PanelInk`).
 

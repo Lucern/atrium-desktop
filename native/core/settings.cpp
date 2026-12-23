@@ -337,6 +337,21 @@ void ReadExtrasSettingsJson(const json::JsonObject& o, Settings& s)
     str(L"nowPlayingRhythm", s.nowPlayingRhythm);
     str(L"nowPlayingAppMode", s.nowPlayingAppMode);
     ReadStringArrayJson(o, L"nowPlayingApps", s.nowPlayingApps);
+    str(L"nowPlayingLyrics", s.nowPlayingLyrics);
+    flag(L"desktopLyrics", s.desktopLyrics);
+    flag(L"desktopLyricsLocked", s.desktopLyricsLocked);
+    flag(L"desktopLyricsTranslation", s.desktopLyricsTranslation);
+    str(L"desktopLyricsSize", s.desktopLyricsSize);
+    str(L"desktopLyricsStyle", s.desktopLyricsStyle);
+    str(L"desktopLyricsFont", s.desktopLyricsFont);
+    flag(L"desktopLyricsImmersive", s.desktopLyricsImmersive);
+    str(L"desktopLyricsDisplay", s.desktopLyricsDisplay);
+    const auto place = [&](const wchar_t* k, int& v) {
+        if (o.HasKey(k) && o.GetNamedValue(k).ValueType() == json::JsonValueType::Number)
+            v = int(std::clamp(o.GetNamedNumber(k), 0.0, 1000.0));
+    };
+    place(L"desktopLyricsX", s.desktopLyricsX);
+    place(L"desktopLyricsY", s.desktopLyricsY);
     flag(L"showFolderStacks", s.showFolderStacks);
     str(L"folderStackLayout", s.folderStackLayout);
     if (o.HasKey(L"folderStackMax") && o.GetNamedValue(L"folderStackMax").ValueType() == json::JsonValueType::Number) {
@@ -511,6 +526,17 @@ void WriteExtrasJson(const json::JsonObject& o, const Settings& s)
     str(L"nowPlayingRhythm", s.nowPlayingRhythm);
     str(L"nowPlayingAppMode", s.nowPlayingAppMode);
     WriteStringArrayJson(o, L"nowPlayingApps", s.nowPlayingApps);
+    str(L"nowPlayingLyrics", s.nowPlayingLyrics);
+    flag(L"desktopLyrics", s.desktopLyrics);
+    flag(L"desktopLyricsLocked", s.desktopLyricsLocked);
+    flag(L"desktopLyricsTranslation", s.desktopLyricsTranslation);
+    str(L"desktopLyricsSize", s.desktopLyricsSize);
+    str(L"desktopLyricsStyle", s.desktopLyricsStyle);
+    str(L"desktopLyricsFont", s.desktopLyricsFont);
+    flag(L"desktopLyricsImmersive", s.desktopLyricsImmersive);
+    str(L"desktopLyricsDisplay", s.desktopLyricsDisplay);
+    o.SetNamedValue(L"desktopLyricsX", json::JsonValue::CreateNumberValue(s.desktopLyricsX));
+    o.SetNamedValue(L"desktopLyricsY", json::JsonValue::CreateNumberValue(s.desktopLyricsY));
     flag(L"showFolderStacks", s.showFolderStacks);
     str(L"folderStackLayout", s.folderStackLayout);
     o.SetNamedValue(L"folderStackMax", json::JsonValue::CreateNumberValue(s.folderStackMax));
@@ -759,6 +785,26 @@ void NormalizeWidgetSettings(Settings& s)
         s.widgetLocationMode = L"auto";
 }
 
+void NormalizeNowPlaying(Settings& s)
+{
+    if (s.nowPlayingMotion != L"off" && s.nowPlayingMotion != L"subtle" && s.nowPlayingMotion != L"vivid")
+        s.nowPlayingMotion = L"normal";
+    if (s.nowPlayingRhythm != L"loop")
+        s.nowPlayingRhythm = L"live";
+    if (s.nowPlayingAppMode != L"allow" && s.nowPlayingAppMode != L"block")
+        s.nowPlayingAppMode = L"all";
+    if (s.nowPlayingLyrics != L"atrium")
+        s.nowPlayingLyrics = L"player";
+    if (s.desktopLyricsSize != L"small" && s.desktopLyricsSize != L"large")
+        s.desktopLyricsSize = L"medium";
+    if (s.desktopLyricsStyle != L"skyline")
+        s.desktopLyricsStyle = L"flow";
+    if (s.desktopLyricsFont != L"serif")
+        s.desktopLyricsFont = L"sans";
+    s.desktopLyricsX = std::clamp(s.desktopLyricsX, 0, 1000);
+    s.desktopLyricsY = std::clamp(s.desktopLyricsY, 0, 1000);
+}
+
 } // namespace
 
 Material Settings::MaterialFor(MaterialSurface surface) const
@@ -830,14 +876,9 @@ void Settings::Clamp()
     NormalizeWidgetSettings(*this);
     if (genieSpeed != L"fastest" && genieSpeed != L"fast" && genieSpeed != L"slow")
         genieSpeed = L"normal";
-    if (nowPlayingMotion != L"off" && nowPlayingMotion != L"subtle" && nowPlayingMotion != L"vivid")
-        nowPlayingMotion = L"normal";
     NormalizeLaunchers(*this);
     NormalizeIconPack(*this);
-    if (nowPlayingRhythm != L"loop")
-        nowPlayingRhythm = L"live";
-    if (nowPlayingAppMode != L"allow" && nowPlayingAppMode != L"block")
-        nowPlayingAppMode = L"all";
+    NormalizeNowPlaying(*this);
     if (folderStackLayout != L"column")
         folderStackLayout = L"fan";
     folderStackMax = std::clamp(folderStackMax, 4, 24);

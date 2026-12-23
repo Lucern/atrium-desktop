@@ -380,6 +380,12 @@ const NeteaseQueueCache& Queue()
 
 int64_t NeteaseTrackLengthUs(const std::wstring& title, const std::wstring& artist) { return Queue().FindLengthUs(title, artist); }
 
+std::wstring NeteaseTrackId(const std::wstring& title, const std::wstring& artist)
+{
+    const NeteaseQueuedTrack* track = Queue().Find(title, artist);
+    return track ? track->id : std::wstring();
+}
+
 std::optional<bool> NeteaseLikes::Liked(const std::wstring& title, const std::wstring& artist)
 {
     const std::wstring path = PlayerPath(L"Library\\webdb.dat");

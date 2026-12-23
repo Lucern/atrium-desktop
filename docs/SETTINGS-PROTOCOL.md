@@ -59,7 +59,7 @@
 | `menuBarAppsRunningOnly` | bool | | false | 菜单栏应用只在运行时显示：开着时，只有当前存在实时托盘图标的应用才实际显示，应用退出后隐藏，重新运行并出现托盘图标后按原顺序恢复；关着时（默认，兼容旧行为），固定的应用始终显示，未运行的应用显示自己的图标并作为快捷入口 |
 | `menuBarStyle` | string | `light` / `dark` / `transparent` / `system` | `light` | 菜单栏的样子：浅色、深色（系统亚克力模糊加对应底色）、透明（无底色，白字带光晕）、跟随系统（按 Windows 的深浅色模式在浅色和深色之间切换，系统切换时随之变化）；文字和系统控件随样式调整。其他值视为 `light` |
 | `menuBarMonochrome` | bool | true / false | `true` | 菜单栏右侧的固定应用和托盘图标使用单色。关闭后保留原色，纯黑或纯白的图标仍随背景调整明暗。 |
-| `menuBarItems` | string[] | `atrium` / `settings` / `files` / `sysmon` / `netspeed` / `tray` / `ime` / `weather` / `bluetooth` / `battery` / `network` / `spotlight` / `control` / `nowplaying` / `clock` | 除 `sysmon` / `netspeed` 外全部 | 菜单栏显示的项目：左侧的 Atrium（点击打开设置中心）、设置（Windows 设置）、文件（文件资源管理器），右侧的系统监控（可选，默认关闭：`sysmon` 显示 CPU/GPU/内存占用，`netspeed` 复用桌面小组件 `NetworkMonitor` 接口显示实时上传/下载网速）、托盘（点击打开与任务栏相同的托盘面板）、输入法、天气（图标和气温，点击打开 Windows 天气）、蓝牙、电池（只显示，不响应点击）、网络、聚焦搜索（放大镜，点击打开聚焦搜索）、控制中心、正在播放（与任务栏相同的五条律动条，只在有播放会话时出现，遵循 `nowPlayingShowPaused` 等筛选；点击打开正在播放卡片）、日期时间；按这里列出的固定顺序排列（与任务栏上对应入口的先后一致），未知项和重复项丢弃。天气、蓝牙、电池、网络始终在列（读入时补上），设置中心不再提供它们的开关；其余右侧项目的开关在各自功能页的“在菜单栏显示”（`sysmon` 与 `netspeed` 在菜单栏页右侧栏的“系统监控”分组）。电池只在有电池时显示（菜单栏在图标左边带百分比），蓝牙只在有蓝牙适配器时显示 |
+| `menuBarItems` | string[] | `atrium` / `settings` / `files` / `lyrics` / `sysmon` / `netspeed` / `tray` / `ime` / `weather` / `bluetooth` / `battery` / `network` / `spotlight` / `control` / `nowplaying` / `clock` | 除 `lyrics` / `sysmon` / `netspeed` 外全部 | 菜单栏显示的项目：左侧的 Atrium（点击打开设置中心）、设置（Windows 设置）、文件（文件资源管理器），歌词（`lyrics`，可选，默认关闭：正在播放的歌词逐字点亮，指针停在上面时换成上一首、播放 / 暂停、下一首；会把歌名与歌手发给网易云音乐、酷狗与 LRCLIB 查找歌词），右侧的系统监控（可选，默认关闭：`sysmon` 显示 CPU/GPU/内存占用，`netspeed` 复用桌面小组件 `NetworkMonitor` 接口显示实时上传/下载网速）、托盘（点击打开与任务栏相同的托盘面板）、输入法、天气（图标和气温，点击打开 Windows 天气）、蓝牙、电池（只显示，不响应点击）、网络、聚焦搜索（放大镜，点击打开聚焦搜索）、控制中心、正在播放（与任务栏相同的五条律动条，只在有播放会话时出现，遵循 `nowPlayingShowPaused` 等筛选；点击打开正在播放卡片）、日期时间；按这里列出的固定顺序排列（与任务栏上对应入口的先后一致），未知项和重复项丢弃。天气、蓝牙、电池、网络始终在列（读入时补上），设置中心不再提供它们的开关；其余右侧项目的开关在各自功能页的“在菜单栏显示”（`sysmon` 与 `netspeed` 在菜单栏页右侧栏的“系统监控”分组）。电池只在有电池时显示（菜单栏在图标左边带百分比），蓝牙只在有蓝牙适配器时显示 |
 | `controlRows` | string[] | 每行 `格局:模块,模块,…`；格局 `wide`（一块整行宽磁贴）/ `pair`（两块磁贴）/ `left`（磁贴在左、两个圆形按钮）/ `right`（两个圆形按钮、磁贴在右）/ `four`（四个圆形按钮）；模块 `stage` / `energysaver` / `darkmode` / `hotspot` / `dnd` / `airplane` / `hideicons` / `vpn` / `studio` / `screenshot` / `record` / `livecaptions` / `calculator` / `settings`，空着的格子写空 | `["wide:stage"]` | 控制中心的可选模块，排在投屏下面、亮度上面，一行四格，最多 8 行。放在圆形格子里的模块显示为只有图标的圆形按钮，放在磁贴格子里的显示为磁贴（图标、名称和状态）。台前调度、节电模式、深色模式、移动热点、勿扰模式、飞行模式、隐藏桌面图标是开关；VPN 打开控制中心自己的 VPN 页，列出系统的 VPN 连接，可以就地连接或断开；`studio` 打开工作室效果页，截屏、录屏（截图工具）、实时字幕、计算器、设置（Windows 设置）是按下即打开的动作。格子没填满的行绘制时收拢：剩一个是整行宽磁贴，两个是两块磁贴，三个是一块磁贴加两个圆形按钮，全空的行不画。未知格局的行丢弃，多出的格子截掉、缺的补空；未知模块和已出现过的模块（每个模块只能出现一次）置空；旧的 `nightlight` 读作 `darkmode`。没有此键但有旧的 `controlModules`（模块列表）时，按两个一行读成 `pair`，单出来的一个读成 `wide`。Wi-Fi、蓝牙、电池、投屏、亮度和声音固定显示，不在此列 |
 | `controlButtonSize` | number | 56–70 | 60 | 控制中心圆形按钮的直径（DIP，整数，超出范围截断）；所在的行高 70，圆形按钮在格子里水平、垂直都居中 |
 | `iconSize` | number | 16–64 DIP | 30 | 任务栏图标边长 |
@@ -100,6 +100,17 @@
 | `nowPlayingRhythm` | string | `live` / `loop` | `live` | 五根竖杠跟随播放器的实际音量律动，或播放固定的律动动画 |
 | `nowPlayingAppMode` | string | `all` / `allow` / `block` | `all` | 正在播放媒体会话的应用过滤模式：全部、仅允许列表、排除列表 |
 | `nowPlayingApps` | string[] | 最多 64 项 | `[]` | 正在播放过滤列表（AUMID 或可执行文件名），每项去除首尾空白并丢弃空项 |
+| `nowPlayingLyrics` | string | `player` / `atrium` | `player` | 正在播放卡片的歌词按钮：开关播放器自己的桌面歌词，或 Atrium 的桌面歌词。以下 `desktopLyrics*` 只在 `atrium` 时生效；歌词按歌名与歌手向网易云音乐、酷狗与 LRCLIB 查找 |
+| `desktopLyrics` | bool | | true | 显示 Atrium 歌词；歌词按钮改的就是它 |
+| `desktopLyricsLocked` | bool | | true | 锁定位置，点击穿过歌词；关闭后可以拖动 |
+| `desktopLyricsTranslation` | bool | | true | 有翻译时显示翻译 |
+| `desktopLyricsSize` | string | `small` / `medium` / `large` | `medium` | 文字大小 |
+| `desktopLyricsStyle` | string | `flow` / `skyline` | `flow` | 歌词效果：流光或天际屏 |
+| `desktopLyricsFont` | string | `sans` / `serif` | `sans` | 黑体或衬线 |
+| `desktopLyricsImmersive` | bool | | false | 沉浸模式：播放音乐时歌词占据屏幕底部整条，任务栏让开，底边的灯光随声音变化；此时忽略位置与锁定 |
+| `desktopLyricsX` | number | 0–1000 | 500 | 歌词在屏幕可用范围内的横向位置，千分比；拖动时由 Core 写入 |
+| `desktopLyricsY` | number | 0–1000 | 940 | 纵向位置，千分比 |
+| `desktopLyricsDisplay` | string | 显示器设备接口 ID，或空字符串 | `""` | 歌词所在的屏幕；空值或屏幕不在时用系统主屏 |
 | `showFolderStacks` | bool | | false | 托盘左侧的文件夹叠放入口 |
 | `folderStackLayout` | string | `fan` / `column` | `fan` | 文件夹叠放的展开样式：扇形（`fan`）或列表（`column`） |
 | `folderStackMax` | number | 4–24 | 8 | 文件夹叠放一次最多显示的项目数量（整数，超出范围截断） |

@@ -100,6 +100,8 @@ add_library(atrium_core_lib STATIC
     shell/audio_devices.cpp
     shell/taskbar_audio.cpp
     shell/audio_meter.cpp
+    shell/music_pulse.cpp
+    shell/lyrics.cpp
     shell/media_app.cpp
     shell/media_players.cpp
     shell/media_session.cpp
@@ -167,11 +169,15 @@ add_library(atrium_core_lib STATIC
     ui/launchpad_categories_ui.cpp
     ui/launchpad_input.cpp
     ui/launchpad_drag.cpp
+    ui/desktop_lyrics.cpp
+    ui/immersive_light.cpp
+    ui/lyric_stage.cpp
     ui/now_playing_card.cpp
     ui/sidebar.cpp
     ui/sidebar_input.cpp
     ui/sidebar_items.cpp
     ui/sidebar_model.cpp
+    ui/sidebar_motion.cpp
     ui/sidebar_paint.cpp
     ui/spotlight.cpp
     ui/spotlight_input.cpp
@@ -247,7 +253,8 @@ add_executable(atrium_core WIN32 main.cpp app_launch.cpp app_runtime.cpp app_bar
 # build/win-x64/<Config>/Atrium.exe
 set_target_properties(atrium_core PROPERTIES OUTPUT_NAME "Atrium" RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR})
 # The interface face (D40) next to the exe, as in the package.
-set(ui_fonts MiSans-Medium.otf MiSans-Demibold.otf MiSans-Semibold.otf)
+set(ui_fonts MiSans-Medium.otf MiSans-Demibold.otf MiSans-Semibold.otf EBGaramond.ttf EBGaramond-OFL.txt
+    NotoSerifSC-SemiBold.otf NotoSerifSC-OFL.txt)
 list(TRANSFORM ui_fonts PREPEND ${CMAKE_CURRENT_SOURCE_DIR}/../../assets/fonts/)
 add_custom_command(TARGET atrium_core POST_BUILD
     COMMAND ${CMAKE_COMMAND} -E make_directory $<TARGET_FILE_DIR:atrium_core>/Fonts

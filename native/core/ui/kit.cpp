@@ -63,7 +63,9 @@ IconSize IconFor(float diameter) { return diameter >= design::kControlIconButton
 
 float States::Step(Canvas& c, Eased& e, bool on, float rateIn, float rateOut)
 {
-    const double dt = e.lastMs > 0 ? std::clamp(c.now - e.lastMs, 0.0, 100.0) : 0;
+    // At rest since the surface last painted: the change starts with this frame, not back then.
+    const bool rested = e.value == 0 || e.value == 1;
+    const double dt = e.lastMs > 0 ? std::clamp(c.now - e.lastMs, 0.0, rested ? 1000.0 / 60 : 100.0) : 0;
     e.lastMs = c.now;
     const float target = on ? 1.f : 0.f;
     e.value = motion::Approach(e.value, target, dt, on ? rateIn : rateOut);

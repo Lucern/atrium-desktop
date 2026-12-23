@@ -7,6 +7,7 @@
 #include "render/ui_font.h"
 #include "render/wifi_glyph.h"
 #include "shell/tray_model.h"
+#include "ui/now_playing_card.h"
 #include "ui/popup_theme.h"
 #include "ui/widget_faces.h"
 
@@ -393,6 +394,23 @@ void MenuBar::LayoutTitles(float& x)
     titleCount_ = items_.size();
 }
 
+// The song's words in the room between, from the titles on, as wide as the line sung and never
+// narrower than the player's keys. With the pointer there it keeps its width, and its place
+// between two songs.
+void MenuBar::LayoutLyrics(float x, float r)
+{
+    lyricRoom_ = std::min(r - x - 2 * kPad, kLyricMax);
+    if (!Shows(L"lyrics") || (!lyrics_.Current() && !lyricHeld_) || lyricRoom_ < kLyricMin)
+        return;
+    const float line = lyrics_.Current() ? lyrics_.Width(lyricMs_, scale_) : 0;
+    lyricLong_ = line >= lyricRoom_ - 0.5f;
+    if (!lyricHeld_)
+        lyricWidth_ = std::max(line, 3 * kKeyStep - 2 * kPad);
+    const float width = std::min(lyricWidth_, lyricRoom_);
+    items_.insert(items_.begin() + ptrdiff_t(titleCount_), {L"#lyrics", x, x + width + 2 * kPad, width});
+    ++titleCount_;
+}
+
 void MenuBar::LayoutStatusEntries(float& r)
 {
     if (Shows(L"clock")) { // measured with zeros: the minutes' digits never move the row
@@ -487,6 +505,7 @@ void MenuBar::Layout()
     float r = w - kEdge;
     LayoutStatusEntries(r);
     LayoutKeptApps(r);
+    LayoutLyrics(x, r);
 
     hover_ = FindItemIndex(hoverKey);
     pressed_ = FindItemIndex(pressedKey);
@@ -633,6 +652,14 @@ void MenuBar::Paint(Canvas& c)
         surface_.Move(frame.windowRect, true);
 
     c.halo = transparent;
+    StepMediaKeys(c);
+    if (lyrics_.Current() && Shows(L"lyrics")) {
+        lyricMs_ = lyricClock_.PositionMs(c.now);
+        if (const size_t line = lyrics_.LineAt(lyricMs_); line != lyricLine_) { // another line: the entry takes its width
+            lyricLine_ = line;
+            Layout();
+        }
+    }
     if (musicShown_ && musicFeed_ && Shows(L"nowplaying")) { // the bars move while the music plays
         const double dt = musicMs_ > 0 ? c.now - musicMs_ : 0;
         musicMs_ = c.now;
@@ -765,6 +792,10 @@ void MenuBar::PaintGroup(Canvas& c, const InkField& field, size_t begin, size_t 
             D2D1_COLOR_F edge = c.theme.text;
             edge.a *= 0.20f;
             c.Stroke(hole, design::kRadiusXs, edge, 1);
+            continue;
+        }
+        if (it.key == L"#lyrics") { // its keys have their own plates
+            PaintEntry(c, drawn, c.theme.text);
             continue;
         }
         const kit::State st = states_.Of(c, it.key, int(i) == hover_, int(i) == pressed_);
@@ -902,6 +933,95 @@ void MenuBar::PaintSysMon(Canvas& c, const Item& it, D2D1_COLOR_F ink)
     metric(L"RAM", sysMon_.ram);
 }
 
+// What is sung in the bar's ink, the rest in its grey; a line longer than the room scrolls under soft ends.
+void MenuBar::PaintLyrics(Canvas& c, const Item& it, D2D1_COLOR_F ink)
+{
+    // The words dissolve before the keys are quite there, and the other way round.
+    const auto ease = [](float t) {
+        t = std::clamp(t, 0.f, 1.f);
+        return t * t * (3 - 2 * t);
+    };
+    const float gone = ease(keys_ / 0.7f), shown = ease((keys_ - 0.3f) / 0.7f);
+    if (shown > 0)
+        PaintMediaKeys(c, it, shown);
+    if (gone >= 1 || !lyrics_.Current())
+        return;
+    ink.a *= 1 - gone;
+    const float left = it.left + kPad, right = left + lyricRoom_;
+    ink.a *= slide_.value;
+    LyricInk colors{.colors = {ink, ink, ink}};
+    colors.shadow = Look() == MenuBarStyle::Transparent ? 0.3f * (1 - c.inkDark) * (1 - gone) : 0;
+    colors.blur = 2.5f * gone;
+    const float all = lyricRoom_ + kPad, soft = kPad / all;
+    const D2D1_GRADIENT_STOP ends[] = {
+        {0, D2D1::ColorF(0, 0, 0, 0)}, {soft, D2D1::ColorF(0, 0, 0, 1)}, {1 - 2 * soft, D2D1::ColorF(0, 0, 0, 1)}, {1, D2D1::ColorF(0, 0, 0, 0)}};
+    if (lyricLong_)
+        c.BeginFade(D2D1::Point2F(left - kPad, 0), D2D1::Point2F(right, 0), ends, D2D1::RectF(left - kPad, 0, right, kHeight));
+    const double next = lyrics_.Paint(c, left, lyricLong_ ? right - 2 * kPad : right, kMid, lyricMs_, lyricClock_.Playing(), colors);
+    if (lyricLong_)
+        c.EndFade();
+    if (next == 0)
+        c.Continue();
+    else if (next > 0)
+        SetTimer(surface_.Hwnd(), kLyricTimer, UINT(std::min(next, 60000.0)), nullptr);
+}
+
+// The pointer at rest on the lyrics brings the keys, once it has left the words come back.
+void MenuBar::StepMediaKeys(Canvas& c)
+{
+    const bool hover = hover_ >= 0 && items_[size_t(hover_)].key == L"#lyrics";
+    if (hover != lyricHover_) {
+        lyricHover_ = hover;
+        lyricHoverMs_ = keysMs_ = c.now;
+    }
+    const float to = hover && c.now - lyricHoverMs_ >= kKeyDwellMs ? 1.f : 0.f;
+    const float step = MenuBarAnimationsEnabled() ? float((c.now - keysMs_) / kKeyFadeMs) : 1.f;
+    keys_ = to > keys_ ? std::min(to, keys_ + step) : std::max(to, keys_ - step);
+    keysMs_ = c.now;
+    if (keys_ != (hover ? 1.f : 0.f))
+        c.Continue();
+    const bool held = hover || keys_ > 0;
+    if (held == lyricHeld_)
+        return;
+    lyricHeld_ = held;
+    if (!held)
+        Layout();
+}
+
+int MenuBar::MediaKeyAt(float x) const
+{
+    const int i = FindItemIndex(L"#lyrics");
+    if (i < 0 || keys_ < 0.5f)
+        return -1;
+    const Item& it = items_[size_t(i)];
+    const int key = int(std::floor((x - (it.left + it.right) / 2) / kKeyStep + 1.5f));
+    return key >= 0 && key < 3 && MediaKeyWorks(key) ? key : -1;
+}
+
+// Previous, play or pause, next: the card's marks at the bar's size, in the middle of the entry.
+void MenuBar::PaintMediaKeys(Canvas& c, const Item& it, float shown)
+{
+    constexpr float kMark = 0.62f; // of the card's
+    const float inset = std::floor(kPlateInset * c.scale) / c.scale;
+    const int under = lyricHover_ ? MediaKeyAt(pointerX_) : -1;
+    for (int key = 0; key < 3; ++key) {
+        const float cx = (it.left + it.right) / 2 + float(key - 1) * kKeyStep;
+        kit::State s = states_.Of(c, L"#lyrics:" + std::to_wstring(key), key == under, key == under && pressed_ == hover_ && key == mediaKeyDown_);
+        s.disabled = !MediaKeyWorks(key);
+        c.BeginGroup(shown * slide_.value, 0.9f + 0.1f * shown, cx, kMid);
+        const D2D1_RECT_F plate = D2D1::RectF(cx - kKeyStep / 2, inset, cx + kKeyStep / 2, kHeight - inset);
+        c.Fill(plate, design::kRadiusXs, kit::Plate(c.theme, s));
+        D2D1_COLOR_F ink = s.disabled ? c.theme.faint : c.theme.text;
+        const float opacity = std::exchange(ink.a, 1.f); // over the whole mark: its shapes overlap
+        c.BeginGroup(opacity, kMark * kit::PressScale(s.press), cx, kMid);
+        c.BeginInkArea(plate);
+        PaintMediaMark(c, D2D1::Point2F(cx, kMid), key == 1, lyricClock_.Playing(), key - 1, ink);
+        c.EndInkArea();
+        c.EndGroup();
+        c.EndGroup();
+    }
+}
+
 void MenuBar::PaintEntry(Canvas& c, const Item& it, D2D1_COLOR_F ink)
 {
     const float cx = (it.left + it.right) / 2, left = it.left + kPad, right = it.right - kPad;
@@ -917,6 +1037,8 @@ void MenuBar::PaintEntry(Canvas& c, const Item& it, D2D1_COLOR_F ink)
         text(Tr(L"Settings"), left, it.text, ink);
     else if (it.key == L"#files")
         text(Tr(L"Files"), left, it.text, ink);
+    else if (it.key == L"#lyrics")
+        PaintLyrics(c, it, ink);
     else if (it.key == L"#clock")
         text(clock_, left, it.text, ink);
     else if (it.key == L"#ime")
@@ -1077,6 +1199,19 @@ void MenuBar::SetMusic(std::shared_ptr<MusicFeed> feed, bool shown, std::wstring
     surface_.Invalidate();
 }
 
+void MenuBar::SetLyrics(std::shared_ptr<const Lyrics> lyrics, const MediaSnapshot& media)
+{
+    media_ = media;
+    lyricClock_.Set(media.timeline);
+    const bool other = lyrics != lyrics_.Current();
+    lyrics_.SetLyrics(std::move(lyrics));
+    if (!on_ || !Shows(L"lyrics"))
+        return;
+    if (other)
+        Layout();
+    surface_.Invalidate();
+}
+
 void MenuBar::WakeMusic()
 {
     if (on_ && musicShown_ && Shows(L"nowplaying"))
@@ -1141,6 +1276,12 @@ void MenuBar::PressApp(size_t slot, RECT anchor)
 }
 
 // A right-hand entry: its panel opens below it.
+void MenuBar::PressMediaKey()
+{
+    if (const int at = MediaKeyAt(pressX_); at >= 0 && at == mediaKeyDown_)
+        onMediaKey(at == 0 ? MediaCommand::Previous : at == 1 ? MediaCommand::PlayPause : MediaCommand::Next);
+}
+
 void MenuBar::Press(int index)
 {
     if (index < 0 || size_t(index) >= items_.size())
@@ -1167,6 +1308,8 @@ void MenuBar::Press(int index)
         onTray(anchor, rect_);
     else if (key == L"#nowplaying" && onNowPlaying)
         onNowPlaying(anchor, rect_);
+    else if (key == L"#lyrics")
+        PressMediaKey();
     else if (key == L"#spotlight" && onSpotlight)
         onSpotlight();
     else if (key == L"#weather" && onWeather)

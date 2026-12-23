@@ -73,6 +73,17 @@ internal sealed partial class BarSettings
             ["nowPlayingMotion"] = NowPlayingMotion,
             ["nowPlayingRhythm"] = NowPlayingRhythm,
             ["nowPlayingAppMode"] = NowPlayingAppMode,
+            ["nowPlayingLyrics"] = NowPlayingLyrics,
+            ["desktopLyrics"] = DesktopLyrics,
+            ["desktopLyricsLocked"] = DesktopLyricsLocked,
+            ["desktopLyricsTranslation"] = DesktopLyricsTranslation,
+            ["desktopLyricsSize"] = DesktopLyricsSize,
+            ["desktopLyricsStyle"] = DesktopLyricsStyle,
+            ["desktopLyricsFont"] = DesktopLyricsFont,
+            ["desktopLyricsImmersive"] = DesktopLyricsImmersive,
+            ["desktopLyricsX"] = DesktopLyricsX,
+            ["desktopLyricsY"] = DesktopLyricsY,
+            ["desktopLyricsDisplay"] = DesktopLyricsDisplay,
             ["showFolderStacks"] = ShowFolderStacks,
             ["folderStackLayout"] = FolderStackLayout,
             ["folderStackMax"] = (double)FolderStackMax, // as the other numbers: read back as a double in memory too
@@ -601,6 +612,19 @@ internal sealed partial class BarSettings
         string appMode = Str("nowPlayingAppMode", f.NowPlayingAppMode);
         s.NowPlayingAppMode = appMode is "allow" or "block" ? appMode : "all";
         s.NowPlayingApps = ReadStringArray(o, "nowPlayingApps", f.NowPlayingApps, 64);
+        s.NowPlayingLyrics = Str("nowPlayingLyrics", f.NowPlayingLyrics) == "atrium" ? "atrium" : "player";
+        s.DesktopLyrics = Flag("desktopLyrics", f.DesktopLyrics);
+        s.DesktopLyricsLocked = Flag("desktopLyricsLocked", f.DesktopLyricsLocked);
+        s.DesktopLyricsTranslation = Flag("desktopLyricsTranslation", f.DesktopLyricsTranslation);
+        s.DesktopLyricsSize = Str("desktopLyricsSize", f.DesktopLyricsSize) switch { "small" => "small", "large" => "large", _ => "medium" };
+        s.DesktopLyricsStyle = Str("desktopLyricsStyle", f.DesktopLyricsStyle) == "skyline" ? "skyline" : "flow";
+        s.DesktopLyricsFont = Str("desktopLyricsFont", f.DesktopLyricsFont) == "serif" ? "serif" : "sans";
+        s.DesktopLyricsImmersive = Flag("desktopLyricsImmersive", f.DesktopLyricsImmersive);
+        s.DesktopLyricsDisplay = Str("desktopLyricsDisplay", f.DesktopLyricsDisplay);
+        int Place(string key, int fallback) =>
+            o?[key] is JsonValue v && v.TryGetValue(out double at) && double.IsFinite(at) ? (int)Math.Clamp(at, 0, 1000) : fallback;
+        s.DesktopLyricsX = Place("desktopLyricsX", f.DesktopLyricsX);
+        s.DesktopLyricsY = Place("desktopLyricsY", f.DesktopLyricsY);
         s.ShowFolderStacks = Flag("showFolderStacks", f.ShowFolderStacks);
         string stackLayout = Str("folderStackLayout", f.FolderStackLayout);
         s.FolderStackLayout = stackLayout == "column" ? "column" : "fan";

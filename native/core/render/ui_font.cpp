@@ -52,6 +52,11 @@ const Face& TheFace()
                 return;
             }
         }
+        for (const wchar_t* name : {L"EBGaramond.ttf", L"NotoSerifSC-SemiBold.otf"}) { // the lyrics' serif
+            winrt::com_ptr<IDWriteFontFile> file;
+            if (SUCCEEDED(dw->CreateFontFileReference((dir + name).c_str(), nullptr, file.put())))
+                builder->AddFontFile(file.get());
+        }
         winrt::com_ptr<IDWriteFontSet> set;
         winrt::com_ptr<IDWriteFontCollection1> collection;
         if (FAILED(builder->CreateFontSet(set.put())) || FAILED(dw->CreateFontCollectionFromFontSet(set.get(), collection.put())))
@@ -90,6 +95,33 @@ HRESULT UiTextFormat(IDWriteFactory* dw, float px, DWRITE_FONT_WEIGHT weight, ID
                            weight <= DWRITE_FONT_WEIGHT_MEDIUM ? DWRITE_FONT_WEIGHT(450) :
                                                                  DWRITE_FONT_WEIGHT(520);
     return dw->CreateTextFormat(L"MiSans", face.collection.get(), w, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, px, L"zh-cn", out);
+}
+
+HRESULT SerifTextFormat(IDWriteFactory* dw, float px, IDWriteTextFormat** out)
+{
+    // Garamond is small for its size; the Chinese beside it is not.
+    constexpr float kLatin = 1.1f, kCjk = 0.96f / kLatin;
+    UINT32 index = 0;
+    BOOL exists = FALSE;
+    const Face& face = TheFace();
+    if (face.collection)
+        face.collection->FindFamilyName(L"EB Garamond", &index, &exists);
+    const HRESULT hr = dw->CreateTextFormat(exists ? L"EB Garamond" : L"Georgia", exists ? face.collection.get() : nullptr, DWRITE_FONT_WEIGHT_SEMI_BOLD,
+                                            DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, px * kLatin, L"zh-cn", out);
+    if (FAILED(hr))
+        return hr;
+    static constexpr DWRITE_UNICODE_RANGE kRanges[] = {{0x2E80, 0x9FFF}, {0xF900, 0xFAFF}, {0xFF00, 0xFFEF}, {0x20000, 0x323AF}};
+    const wchar_t* faces[] = {L"Noto Serif SC"};
+    winrt::com_ptr<IDWriteFactory2> factory;
+    winrt::com_ptr<IDWriteTextFormat1> format;
+    winrt::com_ptr<IDWriteFontFallbackBuilder> builder;
+    winrt::com_ptr<IDWriteFontFallback> system, fallback;
+    if (SUCCEEDED(dw->QueryInterface(factory.put())) && SUCCEEDED((*out)->QueryInterface(format.put())) &&
+        SUCCEEDED(factory->CreateFontFallbackBuilder(builder.put())) && SUCCEEDED(factory->GetSystemFontFallback(system.put())) &&
+        SUCCEEDED(builder->AddMapping(kRanges, UINT32(std::size(kRanges)), faces, UINT32(std::size(faces)), face.collection.get(), nullptr, nullptr, kCjk)) &&
+        SUCCEEDED(builder->AddMappings(system.get())) && SUCCEEDED(builder->CreateFontFallback(fallback.put())))
+        format->SetFontFallback(fallback.get());
+    return S_OK;
 }
 
 HRESULT UiTextLayout(IDWriteFactory* dw, const std::wstring& s, IDWriteTextFormat* f, float width, float height, IDWriteTextLayout** out)

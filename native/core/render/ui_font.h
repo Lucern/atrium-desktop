@@ -17,6 +17,10 @@ namespace atrium {
 // A text format in the interface face at `px`, for one of the usual weights.
 HRESULT UiTextFormat(IDWriteFactory* dw, float px, DWRITE_FONT_WEIGHT weight, IDWriteTextFormat** out);
 
+// The lyrics' serif at `px`, semibold: EB Garamond, with Noto Serif SC for Chinese and Japanese, both shipped
+// beside MiSans.
+HRESULT SerifTextFormat(IDWriteFactory* dw, float px, IDWriteTextFormat** out);
+
 // A layout of `s` in `f`, its digits tabular.
 HRESULT UiTextLayout(IDWriteFactory* dw, const std::wstring& s, IDWriteTextFormat* f, float width, float height, IDWriteTextLayout** out);
 

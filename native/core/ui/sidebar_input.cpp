@@ -106,36 +106,52 @@ D2D1_RECT_F Sidebar::ItemRect(const Hit& item) const
 // Where the item's action buttons line up: the right end of a card's meta line or of a row; a tile's corner.
 void Sidebar::ActionAnchor(const Hit& item, float& right, float& midY) const
 {
-    const D2D1_RECT_F r = ItemRect(item);
-    switch (static_cast<sidebar::Section>(item.sec)) {
+    const auto sec = static_cast<sidebar::Section>(item.sec);
+    const float contentH = sec == sidebar::Section::Clipboard ? clipCards_[static_cast<size_t>(item.index)].contentH : 0;
+    const D2D1_POINT_2F at = ActionAnchorIn(sec, ItemRect(item), contentH);
+    right = at.x;
+    midY = at.y;
+}
+
+D2D1_POINT_2F Sidebar::ActionAnchorIn(sidebar::Section sec, const D2D1_RECT_F& r, float contentH)
+{
+    switch (sec) {
     case sidebar::Section::Clipboard:
-        right = r.right - sidebar::kCardPad;
-        midY = r.top + sidebar::kCardPad + clipCards_[static_cast<size_t>(item.index)].contentH + design::kSpaceS + design::kTypeFootnoteLine * 0.5f;
-        break;
-    case sidebar::Section::Recent:
-        right = r.right - design::kSpaceS;
-        midY = (r.top + r.bottom) * 0.5f;
-        break;
-    case sidebar::Section::Shelf:
-        right = r.right - design::kSpaceXs;
-        midY = r.top + design::kSpaceXs + sidebar::kShelfRemove * 0.5f;
-        break;
+        return {r.right - sidebar::kCardPad, r.top + sidebar::kCardPad + contentH + design::kSpaceS + design::kTypeFootnoteLine * 0.5f};
+    case sidebar::Section::Recent: return {r.right - design::kSpaceS, (r.top + r.bottom) * 0.5f};
+    case sidebar::Section::Shelf: return {r.right - design::kSpaceXs, r.top + design::kSpaceXs + sidebar::kShelfRemove * 0.5f};
     }
+    return {};
 }
 
 std::vector<Sidebar::Action> Sidebar::ActionsOf(const Hit& item) const
 {
-    switch (static_cast<sidebar::Section>(item.sec)) {
-    case sidebar::Section::Clipboard: {
-        const clipboard::Item& clip = clipSnap_.items[clipCards_[static_cast<size_t>(item.index)].itemIndex];
-        if (clip.kind == clipboard::ItemKind::Files)
+    const auto sec = static_cast<sidebar::Section>(item.sec);
+    return ActionsFor(sec, sec == sidebar::Section::Clipboard &&
+                               clipSnap_.items[clipCards_[static_cast<size_t>(item.index)].itemIndex].kind == clipboard::ItemKind::Files);
+}
+
+std::vector<Sidebar::Action> Sidebar::ActionsFor(sidebar::Section sec, bool files)
+{
+    switch (sec) {
+    case sidebar::Section::Clipboard:
+        if (files)
             return {Action::Remove, Action::Shelve, Action::Reveal};
         return {Action::Remove, Action::Shelve};
-    }
     case sidebar::Section::Recent: return {Action::Remove, Action::Shelve, Action::Reveal};
     case sidebar::Section::Shelf: return {Action::Remove};
     }
     return {};
+}
+
+size_t Sidebar::ItemCount(size_t sec) const
+{
+    switch (static_cast<sidebar::Section>(sec)) {
+    case sidebar::Section::Clipboard: return clipCards_.size();
+    case sidebar::Section::Recent: return recentRows_.size();
+    case sidebar::Section::Shelf: return shelfTiles_.size();
+    }
+    return 0;
 }
 
 Sidebar::Hit Sidebar::ItemAt(D2D1_POINT_2F p) const
@@ -143,12 +159,7 @@ Sidebar::Hit Sidebar::ItemAt(D2D1_POINT_2F p) const
     const int sec = SectionBodyAt(p);
     if (sec < 0)
         return {};
-    size_t count = 0;
-    switch (static_cast<sidebar::Section>(sec)) {
-    case sidebar::Section::Clipboard: count = clipCards_.size(); break;
-    case sidebar::Section::Recent: count = recentRows_.size(); break;
-    case sidebar::Section::Shelf: count = shelfTiles_.size(); break;
-    }
+    const size_t count = ItemCount(static_cast<size_t>(sec));
     for (size_t i = 0; i < count; ++i) {
         Hit hit{sec, static_cast<int>(i)};
         if (sec == static_cast<int>(sidebar::Section::Recent) && recentRows_[i].header)
@@ -304,7 +315,7 @@ void Sidebar::OnMouseDown(POINT pt)
     }
     if (const int hdr = HeaderAt(p); hdr >= 0) {
         config_.collapsed[static_cast<size_t>(hdr)] = !config_.collapsed[static_cast<size_t>(hdr)];
-        UpdateLayout();
+        UpdateLayout(true);
         surface_.Invalidate();
         return;
     }
@@ -329,6 +340,7 @@ void Sidebar::OnMouseDown(POINT pt)
     press_ = hit;
     pressPt_ = pt;
     SetCapture(surface_.Hwnd());
+    surface_.Invalidate();
 }
 
 void Sidebar::OnMouseUp(bool released)
@@ -337,6 +349,7 @@ void Sidebar::OnMouseUp(bool released)
         const Hit hit = std::exchange(press_, {});
         if (GetCapture() == surface_.Hwnd())
             ReleaseCapture();
+        surface_.Invalidate();
         if (released)
             Click(hit);
         return;

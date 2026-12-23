@@ -189,6 +189,7 @@ MenuBar::MenuBar(HINSTANCE instance, std::wstring display, bool ownsSources)
     surface_.paint = [this](Canvas& c) { Paint(c); };
     surface_.message = [this](UINT m, WPARAM w, LPARAM l, LRESULT& r) { return Message(m, w, l, r); };
 
+    lyrics_.SetStyle({.size = kTextPx});
     // Non-activatable (WS_EX_NOACTIVATE), click-through tooltip for kept-app / multi-instance hover.
     tooltip_ = std::make_unique<Surface>(instance, L"Atrium MenuBar Tooltip", false, 6.f, false, true);
     tooltip_->SetGlassless(true);
@@ -1215,6 +1216,11 @@ bool MenuBar::TimerMessage(WPARAM w)
             TickNetwork();
         return true;
     }
+    if (w == kLyricTimer) {
+        KillTimer(surface_.Hwnd(), kLyricTimer);
+        surface_.Invalidate();
+        return true;
+    }
     if (w == kPointerTimer) {
         if (on_)
             WatchPointer();
@@ -1378,6 +1384,9 @@ bool MenuBar::OnMenuMouseMove(WPARAM w, POINT pt)
         TRACKMOUSEEVENT tme{sizeof(tme), TME_LEAVE, surface_.Hwnd(), 0};
         tracking_ = TrackMouseEvent(&tme) != FALSE;
     }
+    const int key = MediaKeyAt(std::exchange(pointerX_, float(pt.x) / scale_));
+    if (key != MediaKeyAt(pointerX_))
+        surface_.Invalidate();
     if (const int i = ItemAt(pt); i != hover_) {
         hover_ = i;
         surface_.Invalidate();
@@ -1416,6 +1425,7 @@ bool MenuBar::OnMenuLeftDown(POINT pt)
     const int i = ItemAt(pt);
     if (i >= 0) {
         pressed_ = i;
+        mediaKeyDown_ = MediaKeyAt(float(pt.x) / scale_);
         appDragStart_ = pt;
         appDragArmed_ = items_[size_t(i)].key.starts_with(L"#app:");
         SetCapture(surface_.Hwnd());

@@ -53,6 +53,8 @@
                               Note="Opens Windows' Settings." />
             <local:ToggleTile Tag="files" Title="Files" SwitchName="Files" Flat="True"
                               Note="Opens File Explorer." />
+            <local:ToggleTile Tag="lyrics" Title="Lyrics" SwitchName="Lyrics" Flat="True"
+                              Note="The song playing, word by word as it is sung. Its name is sent to NetEase Cloud Music, Kugou and LRCLIB to find the lyrics." />
             <TextBlock Style="{StaticResource FootnoteStyle}" TextWrapping="Wrap" Margin="0,8,0,0"
                        Text="Weather, Bluetooth, battery and network are always on the menu bar (battery and Bluetooth where the computer has them). The tray, input method, Spotlight, status, now playing and time are turned on under “Show on the menu bar” on their own pages." />
         </StackPanel>

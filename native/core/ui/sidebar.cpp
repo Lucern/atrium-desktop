@@ -166,6 +166,7 @@ void Sidebar::Configure(const Options& o)
             Close(false);
             return;
         }
+        layoutStartMs_ = 0; // other sections
         RebuildAll();
         surface_.Invalidate();
     }
@@ -201,6 +202,7 @@ void Sidebar::Open(RECT work, HWND previous, RevealMode mode)
     search_.Reset();
     query_.clear();
     CancelConfirm();
+    layoutStartMs_ = 0;
 
     const LONG topPx = work.top + std::lround(sidebar::kEdgeMargin * s);
     const LONG bottomPx = topPx + std::lround(h_ * s);
@@ -295,6 +297,7 @@ void Sidebar::FinishClose()
     }
     retracting_ = false;
     animValue_ = 0.f;
+    leaving_.clear();
     leaveSinceMs_ = 0;
     KillTimer(surface_.Hwnd(), kLeaveCheckTimer);
     KillTimer(surface_.Hwnd(), kScrollFadeTimer);
@@ -313,10 +316,15 @@ void Sidebar::PublishGlass(float slideX, float alpha, bool animating)
     surface_.SetRegion(glass);
 }
 
-void Sidebar::UpdateLayout()
+void Sidebar::UpdateLayout(bool glide)
 {
+    if (glide) {
+        layoutFrom_ = layout_;
+        layoutStartMs_ = ClockMs();
+    }
     const float top = sidebar::kPad + sidebar::kSearchH + sidebar::kSearchGap;
-    layout_ = sidebar::ComputeLayout(config_, panelLeft_ + sidebar::kPad, top, sidebar::kContentWidth, std::max(0.f, h_ - top - sidebar::kPad));
+    layoutTo_ = sidebar::ComputeLayout(config_, panelLeft_ + sidebar::kPad, top, sidebar::kContentWidth, std::max(0.f, h_ - top - sidebar::kPad));
+    StepLayout(ClockMs());
     for (size_t i = 0; i < sidebar::kSectionCount; ++i) {
         const float maxS = MaxScroll(i);
         scrollTarget_[i] = std::clamp(scrollTarget_[i], 0.f, maxS);

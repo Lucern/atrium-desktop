@@ -411,6 +411,18 @@ public sealed partial class MainWindow
             left.Children.Add(MenuBarText("Atrium", ink, "TitleFont"));
         foreach (string id in MenuBarLeftButtons.Where(CurrentSettings.MenuBarItems.Contains))
             left.Children.Add(MenuBarText(Loc.T(id == "settings" ? "Settings" : "Files"), ink));
+        if (CurrentSettings.MenuBarItems.Contains("lyrics")) // half sung: the bar's ink, then its grey (MenuBar::PaintLyrics)
+        {
+            var lyrics = MenuBarText(Loc.T("Lyrics light up as they are sung"), ink);
+            var rest = ink with { A = (byte)(ink.A * 0.42) };
+            lyrics.Foreground = new LinearGradientBrush
+            {
+                StartPoint = new(0, 0),
+                EndPoint = new(1, 0),
+                GradientStops = { new GradientStop { Color = ink, Offset = 0.45 }, new GradientStop { Color = rest, Offset = 0.6 } },
+            };
+            left.Children.Add(lyrics);
+        }
         right.Children.Clear();
         foreach (var vm in _menuBarApps.Where(v => v.Icon != null)) // the kept apps, left of the entries
         {
@@ -422,7 +434,7 @@ public sealed partial class MainWindow
                 VerticalAlignment = VerticalAlignment.Center,
             });
         }
-        foreach (string id in CurrentSettings.MenuBarItems.Where(id => id is not ("atrium" or "settings" or "files")))
+        foreach (string id in CurrentSettings.MenuBarItems.Where(id => id is not ("atrium" or "settings" or "files" or "lyrics")))
         {
             if (id != "spotlight" || CurrentSettings.Spotlight)
                 right.Children.Add(MenuBarEntry(id, light));

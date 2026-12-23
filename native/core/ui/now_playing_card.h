@@ -62,6 +62,11 @@ public:
     ULONGLONG LastClosed() const { return lastClosed_; }
     void Update(const MediaSnapshot& snapshot);
     void WakeBars();
+    void SetLyricsOn(bool on) // Atrium's desktop lyrics, as they are
+    {
+        lyricsOn_ = on;
+        surface_.Invalidate();
+    }
     // The playing app's level and the motion setting, as the bar's entry reads them.
     void SetFeed(std::shared_ptr<const MusicFeed> feed) { feed_ = std::move(feed); }
     // Follows the bar's popup corner (DESIGN.md §6: clamped to at least Radius S).

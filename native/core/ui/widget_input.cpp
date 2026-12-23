@@ -571,6 +571,10 @@ bool DesktopWidgets::ActivateHit(Widget& w)
         if (what == L"lyrics") {
             world_.mediaLyricsOn = !world_.mediaLyricsOn;
             InvalidateKind(WidgetKind::Music);
+            if (atriumLyrics_) {
+                onLyrics(world_.mediaLyricsOn);
+                return true;
+            }
         }
         media_->Command(what == L"play"   ? MediaCommand::PlayPause :
                         what == L"prev"   ? MediaCommand::Previous :

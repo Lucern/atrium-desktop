@@ -324,6 +324,7 @@ void Bar::UpdateCover()
         knownFullScreen = thisMonitorGame;
         covered = knownFullScreen || expected || ScanMonitorCover(true, dodge, true);
     }
+    covered |= aside_;
     if (covered == covered_) {
         if (covered_ && revealed_) {
             const bool blocked = BlocksEdgeReveal(hmonitor_);

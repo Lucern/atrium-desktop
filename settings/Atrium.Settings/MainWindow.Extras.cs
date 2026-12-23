@@ -30,7 +30,10 @@ public sealed partial class MainWindow
     private TextBlock? _spEnhancedState;
     private Button? _spEnhancedUpdate;
     private bool _spEnhancedBusy;
-    private SegmentTrack? _lpLayout, _lpMaterial, _lpShortcut, _npMotion, _npRhythm, _stLayout, _stMax, _spShortcut, _sbSideTrack, _sbShortcut;
+    private SegmentTrack? _lpLayout, _lpMaterial, _lpShortcut, _npMotion, _npRhythm,
+        _npLyrics, _npLyricsSize, _npLyricsStyle, _npLyricsFont, _stLayout, _stMax, _spShortcut, _sbSideTrack, _sbShortcut;
+    private ToggleTile? _npLyricsShown, _npLyricsImmersive, _npLyricsTranslation, _npLyricsLocked;
+    private StackPanel? _npLyricsRows; // Atrium's own desktop lyrics
     private SegmentTrack? _sbClipSource, _sbClipLimit, _sbRecentLimit;
     private ToggleTile? _sbClipPaused;
     private TextBlock? _sbClipNote;
@@ -395,7 +398,42 @@ public sealed partial class MainWindow
         _npRhythm = Segments("nowplayingrhythm", [("Follows the music", "live"), ("Steady animation", "loop")],
             tag => CurrentSettings.NowPlayingRhythm = tag);
         _npMenuBarSwitch = MenuBarToggle("nowplaying");
-        return Side("Now Playing", _npSwitch, _npMenuBarSwitch, _npPausedSwitch, Row("Bars' rhythm", _npRhythm), Row("Bars' motion", _npMotion));
+        _npLyrics = Segments("nowplayinglyrics", [("Player's own", "player"), ("Atrium lyrics", "atrium")], tag =>
+        {
+            CurrentSettings.NowPlayingLyrics = tag;
+            UpdateLyricsRows();
+        });
+        _npLyricsShown = Toggle("Show Atrium lyrics", "Show Atrium lyrics", "", (s, on) => s.DesktopLyrics = on);
+        _npLyricsImmersive = Toggle("Immersive mode", "Immersive mode",
+            "While music plays, the taskbar makes way for the lyrics and light that moves with the sound.", (s, on) =>
+        {
+            s.DesktopLyricsImmersive = on;
+            UpdateLyricsRows();
+        });
+        _npLyricsTranslation = Toggle("Show the translation", "Show the translation", "", (s, on) => s.DesktopLyricsTranslation = on);
+        _npLyricsLocked = Toggle("Lock in place", "Lock in place",
+            "Clicks go through the lyrics. Off: drag them to another place.", (s, on) => s.DesktopLyricsLocked = on);
+        _npLyricsSize = Segments("desktoplyricssize", [("Small", "small"), ("Medium", "medium"), ("Large", "large")],
+            tag => CurrentSettings.DesktopLyricsSize = tag);
+        _npLyricsStyle = Segments("desktoplyricsstyle", [("Flowing light", "flow"), ("Skyline", "skyline")],
+            tag => CurrentSettings.DesktopLyricsStyle = tag);
+        _npLyricsFont = Segments("desktoplyricsfont", [("Sans serif", "sans"), ("Serif", "serif")], tag => CurrentSettings.DesktopLyricsFont = tag);
+        _npLyricsRows = new StackPanel
+        {
+            Children =
+            {
+                _npLyricsShown, _npLyricsImmersive, Row("Lyrics effect", _npLyricsStyle), Row("Typeface", _npLyricsFont), Row("Text size", _npLyricsSize),
+                _npLyricsTranslation, _npLyricsLocked,
+            },
+        };
+        return Side("Now Playing", _npSwitch, _npMenuBarSwitch, _npPausedSwitch, Row("Bars' rhythm", _npRhythm), Row("Bars' motion", _npMotion),
+            Row("Desktop lyrics", _npLyrics), _npLyricsRows);
+    }
+
+    private void UpdateLyricsRows()
+    {
+        _npLyricsRows?.Visibility = CurrentSettings.NowPlayingLyrics == "atrium" ? Visibility.Visible : Visibility.Collapsed;
+        _npLyricsLocked?.Visibility = CurrentSettings.DesktopLyricsImmersive ? Visibility.Collapsed : Visibility.Visible;
     }
 
     private StackPanel BuildStacksSide()
@@ -539,6 +577,15 @@ public sealed partial class MainWindow
         _npPausedSwitch?.IsOn = s.NowPlayingShowPaused;
         Check(_npMotion, MotionTags.Contains(s.NowPlayingMotion) ? s.NowPlayingMotion : "normal");
         Check(_npRhythm, s.NowPlayingRhythm == "loop" ? "loop" : "live");
+        Check(_npLyrics, s.NowPlayingLyrics);
+        Check(_npLyricsSize, s.DesktopLyricsSize);
+        Check(_npLyricsStyle, s.DesktopLyricsStyle);
+        Check(_npLyricsFont, s.DesktopLyricsFont);
+        _npLyricsShown?.IsOn = s.DesktopLyrics;
+        _npLyricsTranslation?.IsOn = s.DesktopLyricsTranslation;
+        _npLyricsImmersive?.IsOn = s.DesktopLyricsImmersive;
+        _npLyricsLocked?.IsOn = s.DesktopLyricsLocked;
+        UpdateLyricsRows();
         RefreshPlayers();
         _stSwitch?.IsOn = s.ShowFolderStacks;
         Check(_stLayout, s.FolderStackLayout == "column" ? "column" : "fan");

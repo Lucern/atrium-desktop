@@ -15,6 +15,7 @@ namespace atrium {
 struct MediaSnapshot {
     bool active = false; // a session to show: the entry is on the bar
     std::wstring sessionId, appId, appName, title, artist, album;
+    std::wstring trackId; // the player's own, where it can be read (NetEase)
     MediaPlaybackState state = MediaPlaybackState::Closed;
     MediaTimeline timeline;
     bool canPlayPause = false, canNext = false, canPrevious = false, canSeek = false;

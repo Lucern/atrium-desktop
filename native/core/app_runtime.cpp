@@ -181,7 +181,20 @@ void MakeExtras(HINSTANCE instance)
         });
         return area;
     };
+    g_app.extras->dockAside = [](HMONITOR monitor) {
+        bool any = false;
+        ForBars([&](Bar& bar) {
+            const bool aside = bar.Monitor() == monitor && bar.Visible() && bar.Edge() == BarEdge::Bottom;
+            bar.SetAside(aside);
+            any |= aside;
+        });
+        return any;
+    };
     g_app.extras->onOpenSettings = [](const wchar_t* page) { OpenSettings(page); };
+    g_app.extras->onDesktopLyrics = [](bool on) { g_app.server->Modify([on](Settings& s) { s.desktopLyrics = on; }); };
+    g_app.extras->onDesktopLyricsMoved = [](int x, int y, const std::wstring& display) {
+        g_app.server->Modify([&](Settings& s) { s.desktopLyricsX = x, s.desktopLyricsY = y, s.desktopLyricsDisplay = display; });
+    };
     g_app.extras->SetAppMenu(ShowCatalogMenu, g_app.menu.get());
 }
 
@@ -190,6 +203,7 @@ void BindNoteAndWidgetCallbacks()
     g_app.widgets->onStatusRequest = UpdateStatus;
     g_app.widgets->menuSamplesNetwork = [] { return g_app.menuBar && g_app.menuBar->SamplesNetwork(); };
     g_app.widgets->menu = g_app.menu.get();
+    g_app.widgets->onLyrics = [](bool on) { g_app.server->Modify([on](Settings& s) { s.desktopLyrics = on; }); };
     g_app.widgets->onWidgetSettings = [](const std::wstring& id, bool addFrom) { OpenSettings(L"widgets", id, addFrom); };
     g_app.widgets->onPickApps = [](const std::vector<std::wstring>& chosen, std::function<void(const std::vector<CatalogApp>&)> done) {
         if (g_app.extras)

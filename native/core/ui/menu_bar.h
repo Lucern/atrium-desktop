@@ -22,11 +22,13 @@
 #include "pinned_app.h"
 #include "render/music_bars.h"
 #include "shell/displays.h"
+#include "shell/media_snapshot.h"
 #include "shell/network_monitor.h"
 #include "shell/weather.h"
 #include "status.h"
 #include "design_tokens.h"
 #include "ui/kit.h"
+#include "ui/lyric_stage.h"
 #include "ui/menu_bar_appbar.h"
 #include "ui/surface.h"
 
@@ -469,6 +471,8 @@ public:
     const MenuBarSysMon& CurrentSysMon() const { return sysMon_; }
     // Now playing (ExtrasHost): whether a player's session shows the entry, its level, and the track.
     void SetMusic(std::shared_ptr<MusicFeed> feed, bool shown, std::wstring tip);
+    // The song's words right of the titles; none: no entry. Under the pointer they turn into the player's keys.
+    void SetLyrics(std::shared_ptr<const Lyrics> lyrics, const MediaSnapshot& media);
     void WakeMusic(); // the music started again: its bars move
     void ReloadLanguage();
     // The bar's glass on screen (popups open below it), and an entry's ("#control", "#clock").
@@ -483,6 +487,7 @@ public:
     // The control centre, or its Wi-Fi, Bluetooth, weather or network page alone.
     std::function<void(RECT anchor, RECT bar)> onControl, onWifi, onBluetooth, onWeather, onNetSpeed, onBattery, onClock, onTray, onNowPlaying;
     std::function<void(RECT anchor, RECT bar, int metric)> onSysMon; // 0 CPU, 1 GPU, 2 RAM: the one pressed
+    std::function<void(MediaCommand command)> onMediaKey; // a key where the lyrics are
     std::function<void()> onIme, onAtrium, onSettings, onFiles, onSpotlight;
     // The weather the entry shows, and when it changes (the weather page follows it).
     const Weather& CurrentWeather() const { return weather_; }
@@ -570,7 +575,11 @@ private:
     float PrepareSlot(size_t slot);
     HMONITOR ResolveMonitor(MONITORINFO& mi) const;
     void Place(bool reRegister = false);
-    static constexpr UINT_PTR kFinishHideTimer = 0x4D37;
+    static constexpr UINT_PTR kFinishHideTimer = 0x4D37, kLyricTimer = 0x4D38;
+    static constexpr float kLyricMax = 420, kLyricMin = 80;
+    // The player's keys in the lyrics' place: a key's width, the pointer's rest before them, their way in or out.
+    static constexpr float kKeyStep = 28;
+    static constexpr double kKeyDwellMs = 100, kKeyFadeMs = 220;
     MenuBarSlideFrame CurrentSlideFrame() const;
     void UpdateShown();
     void FinishHide(bool force = false);
@@ -616,6 +625,12 @@ private:
     bool OnMenuRightUp(POINT pt);
     bool AdvanceDragMotion(Canvas& c);
     void LayoutTitles(float& x);
+    void LayoutLyrics(float x, float r);
+    void PaintLyrics(Canvas& c, const Item& it, D2D1_COLOR_F ink);
+    void StepMediaKeys(Canvas& c);
+    void PaintMediaKeys(Canvas& c, const Item& it, float shown);
+    int MediaKeyAt(float x) const; // 0 previous, 1 play or pause, 2 next; -1: none, or not the player's
+    bool MediaKeyWorks(int key) const { return key == 0 ? media_.canPrevious : key == 1 ? media_.canPlayPause : media_.canNext; }
     void LayoutStatusEntries(float& r);
     void LayoutKeptApps(float& r);
     void UpdateDragOffsets(const std::map<std::wstring, float>& oldPositions);
@@ -631,6 +646,7 @@ private:
     std::wstring HoverTipTextFor(size_t itemIndex) const;
     void PressApp(size_t slot, RECT anchor);
     void Press(int index);
+    void PressMediaKey();
     std::wstring Clock() const;
     float TextWidth(const std::wstring& s, bool bold) const; // DIP
     bool Shows(const wchar_t* id) const;
@@ -683,6 +699,19 @@ private:
     std::wstring musicTip_;
     MusicBars musicBars_;
     double musicMs_ = 0; // the bars' last step (ClockMs)
+    LyricStage lyrics_;
+    LyricClock lyricClock_;
+    double lyricMs_ = 0;   // the song's position in this frame
+    size_t lyricLine_ = 0; // laid out for
+    float lyricRoom_ = 0;  // DIP
+    float lyricWidth_ = 0; // DIP; kept while lyricHeld_
+    bool lyricLong_ = false;
+    MediaSnapshot media_;
+    bool lyricHeld_ = false, lyricHover_ = false; // the keys are there or on their way; the pointer is on the entry
+    double lyricHoverMs_ = 0, keysMs_ = 0;        // since when; the keys' last step
+    float keys_ = 0;                              // 0 the words, 1 the keys
+    float pointerX_ = 0;                          // DIP
+    int mediaKeyDown_ = -1;
     std::wstring clock_;
     winrt::com_ptr<IDWriteFactory> dwrite_; // measuring the titles
     std::unique_ptr<WeatherSource> weatherSource_;

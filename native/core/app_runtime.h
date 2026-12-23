@@ -10,8 +10,10 @@
 #include "shell/displays.h"
 #include "shell/game_pause.h"
 #include "shell/ime_status.h"
+#include "shell/media_snapshot.h"
 #include "shell/rustdesk_session.h"
 #include "shell/uu_session.h"
+#include "shell/lyrics.h"
 #include "shell/messengers.h"
 #include "shell/system_status.h"
 
@@ -145,6 +147,8 @@ struct AppState {
     std::vector<std::unique_ptr<MenuBar>> secondaryMenuBars;
     MenuBar* activeMenuBar = nullptr; // the last menu bar that opened a popup
     std::shared_ptr<MusicFeed> menuMusicFeed;
+    std::shared_ptr<const Lyrics> menuLyrics;
+    MediaSnapshot menuMedia;
     bool menuMusicShown = false;
     std::wstring menuMusicTip;
     std::unique_ptr<WindowPreview> preview;

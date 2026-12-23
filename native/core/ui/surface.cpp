@@ -669,6 +669,17 @@ void Surface::ReserveResize(D2D1_SIZE_F sizeDip)
     }
 }
 
+void Surface::SetClickThrough(bool on)
+{
+    if (std::exchange(clickThrough_, on) == on)
+        return;
+    constexpr LONG_PTR kClickThrough = WS_EX_TRANSPARENT | WS_EX_LAYERED;
+    const LONG_PTR ex = GetWindowLongPtrW(hwnd_, GWL_EXSTYLE);
+    SetWindowLongPtrW(hwnd_, GWL_EXSTYLE, on ? ex | kClickThrough : ex & ~kClickThrough);
+    if (on)
+        SetLayeredWindowAttributes(hwnd_, 0, 255, LWA_ALPHA);
+}
+
 void Surface::SetHiding(bool hiding)
 {
     if (std::exchange(hiding_, hiding) == hiding || clickThrough_ || desktopLayer_)
