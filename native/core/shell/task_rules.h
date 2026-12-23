@@ -3,6 +3,7 @@
 
 #include "icon_image.h"
 #include "shell/messengers.h"
+#include "win32_path.h"
 
 #include <windows.h>
 #include <dwmapi.h>
@@ -534,6 +535,11 @@ inline bool PinMatchesSubdirLauncherExe(const std::wstring& pinExePath, const st
     if (pinSlash != std::wstring::npos && winSlash != std::wstring::npos) {
         const std::wstring_view pinDir(pinLower.data(), pinSlash + 1);
         const std::wstring_view winDir(winLower.data(), winSlash + 1);
+        // A junction such as Scoop's "current" names the running executable.
+        // Keep the pin stable and only resolve local, same-name candidates.
+        if (pinDir != winDir && pinStem == winStem && pinLower.size() > 2 && pinLower[1] == L':' && winLower.size() > 2 && winLower[1] == L':' &&
+            FinalPathFolded(pinLower) == FinalPathFolded(winLower))
+            return true;
         if (IsInSubdirectory(pinLower, winLower)) {
             if (pinStem == L"ksolaunch" && (winStem == L"wps" || winStem == L"wpsoffice" || winStem == L"et" || winStem == L"wpp" || winStem == L"wpspdf"))
                 return true;

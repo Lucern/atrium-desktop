@@ -1,6 +1,7 @@
 #include "win32_path.h"
 
 #include "shell/jump_list.h"
+#include "shell/task_rules.h"
 
 #include <gtest/gtest.h>
 
@@ -114,8 +115,11 @@ TEST(Win32PathTest, FinalPathFoldedThroughJunction)
     EXPECT_EQ(FinalPathFolded(L"C:\\No\\Such\\Folder\\App.EXE"), L"c:\\no\\such\\folder\\app.exe") << "a missing file keeps its folded path";
     const std::wstring realFinal = FinalPathFolded(exe);
     EXPECT_TRUE(realFinal.ends_with(L"\\real\\weixin.exe")) << "a real path resolves to itself, folded";
-    if (linked)
+    if (linked) {
         EXPECT_EQ(FinalPathFolded(junction + L"\\WEIXIN.exe"), realFinal) << "a path through the junction resolves to the real file";
+        EXPECT_TRUE(PinMatchesSubdirLauncherExe(junction + L"\\WEIXIN.exe", exe));
+        EXPECT_FALSE(PinMatchesSubdirLauncherExe(junction + L"\\WEIXIN.exe", root + L"\\Other\\Weixin.exe"));
+    }
 
     RemoveDirectoryW(junction.c_str());
     DeleteFileW(exe.c_str());
