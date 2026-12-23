@@ -381,6 +381,14 @@ LRESULT TrayHost::Message(HWND h, UINT m, WPARAM w, LPARAM l)
         return Forward(m, w, l); // app bars (0) and the rest: Explorer's
     }
     case WM_TIMER: OnTimer(h, w); return 0;
+    case WM_POWERBROADCAST:
+        if (w == PBT_APMRESUMEAUTOMATIC || w == PBT_APMRESUMESUSPEND) {
+            // Explorer may have regained the tray while display and shell windows were restored.
+            KeepFirst();
+            if (!yielded_)
+                SetTimer(h, kRecollectTimer, kRecollectMs, nullptr);
+        }
+        return TRUE;
     case WM_DISPLAYCHANGE:
     case WM_DPICHANGED:
         KeepFirst();

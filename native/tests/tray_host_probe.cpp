@@ -24,6 +24,8 @@ constexpr UINT kCallback = WM_APP + 41;
 constexpr GUID kGuid = {0x5b8e2a61, 0x3c0d, 0x4f6e, {0x9a, 0x11, 0x2c, 0x7d, 0x40, 0xe3, 0x18, 0x5f}};
 std::vector<std::pair<WPARAM, LPARAM>> g_got;
 int g_failures = 0;
+const UINT kTaskbarCreated = RegisterWindowMessageW(L"TaskbarCreated");
+int g_recollects = 0;
 
 void Check(bool ok, const char* what)
 {
@@ -34,6 +36,8 @@ void Check(bool ok, const char* what)
 
 LRESULT CALLBACK IconProc(HWND h, UINT m, WPARAM w, LPARAM l)
 {
+    if (m == kTaskbarCreated)
+        ++g_recollects;
     if (m == kCallback) {
         g_got.emplace_back(w, l);
         return 0;
@@ -252,7 +256,8 @@ int wmain(int argc, wchar_t** argv)
     wc.hInstance = GetModuleHandleW(nullptr);
     wc.lpszClassName = L"AtriumTrayHostProbe";
     RegisterClassW(&wc);
-    HWND window = CreateWindowExW(0, wc.lpszClassName, L"", 0, 0, 0, 0, 0, HWND_MESSAGE, nullptr, wc.hInstance, nullptr);
+    // A hidden top-level window receives the shell broadcast, unlike HWND_MESSAGE.
+    HWND window = CreateWindowExW(WS_EX_TOOLWINDOW, wc.lpszClassName, L"", WS_POPUP, 0, 0, 0, 0, nullptr, nullptr, wc.hInstance, nullptr);
 
     APPBARDATA state{sizeof(state)};
     const UINT_PTR stateBefore = SHAppBarMessage(ABM_GETSTATE, &state);
@@ -261,6 +266,13 @@ int wmain(int argc, wchar_t** argv)
         TrayHost host(nullptr, WM_APP);
         Pump(300);
         Check(host.Running() && FirstTrayPid() == GetCurrentProcessId(), "the host is the first Shell_TrayWnd");
+        if (const HWND front = FindWindowW(L"Shell_TrayWnd", nullptr); front && FirstTrayPid() == GetCurrentProcessId()) {
+            const int before = g_recollects;
+            PostMessageW(front, WM_POWERBROADCAST, PBT_APMRESUMEAUTOMATIC, 0);
+            PostMessageW(front, WM_POWERBROADCAST, PBT_APMRESUMESUSPEND, 0);
+            Pump(2200);
+            Check(g_recollects == before + 1, "paired resume events recollect tray registrations once");
+        }
 
         APPBARDATA abd{sizeof(abd)};
         Check(AppBarMessage(ABM_GETSTATE, abd) == stateBefore, "the taskbar state Atrium reads is Explorer's while its host is first");
