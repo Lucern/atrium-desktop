@@ -17,6 +17,7 @@ namespace {
 
 constexpr auto kLookMs = std::chrono::milliseconds(3000); // fallback when directory change watches fail
 constexpr DWORD kDirSettleMs = 250;
+constexpr ULONGLONG kIconRefreshMs = 32;
 
 DWORD WaitAndPumpSta(DWORD count, const HANDLE* handles, DWORD timeoutMs)
 {
@@ -244,6 +245,9 @@ void DesktopShelf::ReadIcons(std::vector<ShelfItem>& now, int px, std::map<std::
         read_ = true;
     }
     PostMessageW(notify_, msg_, 0, 0);
+    // Send the first icon immediately. Batch bursts and flush even when the last entries were cached.
+    ULONGLONG nextUpdate = 0;
+    bool pending = false;
     std::map<std::wstring, std::shared_ptr<const IconImage>> kept;
     for (size_t i = 0; i < now.size(); ++i) {
         ShelfItem& it = now[i];
@@ -262,9 +266,17 @@ void DesktopShelf::ReadIcons(std::vector<ShelfItem>& now, int px, std::map<std::
             if (i < items_.size() && items_[i].path == it.path)
                 items_[i].icon = it.icon;
         }
-        if (missing && (i % 6 == 5 || i + 1 == now.size()))
-            PostMessageW(notify_, msg_, 0, 0);
+        if (missing && it.icon) {
+            const ULONGLONG tick = GetTickCount64();
+            pending = tick < nextUpdate;
+            if (!pending) {
+                PostMessageW(notify_, msg_, 0, 0);
+                nextUpdate = tick + kIconRefreshMs;
+            }
+        }
     }
+    if (pending)
+        PostMessageW(notify_, msg_, 0, 0);
     icons = std::move(kept);
 }
 

@@ -116,26 +116,20 @@ TEST(DesktopShelfTest, WorkerObservesTempDirectoryAndStopsCleanly)
         DesktopShelf shelf(win.hwnd, ShelfNotifyWindow::kMsg, {dir1.wstring()});
         shelf.SetActive(true, 32);
 
-        const ULONGLONG readyDeadline = GetTickCount64() + 4000;
-        while (!shelf.Read() && GetTickCount64() < readyDeadline)
-            win.PumpFor(20);
-        ASSERT_TRUE(shelf.Read());
-        win.PumpFor(30);
-
-        const int beforeNotes = win.notifications.load(std::memory_order_relaxed);
-        WriteEmptyFile(dir1 / L"added.txt");
-        const ULONGLONG changeDeadline = GetTickCount64() + 4000;
-        bool foundAdded = false;
-        while (GetTickCount64() < changeDeadline) {
-            win.PumpFor(25);
-            const std::vector<ShelfItem> items = shelf.Latest();
-            if (std::ranges::any_of(items, [](const ShelfItem& it) { return it.name == L"added.txt"; })) {
-                foundAdded = true;
-                break;
+        // Wait for both the names and the icon. The next scan must reuse this trailing icon.
+        auto waitForIcon = [&](int before, const wchar_t* name) {
+            const ULONGLONG deadline = GetTickCount64() + 5000;
+            while (GetTickCount64() < deadline) {
+                win.PumpFor(20);
+                if (win.notifications.load() >= before + 2)
+                    return std::ranges::any_of(shelf.Latest(), [&](const ShelfItem& it) { return it.name == name && it.icon; });
             }
-        }
-        EXPECT_TRUE(foundAdded);
-        EXPECT_GT(win.notifications.load(std::memory_order_relaxed), beforeNotes);
+            return false;
+        };
+        ASSERT_TRUE(waitForIcon(0, L"initial.txt"));
+        const int beforeNotes = win.notifications.load();
+        WriteEmptyFile(dir1 / L"added.txt");
+        EXPECT_TRUE(waitForIcon(beforeNotes, L"added.txt")) << "A cached last item must not suppress the new icon notification";
         shelf.SetActive(false, 32);
     }
 }
