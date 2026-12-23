@@ -142,13 +142,15 @@ void OpenKeptApp(const PinnedApp& app)
 }
 
 // A kept app as the tray knows its icons: its program, else its package's family (the AUMID's part before '!').
-std::pair<std::wstring, std::wstring> KeptAppIdentity(const PinnedApp& app)
+MenuBarAppId KeptTrayIdentity(const PinnedApp& app)
 {
     std::wstring family = FoldCase(app.aumid.substr(0, app.aumid.find(L'!')));
     if (family.find(L'_') == std::wstring::npos)
         family.clear(); // not a package's
     return {FoldCase(detail::ResolveTaskPin(app).exe), std::move(family)};
 }
+
+MenuBarAppId KeptAppIdentity(const PinnedApp& app) { return MenuBarOrderIdentity(app, KeptTrayIdentity(app)); }
 
 std::vector<std::shared_ptr<const TrayIcon>> KeptAppTrayIcons(const std::wstring& exe, const std::wstring& family)
 {
@@ -318,7 +320,7 @@ void ConfigureMenuBar(MenuBar& bar)
             SyncMenuBars(g_app.server->Current());
         return saved && change.Moved();
     };
-    bar.appIdentity = KeptAppIdentity;
+    bar.appIdentity = KeptTrayIdentity;
     bar.SetIconPack(g_app.iconPack); // a bar created while a pack is active (a display added later) uses it
     bar.trayIconFor = KeptAppTrayIcon;
     bar.trayIconsFor = KeptAppTrayIcons;

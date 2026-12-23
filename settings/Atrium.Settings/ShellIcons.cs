@@ -106,7 +106,12 @@ internal static class ShellIcons
 
     private const int SIIGBF_BIGGERSIZEOK = 0x1, SIIGBF_ICONONLY = 0x4;
 
-    public static string ParsingName(PinnedApp pin) => pin.Path.Length > 0 ? pin.Path : "shell:AppsFolder\\" + pin.Aumid;
+    public static string ParsingName(PinnedApp pin)
+    {
+        if (pin.Path.Length > 0) return pin.Path;
+        if (pin.Aumid.StartsWith("shell:", StringComparison.OrdinalIgnoreCase)) return pin.Aumid;
+        return (pin.Aumid.StartsWith("::{", StringComparison.Ordinal) ? "shell:" : @"shell:AppsFolder\") + pin.Aumid;
+    }
 
     public sealed record Image(int Width, int Height, byte[] Bgra);
 

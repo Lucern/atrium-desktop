@@ -99,6 +99,15 @@ enum class MenuBarAppInsertResult { Added, Existing, Full, Unmapped };
 using MenuBarAppId = std::pair<std::wstring, std::wstring>;
 using MenuBarAppAnchor = std::optional<MenuBarAppId>;
 
+// Shell places have no executable or package. They can still anchor a drop
+// without offering their shell name to the live tray matcher.
+inline MenuBarAppId MenuBarOrderIdentity(const PinnedApp& app, MenuBarAppId identity)
+{
+    if (identity.first.empty() && identity.second.empty())
+        identity.first = app.path.empty() ? app.aumid : app.path;
+    return identity;
+}
+
 namespace menu_bar_detail {
 
 template<class IdentityOf>

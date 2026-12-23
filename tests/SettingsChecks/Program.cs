@@ -1054,6 +1054,10 @@ try
         "ReadFailureWithLock must log, clean up corrupt result.json, and not throw.");
 
     Require(ShellIcons.ExecutableForIcon("foo.exe") == "foo.exe", "Bare exe must return itself.");
+    foreach (string name in new[] { "shell:ControlPanelFolder", "shell:RecycleBinFolder", @"shell:AppsFolder\App!Main" })
+        Require(ShellIcons.ParsingName(new PinnedApp("App", "", "", name)) == name, "Shell entries must keep their parsing name.");
+    Require(ShellIcons.ParsingName(new PinnedApp("App", "", "", "App!Main")) == @"shell:AppsFolder\App!Main", "Packaged apps need AppsFolder.");
+    Require(ShellIcons.ParsingName(new PinnedApp("App", "", "", "::{GUID}")) == "shell:::{GUID}", "Shell GUIDs must not use AppsFolder.");
     Require(ShellIcons.ExecutableForIcon(@"C:\app\foo.lnk") == @"C:\app\foo.lnk", "Non-exe must return itself.");
     string iconExe = Path.Combine(temp, "MyApp.exe");
     string appIconExe = Path.Combine(temp, "app", "MyApp.exe");

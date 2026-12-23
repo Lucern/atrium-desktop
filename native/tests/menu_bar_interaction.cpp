@@ -649,6 +649,19 @@ TEST(MenuBarInteractionTest, KeptAppsShowOnlyWhileTheirTrayIconsExist)
     EXPECT_EQ(MenuBarTestAccess::AppSlotCount(bar), 1u) << "the same pin is restored when its tray icon returns";
 }
 
+TEST(MenuBarInteractionTest, TrayDropBetweenShellPlacesKeepsItsPosition)
+{
+    const PinnedApp panel{L"Control Panel", {}, {}, L"shell:ControlPanelFolder"};
+    const PinnedApp bin{L"Recycle Bin", {}, {}, L"shell:RecycleBinFolder"};
+    const PinnedApp chat{L"WeChat", L"C:\\Apps\\Weixin.exe"};
+    auto identity = [](const PinnedApp& app) { return MenuBarOrderIdentity(app, {app.path, {}}); };
+    std::vector<PinnedApp> apps{panel, bin};
+    MenuBarInsertChange insert(chat, identity(panel), identity(bin), identity(chat));
+    insert.Apply(apps, identity);
+    EXPECT_EQ(insert.PersistedResult(), MenuBarAppInsertResult::Added);
+    EXPECT_EQ(apps, (std::vector<PinnedApp>{panel, chat, bin}));
+}
+
 TEST(MenuBarInteractionTest, ExternalDropInsertsAtTheChosenPinIndex)
 {
     std::vector<PinnedApp> apps(2);

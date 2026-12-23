@@ -14,6 +14,7 @@
 #include "shell/shell_taskbar.h"
 #include "shell/system_monitor.h"
 #include "shell/tray_model.h"
+#include "win32_path.h"
 
 #include <dwmapi.h>
 #include <objbase.h>
@@ -468,7 +469,7 @@ void MenuBar::LoadAppIcons()
     job->identities.reserve(apps_.size());
     for (size_t i = 0; i < apps_.size(); ++i) {
         const PinnedApp& app = apps_[i];
-        job->names.push_back(!app.path.empty() ? app.path : L"shell:AppsFolder\\" + app.aumid);
+        job->names.push_back(!app.path.empty() ? app.path : ShellParsingName(app.aumid));
         IconPackIdentity identity;
         identity.aumid = app.aumid;
         identity.exePath = i < appIds_.size() ? appIds_[i].first : std::wstring{};
@@ -491,8 +492,11 @@ void MenuBar::LoadAppIcons()
                 if (!file.empty())
                     (*icons)[i] = req->pack->Image(file, req->px);
             }
-            if ((*icons)[i].Empty())
-                LoadShellImage(req->names[i], req->px, (*icons)[i]);
+            if ((*icons)[i].Empty() && !LoadShellImage(req->names[i], req->px, (*icons)[i])) {
+                const auto& id = req->identities[i];
+                if (!id.path.empty() && !id.aumid.empty())
+                    LoadShellImage(ShellParsingName(id.aumid), req->px, (*icons)[i]);
+            }
         }
         if (SUCCEEDED(com))
             CoUninitialize();

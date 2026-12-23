@@ -21,7 +21,7 @@ public sealed partial class MenuBarAppVm : AppRowVm
         App = app;
         Title = app.Name.Length > 0 ? app.Name : app.Path.Length > 0 ? System.IO.Path.GetFileNameWithoutExtension(app.Path) : app.Aumid;
         if (Title.Length == 0) Title = app.Aumid;
-        IconSource = app.Path.Length > 0 ? app.Path : @"shell:AppsFolder\" + app.Aumid;
+        IconSource = ShellIcons.ParsingName(app);
         UpName = Loc.F("Move up {0}", Title);
         DownName = Loc.F("Move down {0}", Title);
         RemoveName = Loc.F("Remove {0}", Title);
