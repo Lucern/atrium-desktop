@@ -419,19 +419,20 @@ void Bar::Apply(const Settings& s)
         ReadDisplays();
     if (changed)
         activeDisplay_.clear();
-    summonMonitor_ = nullptr;
-    summonGraceUntil_ = 0;
-    WatchDisplaysIfNeeded();
+    WatchDisplaysIfNeeded(changed);
     Relayout();
     UpdateCover(); // the hide mode may have changed
     UpdateNearWatch(); // hoverRise may have been turned on or off
 }
 
 // Watching the pointer for the follow mode only with another display to follow it to.
-void Bar::WatchDisplaysIfNeeded()
+void Bar::WatchDisplaysIfNeeded(bool displayChanged)
 {
-    if (visible_ && settings_.dockDisplayMode == L"follow" && displayOverride_.empty() && displays_.size() > 1)
-        SetTimer(input_, kDisplayTimer, kPointerMs, nullptr);
+    const bool needed = visible_ && BarFollowsPointer(settings_) && displayOverride_.empty() && displays_.size() > 1;
+    if (!follow_.Configure(needed, displayChanged))
+        return;
+    if (needed)
+        follow_.watching = SetTimer(input_, kDisplayTimer, kPointerMs, nullptr) != 0;
     else
         KillTimer(input_, kDisplayTimer);
 }
@@ -441,15 +442,11 @@ void Bar::RefreshDisplays(bool workAreaOnly)
     auto before = std::exchange(displays_, {});
     auto beforeDpis = std::exchange(displayDpis_, {});
     ReadDisplays();
-    WatchDisplaysIfNeeded();
-    const bool changed = beforeDpis != displayDpis_ || !std::ranges::equal(before, displays_, [](const DisplayInfo& a, const DisplayInfo& b) {
-                             return a.monitor == b.monitor && a.id == b.id && EqualRect(&a.bounds, &b.bounds) && a.primary == b.primary;
-                         });
+    const bool changed = beforeDpis != displayDpis_ || !SameDisplayLayout(before, displays_);
     const bool monitorGone = hmonitor_ && std::ranges::none_of(displays_, [&](const DisplayInfo& d) { return d.monitor == hmonitor_; });
     if ((changed && !workAreaOnly) || monitorGone)
         ++displayGeneration_; // HMONITOR can be reused after a mode or adapter change.
-    summonMonitor_ = nullptr;
-    summonGraceUntil_ = 0;
+    WatchDisplaysIfNeeded(changed || monitorGone);
     if (dragging_)
         EndDrag(false);
     Relayout();
@@ -459,9 +456,9 @@ void Bar::RefreshDisplays(bool workAreaOnly)
 void Bar::WatchDisplays()
 {
     // Never move a Dock while its icons, a file drop, or a popup are being used.
-    if (!visible_ || dragging_ || pressedLeft_ || !fileHoverKey_.empty() || (GetAsyncKeyState(VK_LBUTTON) & 0x8000) || (keepShown && keepShown()) ||
+    if (!follow_.watching || dragging_ || pressedLeft_ || !fileHoverKey_.empty() || (GetAsyncKeyState(VK_LBUTTON) & 0x8000) || (keepShown && keepShown()) ||
         (previewOpen && previewOpen())) {
-        summonMonitor_ = nullptr;
+        follow_.Cancel();
         return;
     }
     POINT point{};
@@ -472,35 +469,26 @@ void Bar::WatchDisplays()
         ReadDisplays();
         target = std::ranges::find_if(displays_, [&](const DisplayInfo& d) { return d.monitor == monitor; });
     }
-    float destScale = 1.f;
-    if (target != displays_.end()) {
-        const auto idx = static_cast<size_t>(target - displays_.begin());
-        if (idx < displayDpis_.size() && displayDpis_[idx] > 0)
-            destScale = float(displayDpis_[idx]) / 96.f;
-    }
     // The pointer must stay at the actual edge; screen crossings do not summon the Dock.
-    if (target == displays_.end() || monitor == hmonitor_ ||
-        !AtDisplayEdge(DisplayViewFor(settings_, target->id, target->primary).edge, point, target->bounds,
-                       FollowEdgeMargin(summonMonitor_ == monitor, RemoteVisible(), destScale))) {
-        summonMonitor_ = nullptr;
+    if (target == displays_.end() || monitor == hmonitor_) {
+        follow_.Cancel();
         return;
     }
+    const auto idx = static_cast<size_t>(target - displays_.begin());
+    const float destScale = idx < displayDpis_.size() && displayDpis_[idx] > 0 ? float(displayDpis_[idx]) / 96.f : 1.f;
+    const BarEdge edge = DisplayViewFor(settings_, target->id, target->primary).edge;
+    if (!follow_.AtEdge(*target, edge, point, RemoteVisible(), destScale))
+        return;
     bool requireDwell = false;
     if (!AllowsMouseEdgeSummon(monitor, &requireDwell)) {
-        summonMonitor_ = nullptr;
+        follow_.Cancel();
         return;
     }
     const ULONGLONG now = GetTickCount64();
-    if (summonMonitor_ != monitor) {
-        summonMonitor_ = monitor;
-        summonAt_ = now;
-        return;
-    }
     const double requiredDelay = requireDwell ? std::max<double>(settings_.dockDisplayDelay, double(kFullscreenEdgeDwellMs)) : settings_.dockDisplayDelay;
-    if (double(now - summonAt_) < requiredDelay)
+    if (!follow_.Dwell(monitor, edge, now, requiredDelay))
         return;
     activeDisplay_ = target->id;
-    summonMonitor_ = nullptr;
     edgeDwell_.Reset();
     KillTimer(input_, kSlideTimer);
     covered_ = revealed_ = revealedOverGame_ = tucked_ = slidOut_ = scene_.tucked = false;
@@ -510,7 +498,7 @@ void Bar::WatchDisplays()
     UpdateCover();
     // A summoned Dock stays visible long enough for the pointer to reach it.
     if (!BlocksEdgeReveal(hmonitor_)) {
-        revealed_ = true, revealedOverGame_ = false, leftAt_ = now, summonGraceUntil_ = now + 1200;
+        revealed_ = true, revealedOverGame_ = false, leftAt_ = now, follow_.graceUntil = now + 1200;
         Raise();
     }
     UpdateAutoHide();
@@ -792,7 +780,7 @@ bool Bar::RevealOverGame()
     revealed_ = true;
     revealedOverGame_ = true;
     leftAt_ = now;
-    summonGraceUntil_ = now + 2500;
+    follow_.graceUntil = now + 2500;
     UpdateAutoHide(); // raised without activation (Raise)
     return true;
 }

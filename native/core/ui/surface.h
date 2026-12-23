@@ -267,7 +267,7 @@ private:
     void ResetDevice();
     void RecoverDevice();
     void RetryFrame();
-    void Place(RECT rect, bool keepZOrder = false); // texture = content + margin; desktop HWND stays stationary
+    void UpdateBounds(RECT rect); // texture = content + margin; desktop HWND stays stationary
     void ApplyPlacement(bool keepZOrder = false);
     void ApplyRegion();
     void PublishPanel();

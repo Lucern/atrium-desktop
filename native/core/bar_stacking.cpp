@@ -414,9 +414,12 @@ void Bar::PlaceWindows(const RECT& win, bool shown)
     const bool wantTopmost = shown && !belowTray_ && (becomingVisible || (GetWindowLongPtrW(visual_, GWL_EXSTYLE) & WS_EX_TOPMOST) == 0);
     const bool canRaise = wantTopmost && !ScanAboveVisual(win, ShellTaskbar(), allowFs).ignoredCover;
     const UINT visualZ = canRaise ? 0 : SWP_NOZORDER;
-    SetWindowPos(visual_, HWND_TOPMOST, win.left, win.top, win.right - win.left, win.bottom - win.top, SWP_NOACTIVATE | show | visualZ);
+    // Like a closed Surface, a hidden Dock must leave no HWND bounds over other apps.
+    const int width = shown ? win.right - win.left : 0;
+    const int height = shown ? win.bottom - win.top : 0;
+    SetWindowPos(visual_, HWND_TOPMOST, win.left, win.top, width, height, SWP_NOACTIVATE | show | visualZ);
     // Input window right below the visual one, region = the rounded shape.
-    SetWindowPos(input_, visual_, win.left, win.top, win.right - win.left, win.bottom - win.top, SWP_NOACTIVATE | show);
+    SetWindowPos(input_, visual_, win.left, win.top, width, height, SWP_NOACTIVATE | show);
     applied_ = win;
     appliedVisible_ = shown;
     if (becomingVisible)

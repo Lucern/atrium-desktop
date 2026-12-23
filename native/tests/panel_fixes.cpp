@@ -66,6 +66,15 @@ TimerPumpStats PumpTimersWithHiddenOverlay(HINSTANCE inst, const std::function<v
 
 bool RectEq(const RECT& a, const RECT& b) { return a.left == b.left && a.top == b.top && a.right == b.right && a.bottom == b.bottom; }
 
+void ExpectHiddenWithoutBounds(HWND window)
+{
+    EXPECT_FALSE(IsWindowVisible(window));
+    RECT bounds{};
+    ASSERT_TRUE(GetWindowRect(window, &bounds));
+    EXPECT_EQ(bounds.left, bounds.right);
+    EXPECT_EQ(bounds.top, bounds.bottom);
+}
+
 TEST(PanelFixesTest, CalendarCapsuleDates)
 {
     EXPECT_EQ(CalendarCapsuleDate(2026, 11, 18, 2, 2026, false), L"11月18日 星期三") << "Chinese same-year date";
@@ -183,6 +192,72 @@ TEST(PanelFixesTest, OffscreenRestorePlan)
     EXPECT_TRUE(OffscreenBelongsToMonitor(nullptr, monB, monB, monA)) << "off-screen window uses normalNearestMonitor when available";
     EXPECT_TRUE(OffscreenBelongsToMonitor(nullptr, nullptr, monA, monA)) << "off-screen window falls back to primaryMonitor";
     EXPECT_FALSE(OffscreenBelongsToMonitor(nullptr, nullptr, monB, monA)) << "off-screen window without normal monitor is excluded from secondary";
+}
+
+TEST(PanelFixesTest, HiddenSurfaceKeepsOnlyLogicalBoundsUntilReopened)
+{
+    for (bool desktop : {false, true}) {
+        SCOPED_TRACE(desktop);
+        Surface surface(GetModuleHandleW(nullptr), L"Atrium Bounds Test", false, 0, desktop);
+        const RECT box{80, 90, 240, 200};
+        surface.Show(box, false, {}, false);
+        RECT shown{};
+        ASSERT_TRUE(GetWindowRect(surface.Hwnd(), &shown));
+        ASSERT_FALSE(IsRectEmpty(&shown));
+        surface.Hide(false);
+        ExpectHiddenWithoutBounds(surface.Hwnd());
+
+        // A closed panel can still be repositioned during a display refresh.
+        const RECT moved{100, 110, 260, 220};
+        surface.Move(moved);
+        const RECT logical = surface.Rect();
+        EXPECT_TRUE(EqualRect(&logical, &moved));
+        ExpectHiddenWithoutBounds(surface.Hwnd());
+        RECT suggested = moved;
+        SendMessageW(surface.Hwnd(), WM_DPICHANGED, MAKELONG(144, 144), reinterpret_cast<LPARAM>(&suggested));
+        ExpectHiddenWithoutBounds(surface.Hwnd());
+
+        surface.Show(box, false, {}, false);
+        RECT reopened{};
+        ASSERT_TRUE(GetWindowRect(surface.Hwnd(), &reopened));
+        EXPECT_TRUE(EqualRect(&reopened, &shown));
+        surface.Hide(false);
+    }
+}
+
+TEST(PanelFixesTest, AnimatedDismissalClearsBoundsEvenWithEmptyRegion)
+{
+    Surface popup(GetModuleHandleW(nullptr), L"Atrium Popup Bounds Test", false);
+    const HWND window = popup.Hwnd();
+    const RECT box{100, 100, 360, 260};
+    popup.Show(box, false, {}, false);
+    RECT shown{};
+    ASSERT_TRUE(GetWindowRect(window, &shown));
+    ASSERT_FALSE(IsRectEmpty(&shown));
+    // An empty input region alone left the resize cursor over the old rectangle in WinUI.
+    popup.SetRegionNone();
+    RECT region{};
+    EXPECT_EQ(GetWindowRgnBox(window, &region), NULLREGION);
+    popup.Hide();
+    EXPECT_FALSE(popup.Visible());
+    const ULONGLONG deadline = GetTickCount64() + 3000;
+    while (IsWindowVisible(window) && GetTickCount64() < deadline) {
+        MSG msg{};
+        if (PeekMessageW(&msg, window, 0, 0, PM_REMOVE))
+            DispatchMessageW(&msg);
+        else
+            MsgWaitForMultipleObjects(0, nullptr, FALSE, 20, QS_ALLINPUT);
+    }
+    ExpectHiddenWithoutBounds(window);
+    popup.SetRegion({});
+    popup.Show(box, false, {}, false);
+    RECT reopened{};
+    ASSERT_TRUE(GetWindowRect(window, &reopened));
+    EXPECT_TRUE(EqualRect(&shown, &reopened));
+    EXPECT_TRUE(IsWindowVisible(window));
+    EXPECT_NE(GetWindowRgnBox(window, &region), NULLREGION);
+    EXPECT_EQ(SendMessageW(window, WM_NCHITTEST, 0, MAKELPARAM(200, 200)), HTCLIENT);
+    popup.Hide(false);
 }
 
 TEST(PanelFixesTest, ClickThroughAndPeek)

@@ -640,7 +640,7 @@ void Bar::WatchPointer()
         return;
     }
     if (InEdgeRevealZone(edge_, p, window_, monitor_, scene_.bar, summonPx) || dragging_ || (keepShown && keepShown()) || (previewOpen && previewOpen()) ||
-        now < summonGraceUntil_) {
+        now < follow_.graceUntil) {
         leftAt_ = 0;
         return;
     }

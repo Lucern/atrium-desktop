@@ -26,7 +26,7 @@ void Bar::HandleTouchDown(HWND h, uint32_t id, POINT pt, ULONGLONG now)
         revealed_ = true;
         revealedOverGame_ = false;
         leftAt_ = 0;
-        summonGraceUntil_ = now + 1200;
+        follow_.graceUntil = now + 1200;
         UpdateAutoHide();
     }
     if (tracking_) {

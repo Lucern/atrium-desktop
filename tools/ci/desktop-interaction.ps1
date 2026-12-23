@@ -69,7 +69,19 @@ function Open-TestPanel([string]$Name, [byte[]]$Keys) {
     [uint32]$owner = 0
     [void][AtriumVerify.Desktop]::GetWindowThreadProcessId($window, [ref]$owner)
     if ($owner -ne $CoreId) { throw "$Name belongs to a different process." }
+    $bounds = [AtriumVerify.Desktop+Rect]::new()
+    if (![AtriumVerify.Desktop]::GetWindowRect($window, [ref]$bounds) -or
+        $bounds.Right -le $bounds.Left -or $bounds.Bottom -le $bounds.Top) { throw "$Name opened without bounds." }
     $window
+}
+function Wait-PanelDismissed([string]$Name, [IntPtr]$Window) {
+    # A hidden HWND with an empty region can still leave a resize cursor over WinUI controls.
+    Wait-DesktopState "$Name dismissal and empty bounds" {
+        $rect = [AtriumVerify.Desktop+Rect]::new()
+        ![AtriumVerify.Desktop]::IsWindowVisible($Window) -and
+            [AtriumVerify.Desktop]::GetWindowRect($Window, [ref]$rect) -and
+            $rect.Left -eq $rect.Right -and $rect.Top -eq $rect.Bottom
+    }
 }
 function Test-PanelShortcut([string]$Name, [byte[]]$Keys) {
     $panel = Open-TestPanel $Name $Keys
@@ -81,7 +93,7 @@ function Test-PanelShortcut([string]$Name, [byte[]]$Keys) {
     Start-Sleep -Milliseconds 220
     if ([AtriumVerify.Desktop]::GetForegroundWindow() -ne $panel) { throw "Cycle $i lost $Name focus while clearing the search." }
     Send-DesktopShortcut @(0x1b) # Escape
-    Wait-DesktopState "$Name dismissal" { ![AtriumVerify.Desktop]::IsWindowVisible($panel) }
+    Wait-PanelDismissed $Name $panel
     Wait-DesktopState "focus restoration after $Name" { [AtriumVerify.Desktop]::GetForegroundWindow() -eq $SettingsWindow }
 }
 function Invoke-DesktopClick([IntPtr]$Target, [int]$X, [int]$Y) {
@@ -104,7 +116,7 @@ try {
         if (![AtriumVerify.Desktop]::GetWindowRect($sheet, [ref]$bounds)) { throw 'Missing Launchpad bounds.' }
         # The empty margin on the full-screen sheet dismisses it.
         Invoke-DesktopClick $sheet ($bounds.Left + 12) ($bounds.Bottom - 12)
-        Wait-DesktopState 'Launchpad dismissal' { ![AtriumVerify.Desktop]::IsWindowVisible($sheet) }
+        Wait-PanelDismissed Launchpad $sheet
         if ([AtriumVerify.Desktop]::GetWindowRgn($sheet, $region) -ne 1) { throw 'Closed Launchpad retained its hit region.' }
         Wait-DesktopState 'focus restoration' { [AtriumVerify.Desktop]::GetForegroundWindow() -eq $SettingsWindow }
         $completed = $i - $warmup

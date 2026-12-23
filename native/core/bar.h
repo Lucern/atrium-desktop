@@ -16,6 +16,7 @@
 // The render thread also draws the glass layer of Atrium's popups.
 #pragma once
 
+#include "bar_follow.h"
 #include "ui/display_setup.h"
 #include "near_hover.h"
 #include "render/bar_painter.h"
@@ -387,7 +388,7 @@ private:
     void UpdateNearWatch(); // starts or stops that watch (shown bar, hoverRise on)
     void WatchRender();    // a stuck render thread: its stacks written once to a dump beside core.log
     void WatchDisplays();  // summon the shared Dock on another display, after the hover delay
-    void WatchDisplaysIfNeeded(); // its timer, in the follow mode with several displays
+    void WatchDisplaysIfNeeded(bool displayChanged = false); // its timer, in the follow mode with several displays
     void Raise();
     struct TopWindowScan {
         bool trayAbove = false;
@@ -497,9 +498,7 @@ private:
     std::vector<UINT> displayDpis_;
     std::wstring activeDisplay_;
     std::wstring displayOverride_; // an extra taskbar in all-displays mode
-    HMONITOR summonMonitor_ = nullptr;
-    ULONGLONG summonAt_ = 0;
-    ULONGLONG summonGraceUntil_ = 0;
+    BarFollow follow_;
     unsigned displayGeneration_ = 0;
     float scale_ = 1;
     winrt::com_ptr<IDWriteFactory3> dwrite_; // UI-thread text measurement

@@ -1,5 +1,6 @@
 #include "bar.h"
 #include "bar_edge.h"
+#include "bar_follow.h"
 #include "bar_stacking.h"
 #include "shell/displays.h"
 #include "ui/menu_bar.h"
@@ -398,6 +399,66 @@ TEST(BarEdgeTest, ChooseAutoBarRoomWidthHysteresis)
     EXPECT_EQ(ChooseAutoBarRoomWidth(0, 700, 500, 320), 700);
     EXPECT_EQ(ChooseAutoBarRoomWidth(1500, 800, 1000, 320), 1000);
     EXPECT_EQ(ChooseAutoBarRoomWidth(0, 400, 1000, 0), 401);
+}
+
+TEST(BarEdgeTest, FollowSurvivesWorkAreaRefreshAndSettingsReapply)
+{
+    auto* const external = reinterpret_cast<HMONITOR>(2);
+    std::vector<DisplayInfo> screens{{reinterpret_cast<HMONITOR>(1), L"primary", {0, 0, 3200, 2000}, {}, true},
+                                     {external, L"external", {-2560, 96, 0, 1696}, {-2560, 96, 0, 1696}, false}};
+    BarFollow follow;
+    ASSERT_TRUE(follow.Configure(true, false));
+    auto sample = [&](ULONGLONG ms) {
+        return follow.AtEdge(screens.back(), BarEdge::Bottom, {-1280, 1695}, false, 1.5f) && follow.Dwell(external, BarEdge::Bottom, ms, 450);
+    };
+    EXPECT_FALSE(sample(0));
+    for (ULONGLONG ms : {150ULL, 300ULL, 449ULL}) {
+        const auto before = screens;
+        screens.back().work.bottom -= 10;
+        // RefreshDisplays followed by Apply and SetVisible must not re-arm the OS timer.
+        EXPECT_FALSE(follow.Configure(true, !SameDisplayLayout(before, screens)));
+        EXPECT_FALSE(follow.Configure(true, false));
+        EXPECT_FALSE(sample(ms));
+    }
+    EXPECT_TRUE(sample(450));
+    follow.graceUntil = 1650;
+    EXPECT_FALSE(follow.Configure(true, false));
+    EXPECT_EQ(follow.graceUntil, 1650u);
+}
+
+TEST(BarEdgeTest, FollowRequiresContinuousDwellOnOneEdge)
+{
+    const DisplayInfo left{reinterpret_cast<HMONITOR>(2), L"left", kScreen, kScreen, false};
+    const DisplayInfo right{reinterpret_cast<HMONITOR>(3), L"right", {1920, 0, 3840, 1080}, {}, false};
+    BarFollow follow;
+    follow.Configure(true, false);
+    auto sample = [&](const DisplayInfo& display, BarEdge edge, POINT point, ULONGLONG ms) {
+        return follow.AtEdge(display, edge, point, false, 1.f) && follow.Dwell(display.monitor, edge, ms, 450);
+    };
+    EXPECT_FALSE(sample(left, BarEdge::Bottom, {-1, 1079}, 0));
+    EXPECT_FALSE(sample(left, BarEdge::Bottom, {-1, 800}, 280)); // leave the edge
+    EXPECT_FALSE(sample(left, BarEdge::Bottom, {-1, 1079}, 500));
+    EXPECT_FALSE(sample(left, BarEdge::Right, {-1, 1079}, 950)); // same corner, new edge
+    EXPECT_FALSE(sample(right, BarEdge::Right, {3839, 1079}, 1400));
+    EXPECT_FALSE(sample(right, BarEdge::Right, {3839, 1079}, 1849));
+    EXPECT_TRUE(sample(right, BarEdge::Right, {3839, 1079}, 1850));
+}
+
+TEST(BarEdgeTest, FollowResetsOnDisplayChangeOrDisable)
+{
+    auto* const monitor = reinterpret_cast<HMONITOR>(2);
+    const std::vector<DisplayInfo> before{{monitor, L"external", kScreen, kScreen, false}};
+    auto after = before;
+    after.front().bounds.bottom += 100;
+    BarFollow follow;
+    follow.Configure(true, false);
+    EXPECT_FALSE(follow.Dwell(monitor, BarEdge::Bottom, 0, 450));
+    EXPECT_FALSE(follow.Configure(true, !SameDisplayLayout(before, after)));
+    EXPECT_FALSE(follow.Dwell(monitor, BarEdge::Bottom, 450, 450));
+    EXPECT_TRUE(follow.Configure(false, false));
+    EXPECT_TRUE(follow.Configure(true, false));
+    EXPECT_FALSE(follow.Dwell(monitor, BarEdge::Bottom, 900, 450));
+    EXPECT_TRUE(follow.Dwell(monitor, BarEdge::Bottom, 1350, 450));
 }
 
 TEST(BarEdgeTest, MouseEdgeSummonLayers012)
