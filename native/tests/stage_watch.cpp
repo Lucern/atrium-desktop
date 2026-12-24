@@ -53,6 +53,41 @@ TEST(StageWatchTest, OuterEdgeVsInteriorSeamReveal)
     EXPECT_FALSE(fileDragBlocked.atEdge) << "button drag without dragWindow does not auto-reveal edge";
 }
 
+TEST(StageWatchTest, PrimaryRightSeamToleratesSmallOvershootOnlyFromThisDisplay)
+{
+    const RECT primary{0, 0, 3840, 2160};
+    atrium::StageEdgeDwell dwell;
+    // A 1920 x 1080 display starts at x=3840. At 150% the 4 DIP tolerance covers six pixels.
+    auto ready = [&](LONG x, ULONGLONG now, bool shared = false, bool drag = false) {
+        return dwell.Update(primary, primary, {x, 500}, true, true, shared, 1.5f, drag, false, now);
+    };
+    EXPECT_FALSE(ready(3840, 100));
+    EXPECT_FALSE(ready(3840, 300)) << "resting on the secondary display alone must not open the primary strip";
+    EXPECT_FALSE(ready(3838, 400));
+    EXPECT_FALSE(ready(3841, 499));
+    EXPECT_TRUE(ready(3845, 500)) << "the seam retains its original 100 ms dwell";
+    EXPECT_FALSE(ready(3846, 501));
+    EXPECT_FALSE(ready(3840, 700));
+    EXPECT_FALSE(ready(3600, 800));
+    EXPECT_FALSE(ready(3840, 1050)) << "crossed the entire band between idle samples";
+    EXPECT_TRUE(ready(3840, 1150));
+    EXPECT_FALSE(ready(3840, 1160, true)) << "the secondary display's own left strip wins";
+    EXPECT_FALSE(ready(3839, 1200));
+    EXPECT_FALSE(ready(3840, 1300, false, true));
+}
+
+TEST(StageWatchTest, LeftSeamAndOuterEdgeOnStaggeredDisplays)
+{
+    const RECT primary{0, 0, 3840, 2160};
+    atrium::StageEdgeDwell dwell;
+    auto ready = [&](POINT p, ULONGLONG now) { return dwell.Update(primary, primary, p, false, p.y < 1080, false, 1.5f, false, false, now); };
+    EXPECT_FALSE(ready({4, 800}, 100));
+    EXPECT_TRUE(ready({-1, 800}, 200));
+    EXPECT_FALSE(ready({-1, 1200}, 210));
+    EXPECT_FALSE(ready({0, 1200}, 220));
+    EXPECT_TRUE(ready({0, 1200}, 260));
+}
+
 TEST(StageWatchTest, DesktopDragDoesNotStowAndSelfResets)
 {
     atrium::StageDesktopStowState state{};

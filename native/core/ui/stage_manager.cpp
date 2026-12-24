@@ -188,7 +188,8 @@ void StageManager::SetSuspended(bool suspended)
         raise_ = nullptr;
         raiseActivate_ = false;
         shown_ = peek_ = inside_ = tracking_ = false;
-        edgeSince_ = leftAt_ = 0;
+        edgeDwell_ = {};
+        leftAt_ = 0;
         desktopStow_ = {};
         buttonHold_ = {};
         lastDecision_ = {};
@@ -217,6 +218,7 @@ void StageManager::SetEnabled(bool on)
         return;
     applied_ = true;
     enabled_ = on;
+    edgeDwell_ = {};
     if (suspended_) {
         if (!on)
             RestoreAll();
@@ -260,6 +262,8 @@ void StageManager::SetOnRight(bool onRight)
     if (onRight == onRight_)
         return;
     onRight_ = onRight;
+    edgeDwell_ = {};
+    coveredAt_ = 0;
     // It comes out again on the other side.
     OnStripDragLeave();
     shown_ = peek_ = false;
@@ -314,6 +318,8 @@ void StageManager::SetMonitor(HMONITOR monitor, bool refresh)
     if (!changed && !refresh)
         return;
     monitor_ = monitor;
+    if (changed)
+        edgeDwell_ = {};
     coveredAt_ = 0;
     if (changed && Active() && monitor_)
         Update(tasks_.Snapshot(true));

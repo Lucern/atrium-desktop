@@ -26,9 +26,9 @@ constexpr float kSlot = kStageBoxH + kSlotGap;
 constexpr float kBarRoom = 88; // the bar floats over the bottom of the work area
 constexpr int kMaxEntries = 6;
 constexpr ULONGLONG kDesktopMs = 250; // the desktop in front this long: it was clicked
-// The pointer at the screen's edge for kEdgeMs brings the strip out; away from it for kPeekLeaveMs
+// The pointer resting on the screen's edge brings the strip out; away from it for kPeekLeaveMs
 // sends it back. Whether a window covers the strip's place is looked at every kCoverMs.
-constexpr ULONGLONG kEdgeMs = 40, kPeekLeaveMs = 350, kCoverMs = 150;
+constexpr ULONGLONG kPeekLeaveMs = 350, kCoverMs = 150;
 constexpr double kRevealInMs = 380, kRevealOutMs = 210, kRevealStagger = 32;
 constexpr motion::Spring kGlide{0.42f, 0.86f};
 constexpr motion::Spring kFadeSpring{0.30f, 1.f};
@@ -421,7 +421,7 @@ bool StageManager::WatchActive(ULONGLONG now) const
 {
     if (dragWindow_ != nullptr || !flights_.empty() || !leaving_.empty() || lastStep_ != 0)
         return true;
-    if (peek_ || edgeSince_ != 0 || inside_ || pressed_ >= 0 || closePressed_ >= 0)
+    if (peek_ || edgeDwell_.since != 0 || inside_ || pressed_ >= 0 || closePressed_ >= 0)
         return true;
     if ((desktopStow_.desktopSince != 0 && !desktopStow_.onDesktop) || desktopStow_.buttonDown)
         return true;
@@ -461,22 +461,23 @@ void StageManager::UpdateAutoHidePeek(POINT p, bool dragging, ULONGLONG now)
         return;
     }
     const MONITORINFO mi = MonitorInfo();
-    const bool adjacentAtPointerY = MonitorFromPoint(POINT{onRight_ ? mi.rcMonitor.right : mi.rcMonitor.left - 1, p.y}, MONITOR_DEFAULTTONULL) != nullptr;
-    const StageEdgeResult edge =
-        EvaluateStageEdge(mi.rcMonitor, mi.rcWork, p, onRight_, adjacentAtPointerY, PopupScale(mi.rcWork), dragging, dragWindow_ != nullptr, kEdgeMs);
-    edgeSince_ = edge.atEdge ? (edgeSince_ ? edgeSince_ : now) : 0;
+    const HMONITOR neighbor = MonitorFromPoint(POINT{onRight_ ? mi.rcMonitor.right : mi.rcMonitor.left - 1, p.y}, MONITOR_DEFAULTTONULL);
+    const bool shared =
+        neighbor && edgeDwell_.fromHere && !PtInRect(&mi.rcMonitor, p) && stageSideOnMonitor && stageSideOnMonitor(neighbor) == (onRight_ ? -1 : 1);
+    const bool ready =
+        edgeDwell_.Update(mi.rcMonitor, mi.rcWork, p, onRight_, neighbor != nullptr, shared, PopupScale(mi.rcWork), dragging, dragWindow_ != nullptr, now);
     if (!autoHide_ && !Covered()) {
         peek_ = false;
         Show();
         return;
     }
-    if (!peek_ && edgeSince_ && now - edgeSince_ >= edge.dwellMs && !FullScreenInFront(monitor_)) {
+    if (!peek_ && ready && !FullScreenInFront(monitor_)) {
         peek_ = true;
         leftAt_ = 0;
     }
     if (peek_) {
         const RECT zone = Zone();
-        if (edge.atEdge || inside_ || PtInRect(&zone, p))
+        if (edgeDwell_.since || inside_ || PtInRect(&zone, p))
             leftAt_ = 0;
         else if (!leftAt_)
             leftAt_ = now;
@@ -537,7 +538,7 @@ void StageManager::Watch()
     }
     if (!Active() || entries_.empty()) {
         peek_ = false;
-        edgeSince_ = 0;
+        edgeDwell_ = {};
         StepDrag(POINT{});
         if (leaving_.empty())
             Hide();

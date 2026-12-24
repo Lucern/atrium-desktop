@@ -28,6 +28,28 @@ inline StageEdgeResult EvaluateStageEdge(RECT monitorRect, RECT workRect, POINT 
     return {hit, outerDwellMs};
 }
 
+// A shared edge has no physical stop. A pointer arriving from this monitor can
+// settle a few pixels across the seam, even between two idle timer samples.
+struct StageEdgeDwell {
+    ULONGLONG since = 0;
+    bool fromHere = false;
+
+    bool Update(RECT monitor, RECT work, POINT cursor, bool right, bool adjacent, bool neighborOwnsEdge, float scale, bool dragging, bool hasDragWindow,
+                ULONGLONG now)
+    {
+        const bool inside = PtInRect(&monitor, cursor) != FALSE;
+        if (!inside && fromHere && adjacent && !neighborOwnsEdge && !dragging) {
+            const LONG overshoot = right ? cursor.x - monitor.right : monitor.left - 1 - cursor.x;
+            if (overshoot >= 0 && overshoot < std::lround(4.f * scale))
+                cursor.x = right ? monitor.right - 1 : monitor.left;
+        }
+        const auto edge = EvaluateStageEdge(monitor, work, cursor, right, adjacent, scale, dragging, hasDragWindow);
+        fromHere = inside || edge.atEdge;
+        since = edge.atEdge ? (since ? since : now) : 0;
+        return since && now - since >= edge.dwellMs;
+    }
+};
+
 struct StageDesktopStowState {
     ULONGLONG desktopSince = 0;
     bool onDesktop = false;

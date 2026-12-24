@@ -88,6 +88,7 @@ public:
     void ReleaseWindow(HWND window);
     std::function<void()> onStateChanged;
     std::function<void(HWND)> onWindowClaimed;
+    std::function<int(HMONITOR)> stageSideOnMonitor;
 
     void SetEnabled(bool on);
     bool Enabled() const { return Active(); }
@@ -427,7 +428,8 @@ private:
     float revealFrom_ = 0;
     double revealStart_ = 0;
     bool peek_ = false;                // shown over the stage because the pointer asked
-    ULONGLONG edgeSince_ = 0, leftAt_ = 0;
+    StageEdgeDwell edgeDwell_;
+    ULONGLONG leftAt_ = 0;
     StageDesktopStowState desktopStow_{};
     StageButtonHoldState buttonHold_{};
     StageSpringLoadState spring_{};

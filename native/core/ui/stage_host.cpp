@@ -178,6 +178,7 @@ void StageHost::ConfigureStage(StageManager& stage, const StageDisplayTarget& ta
             if (other.get() != owner)
                 other->ReleaseWindow(window);
     };
+    stage.stageSideOnMonitor = [this](HMONITOR monitor) { return StageSideOnMonitor(monitor); };
     if (auto it = savedByDisplay_.find(target.id); it != savedByDisplay_.end()) {
         stage.LoadState(it->second);
         savedByDisplay_.erase(it);
