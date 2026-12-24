@@ -11,6 +11,7 @@ Please review this page before opening an issue. Most questions about auto-hide 
   - [Why does the taskbar stay behind when I move the pointer to another display?](#why-does-the-taskbar-stay-behind-when-i-move-the-pointer-to-another-display)
   - [How do I pin a portable app missing from the taskbar picker?](#how-do-i-pin-a-portable-app-missing-from-the-taskbar-picker)
 - [2. Tray shows "Windows notification area is unavailable" or clicks do not respond](#2-tray-shows-windows-notification-area-is-unavailable-or-clicks-do-not-respond)
+  - [Can TranslucentTB or other taskbar customization tools conflict with Atrium?](#can-translucenttb-or-other-taskbar-customization-tools-conflict-with-atrium)
   - [How do I keep a tray icon visible?](#how-do-i-keep-a-tray-icon-visible)
 - [3. Why do icon and text colors keep switching between dark and light?](#3-why-do-icon-and-text-colors-keep-switching-between-dark-and-light)
 - [4. Why are global window open/close animations not supported? (Architecture)](#4-why-are-global-window-openclose-animations-not-supported-architecture)
@@ -63,11 +64,27 @@ Open Launchpad, right-click an empty area, choose **Add app…**, and select the
 
 ## 2. Tray shows "Windows notification area is unavailable" or clicks do not respond
 
-### Conflict with StartAllBack / ExplorerPatcher
+### Can TranslucentTB or other taskbar customization tools conflict with Atrium?
 
-- Tools such as **StartAllBack** and **ExplorerPatcher** inject DLLs into `explorer.exe` and replace Windows' taskbar and tray host.
-- When Atrium detects an active StartAllBack module, it **intentionally yields tray hosting** to avoid fighting over `Shell_TrayWnd` and crashing Explorer, falling back to Explorer UIA forwarding. Because StartAllBack alters the tray window structure, fallback clicks often fail while the Windows taskbar is hidden, triggering the *"Windows notification area is unavailable"* notice.
-- **Workaround**: Two taskbar replacement tools conflict at the shell level and cannot reliably coexist. When using Atrium, **uninstall StartAllBack / ExplorerPatcher** or disable StartAllBack for the current user (Atrium automatically detects this and resumes full tray hosting). If you only want classic right-click menus or File Explorer tweaks, use lightweight tools that do not modify the taskbar.
+**When using Atrium, we recommend disabling all third-party customization tools that inject DLLs into Windows system processes.** Even tools that don’t inject DLLs can conflict with Atrium if they also control the taskbar, notification area, or desktop work area.
+
+If the Windows taskbar keeps reappearing, tray icons disappear, clicks stop working, or maximized windows leave a gap, check the tools below. **This list groups tools by overlapping features.** They use different techniques, and conflicts depend on the version and enabled features.
+
+| Feature | Common tools | What to disable or check first |
+| :--- | :--- | :--- |
+| Taskbar and tray replacements | **StartAllBack / StartIsBack / StartIsBack++ / ExplorerPatcher** | Classic taskbar and tray replacements. StartAllBack can be disabled for the current user |
+| Taskbar appearance and behavior | TranslucentTB, RoundedTB, TaskbarX, TaskbarXI, 7+ Taskbar Tweaker | Transparency, rounded corners, icon centering, auto-hide, and mouse actions |
+| Windows customization modules | Windhawk | Taskbar, tray, and Start menu mods such as Windows 11 Taskbar Styler and Taskbar height and icon size |
+| Start menu and shortcuts | Start11, Start10, Open-Shell, Classic Shell | Start button replacement, Windows key handling, and taskbar enhancements |
+| Desktop shells and docks | Seelen UI, WacOS, MyDockFinder, BitDock, Winstep Nexus, ObjectDock | Hiding the Windows taskbar, edge activation, and space reserved for a dock |
+| Status bars and multi-monitor taskbars | YASB, DisplayFusion, Actual Multiple Monitors | Bars sharing the same edge, reserved work areas, and secondary taskbars |
+
+- **TranslucentTB** adjusts the transparency of the Windows taskbar. It uses DLL injection to run code inside Windows Explorer (`explorer.exe`). Include it in your checks even if Atrium hides the Windows taskbar.
+- **StartAllBack** and **ExplorerPatcher** can change the structure of the taskbar or notification area. When Atrium detects an active StartAllBack taskbar, it yields tray hosting and relies on Explorer to forward clicks. If the Windows taskbar is hidden, you may see “Windows notification area is unavailable.” See [#139](https://github.com/wynter-yaxley/atrium-desktop/issues/139) and [#172](https://github.com/wynter-yaxley/atrium-desktop/issues/172).
+
+**How can I check for a conflict?** Quit the relevant tools or disable the features listed above. Restart Explorer or sign back in if prompted, then repeat the same steps with only Atrium running. If the problem goes away, re-enable the other tools one at a time and test after each change. If you confirm a conflict, let just one tool control the affected feature.
+
+If the problem persists with Atrium alone, include the tool names and versions, the results before and after disabling them, and `core.log` in your report.
 
 ### Other tray checks
 
@@ -94,7 +111,7 @@ This is Atrium's **automatic adaptive ink (contrast protection)**, not a renderi
 
 ## 4. Why are global window open/close animations not supported? (Architecture)
 
-Atrium follows a fundamentally different technical approach from tools like **MyDockFinder**, **Seelen UI**, **YASB**, and **Wacos**:
+Atrium runs in its own processes to prioritize system stability and compatibility.
 
 - **Atrium never injects DLLs into Windows (`explorer.exe`, DWM, or any third-party process)** and never patches system files.
 - This prioritizes **system stability, Windows update resilience, and safety** (avoiding third-party crashes and false positives from antivirus or game anti-cheat software).

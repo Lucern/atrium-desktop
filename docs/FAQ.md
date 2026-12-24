@@ -11,6 +11,7 @@
   - [鼠标移到另一块屏幕，任务栏为什么没跟过来？](#鼠标移到另一块屏幕任务栏为什么没跟过来)
   - [任务栏里找不到免安装的绿色软件，怎么固定？](#任务栏里找不到免安装的绿色软件怎么固定)
 - [2. 托盘提示「系统托盘暂时无法打开」或双击/右键无响应](#2-托盘提示系统托盘暂时无法打开或双击右键无响应)
+  - [TranslucentTB 等任务栏美化工具会和 Atrium 冲突吗？](#translucenttb-等任务栏美化工具会和-atrium-冲突吗)
   - [怎么让常用的托盘图标一直显示？](#怎么让常用的托盘图标一直显示)
 - [3. 为什么图标和文字颜色会一会儿深色一会儿浅色？](#3-为什么图标和文字颜色会一会儿深色一会儿浅色)
 - [4. 为什么不做全局窗口开关动画？Atrium 的技术路线是什么？](#4-为什么不做全局窗口开关动画atrium-的技术路线是什么)
@@ -63,11 +64,27 @@
 
 ## 2. 托盘提示「系统托盘暂时无法打开」或双击/右键无响应
 
-### 与 StartAllBack / ExplorerPatcher 等任务栏工具冲突
+### TranslucentTB 等任务栏美化工具会和 Atrium 冲突吗？
 
-- **StartAllBack**、**ExplorerPatcher** 等工具会向 `explorer.exe` 注入 DLL 并改写系统任务栏和托盘结构。
-- Atrium 检测到活跃的 StartAllBack 时，为了避免两套任务栏互相争抢导致资源管理器崩溃或反复重启，会 **主动退让托盘接管**，回退为通过资源管理器转发；而改写后的托盘窗口在系统任务栏隐藏时往往无法转发，从而弹出「系统托盘暂时无法打开」。
-- **解决方法**：两款任务栏改造工具在底层互斥，无法完美共存。主力使用 Atrium 时，建议 **卸载 StartAllBack / ExplorerPatcher**，或在 StartAllBack 中勾选 **为当前用户禁用**（禁用后 Atrium 会自动恢复完整托盘接管）。若只想要经典右键菜单等细节功能，建议改用不接管任务栏的轻量工具。
+**使用 Atrium 时，建议停用所有会向 Windows 系统进程注入 DLL 的第三方美化工具。** 即使工具不使用 DLL 注入，同时控制任务栏、托盘或桌面工作区也可能引发冲突。
+
+如果系统任务栏反复弹出、托盘图标缺失、点击无响应或窗口最大化后屏幕边缘留白，请按下表排查。**清单按功能重叠列举**，各工具的实现方式不同，是否冲突取决于版本和启用的功能。
+
+| 功能 | 常见工具 | 优先停用或检查 |
+| :--- | :--- | :--- |
+| 任务栏和托盘改造 | **StartAllBack / StartIsBack / StartIsBack++ / ExplorerPatcher** | 经典任务栏、托盘替换。StartAllBack 可选「为当前用户禁用」 |
+| 任务栏外观和行为 | TranslucentTB、RoundedTB、TaskbarX、TaskbarXI、7+ Taskbar Tweaker | 透明、圆角、图标居中、自动隐藏及鼠标操作 |
+| 系统修改模块 | Windhawk | 修改任务栏、托盘、开始菜单的模块，如 Windows 11 Taskbar Styler、Taskbar height and icon size |
+| 开始菜单与快捷键 | Start11、Start10、Open-Shell、Classic Shell | 开始按钮替换、Win 键接管、任务栏增强 |
+| 桌面替换与 Dock | Seelen UI、WacOS、MyDockFinder、BitDock、Winstep Nexus、ObjectDock | 隐藏系统任务栏、屏幕边缘唤出、为 Dock 预留空间 |
+| 状态栏与多屏任务栏 | YASB、DisplayFusion、Actual Multiple Monitors | 同一屏幕边缘的状态栏、工作区预留、副屏任务栏 |
+
+- **TranslucentTB** 主要调整系统任务栏的透明效果。它会通过 DLL 注入在 Windows 资源管理器（`explorer.exe`）中运行代码。即使 Atrium 已隐藏系统任务栏，也请将它列入排查范围。
+- **StartAllBack、ExplorerPatcher** 等工具可以改动系统任务栏或托盘结构。检测到 StartAllBack 正在接管任务栏时，Atrium 会主动让出托盘接管，改由资源管理器转发点击。此时如果系统任务栏已隐藏，可能出现「系统托盘暂时无法打开」的提示。 相关反馈见 [#139](https://github.com/wynter-yaxley/atrium-desktop/issues/139) 和 [#172](https://github.com/wynter-yaxley/atrium-desktop/issues/172)。
+
+**如何确认冲突？** 先退出相关工具或停用上表中的功能。按工具提示重启资源管理器或重新登录，然后单独运行 Atrium，重复刚才的操作。如果问题消失，再逐个启用其他工具，每次只启用一个并复测。确认冲突后，建议只保留一款工具控制相同功能。
+
+如果单独运行 Atrium 仍有问题，请在反馈时附上工具名称、版本、停用前后的结果和 `core.log`。
 
 ### 其他托盘交互自查
 
@@ -94,7 +111,7 @@
 
 ## 4. 为什么不做全局窗口开关动画？Atrium 的技术路线是什么？
 
-Atrium 与 **MyDockFinder**、**Seelen UI**、**YASB**、**Wacos** 等项目走的是不同的技术路线：
+Atrium 采用进程外实现，优先考虑系统稳定性和兼容性。
 
 - **Atrium 坚持不向系统（`explorer.exe`、DWM 或任何第三方应用进程）注入任何 DLL**，也不修改系统文件。
 - 这样做的首要目的是 **系统稳定性、系统大版本升级兼容性与安全性**，尽量避免系统更新后崩溃、第三方软件异常，以及杀毒软件或游戏反作弊误报。
