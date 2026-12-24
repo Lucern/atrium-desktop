@@ -7,10 +7,16 @@ Please review this page before opening an issue. Most questions about auto-hide 
 ## Contents
 
 - [1. Why does the taskbar or menu bar auto-hide? (Visibility modes)](#1-why-does-the-taskbar-or-menu-bar-auto-hide-visibility-modes)
+  - [Did Atrium quit when I launched a game? Why does the Win key open Windows Start?](#did-atrium-quit-when-i-launched-a-game-why-does-the-win-key-open-windows-start)
+  - [Why does the taskbar stay behind when I move the pointer to another display?](#why-does-the-taskbar-stay-behind-when-i-move-the-pointer-to-another-display)
+  - [How do I pin a portable app missing from the taskbar picker?](#how-do-i-pin-a-portable-app-missing-from-the-taskbar-picker)
 - [2. Tray shows "Windows notification area is unavailable" or clicks do not respond](#2-tray-shows-windows-notification-area-is-unavailable-or-clicks-do-not-respond)
+  - [How do I keep a tray icon visible?](#how-do-i-keep-a-tray-icon-visible)
 - [3. Why do icon and text colors keep switching between dark and light?](#3-why-do-icon-and-text-colors-keep-switching-between-dark-and-light)
 - [4. Why are global window open/close animations not supported? (Architecture)](#4-why-are-global-window-openclose-animations-not-supported-architecture)
+  - [Will Atrium include cursor themes or wallpaper management?](#will-atrium-include-cursor-themes-or-wallpaper-management)
 - [5. Atrium is invisible in remote desktop/recording, or glass only shows static wallpaper](#5-atrium-is-invisible-in-remote-desktoprecording-or-glass-only-shows-static-wallpaper)
+  - [Why does WeChat lack the Genie effect or disappear behind the glass?](#why-does-wechat-lack-the-genie-effect-or-disappear-behind-the-glass)
 - [6. Privileges, optional services, and clean uninstall](#6-privileges-optional-services-and-clean-uninstall)
 - [7. Still need to report a bug? What to include](#7-still-need-to-report-a-bug-what-to-include)
 
@@ -36,6 +42,23 @@ In **Settings › Taskbar › Visibility** and **Settings › Menu bar › Visib
 - **Why do a few custom-chrome apps (such as Adobe Photoshop) still cover the taskbar when maximized?**
   - Some apps using custom `WS_POPUP` frames ignore the system work area when maximized (especially on Windows 10) and cover the full screen. If **Dodge windows** is on, the taskbar steps aside as designed; turn **Dodge windows** off if you want Atrium to stay on top.
 
+### Did Atrium quit when I launched a game? Why does the Win key open Windows Start?
+
+If the Windows taskbar also reappears, check **Settings › System › Pause Atrium during games**. This option is off by default. When enabled, Atrium pauses rendering, background capture, and Win-key handling when it detects a running game to reduce the impact on frame rates. **Atrium stays running and resumes automatically when the game exits.** Switching back to the desktop can leave the game running.
+
+- **To resume for this session**, right-click the Atrium icon in the Windows notification area and choose **Resume Atrium (paused for game)**.
+- **To keep using Atrium during games**, turn off the setting. The taskbar still stays out of the way in full-screen games to prevent accidental clicks at the screen edge.
+
+Related reports include [frame drops in games #318](https://github.com/wynter-yaxley/atrium-desktop/issues/318) and [the pointer disappearing in a game #337](https://github.com/wynter-yaxley/atrium-desktop/issues/337).
+
+### Why does the taskbar stay behind when I move the pointer to another display?
+
+Turn on **Settings › Displays › Taskbar follows the pointer**. Rest the pointer at the edge assigned to the taskbar on the target display, such as the bottom edge, for the **Cross-display dwell time** (450 ms by default). Crossing between displays alone does not move the taskbar. Finish dragging any files or icons and close any open Atrium panels before trying again.
+
+### How do I pin a portable app missing from the taskbar picker?
+
+Open Launchpad, right-click an empty area, choose **Add app…**, and select the program’s `.exe` file. Then go to **Settings › Taskbar › Pinned apps**, click **Add app…**, and select the newly added app.
+
 ---
 
 ## 2. Tray shows "Windows notification area is unavailable" or clicks do not respond
@@ -51,6 +74,10 @@ In **Settings › Taskbar › Visibility** and **Settings › Menu bar › Visib
 - **Full native tray interaction is supported**: Atrium supports **left-click, double-click, middle-click, and right-click context menus**, matching Windows' native tray behavior. The tray panel width also adapts automatically between **4 and 6 columns** based on icon count (for example, 5–6 icons form a single 5–6 column row, 7–8 icons split evenly into 2×4).
 - **Check "Host tray icons"**: Ensure **Host tray icons** is enabled in Settings. If an app was launched before Atrium started, restart Atrium or reopen that app so it registers with Atrium's tray host.
 - **Elevated apps (UIPI)**: If a tray app runs as Administrator while Atrium runs unelevated, Windows UIPI blocks standard-privilege messages to it. Run both at the same privilege level (or enable Atrium's administrator mode).
+
+### How do I keep a tray icon visible?
+
+Open the taskbar’s tray panel and drag the running app’s icon to the **top menu bar**. To keep a shortcut after the app exits, turn off **Settings › Menu bar › Only show running apps**. Turn it on to show the icon only while the app has a live tray icon.
 
 ---
 
@@ -73,6 +100,12 @@ Atrium follows a fundamentally different technical approach from tools like **My
 - This prioritizes **system stability, Windows update resilience, and safety** (avoiding third-party crashes and false positives from antivirus or game anti-cheat software).
 - Because of this non-invasive design, global open/close animations for arbitrary Windows applications are **out of scope**: without process/DWM injection, intercepting window creation and destruction out-of-process requires constant full-window background snapshotting and races against unrendered first frames or already-destroyed windows, causing white/stale flashes, double animations, and high memory/CPU usage.
 
+### Will Atrium include cursor themes or wallpaper management?
+
+**No.** Mature tools already cover both needs. You can apply a complete pointer scheme through Windows or a dedicated cursor utility, rotate images with the Windows wallpaper slideshow, or manage live wallpapers with Wallpaper Engine.
+
+To keep Atrium lightweight and avoid conflicts with other customization tools, Atrium leaves your system pointer and wallpaper settings in place. It won't replace your cursors, include a wallpaper library or slideshow, or switch glass presets with each wallpaper. We’ll focus on compatibility with existing tools and on keeping glass effects consistent and text readable across different backgrounds.
+
 ---
 
 ## 5. Atrium is invisible in remote desktop/recording, or glass only shows static wallpaper
@@ -92,6 +125,14 @@ These two frequently reported behaviors are **two sides of the same mechanism** 
   - Even if you did not select **Always enabled**, keeping the default **Auto** mode while **RustDesk** or **UU Remote** is running in the background automatically triggers this mode.
   - **To restore live refraction**: exit RustDesk / UU Remote when not in use, or set **Settings › System › Remote control compatibility** to **Disabled**.
 - **Hybrid GPU laptop / capture fallback**: On some iGPU + dGPU laptops, if desktop capture fails or returns black frames due to GPU adapter mismatch, Atrium falls back to wallpaper so the glass does not turn black. In Windows **Settings › System › Display › Graphics**, set `Atrium.exe` to **Power saving** (matching the display-driving GPU) and restart Atrium; if it persists, attach `core.log`.
+
+### Why does WeChat lack the Genie effect or disappear behind the glass?
+
+Move Notepad behind the taskbar. If the glass shows Notepad but only shows the wallpaper behind WeChat, check **WeChat › Settings › General › Hide Weixin main window during demonstration**. When enabled, Windows may exclude the WeChat window from capture. The glass then shows whatever is behind WeChat, and the minimize animation may have no window snapshot to use.
+
+If you do not need to hide your chats, turn off the option, quit WeChat completely, reopen it, and test both the glass and the minimize animation. **Your chats may then appear in recordings and screen shares.** Leave the option enabled if you need that protection.
+
+[A WeChat user confirmed this restored live glass in #302](https://github.com/wynter-yaxley/atrium-desktop/issues/302#issuecomment-7474547378). If the glass shows only wallpaper for every app, see Case B above.
 
 ---
 
