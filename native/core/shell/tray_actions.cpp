@@ -596,13 +596,14 @@ tray::ResolvedTarget ResolveClickTarget(const TrayIcon& icon, const tray::ShellS
     return resolved;
 }
 
-bool ObserveTrayResponse(const std::wstring& exe, DWORD targetPid, tray::Action action, const ResponseState& before, bool accepted, HANDLE stopEvent)
+template<class Wait>
+bool ObserveTrayResponse(const std::wstring& exe, DWORD targetPid, tray::Action action, const ResponseState& before, bool accepted, Wait&& wait)
 {
     const ULONGLONG until = GetTickCount64() + (!accepted ? 40 : action == tray::Action::Right ? 500 : 280);
     do {
         if (ResponseChanged(before, CaptureResponse(exe, targetPid, action), action))
             return true;
-        if (!tray_detail::WaitStep(stopEvent, 20))
+        if (!wait())
             return false;
     } while (GetTickCount64() < until);
     return false;
@@ -940,7 +941,18 @@ void TrayModel::RunClickJob(IUIAutomation* uia, const Job& job, const tray::Shel
     LogClickBegin(job.action, requestIcon, target);
     const DWORD targetPid = requestIcon.pid ? requestIcon.pid : tray::RecordPid(requestIcon.recordId);
     const auto before = CaptureResponse(requestIcon.exe, targetPid, job.action);
-    auto observe = [&](bool accepted) { return ObserveTrayResponse(requestIcon.exe, targetPid, job.action, before, accepted, stopEvent_); };
+    auto observe = [&](bool accepted) {
+        // Once the shell accepted the first click there is nothing to retry. Do not spend the
+        // rest of the double-click interval waiting for a window before sending the second.
+        auto wait = [&] {
+            std::unique_lock lock(mutex_);
+            return !cv_.wait_for(lock, std::chrono::milliseconds(20), [&] {
+                return stop_ || (accepted && job.action == tray::Action::Left && !jobs_.empty() &&
+                                 (jobs_.front().action == tray::Action::DoubleContinuation || jobs_.front().remote == tray::HostAction::DoubleContinuation));
+            });
+        };
+        return ObserveTrayResponse(requestIcon.exe, targetPid, job.action, before, accepted, wait);
+    };
     auto invoke = [&](tray::Route route) { return InvokeTrayRoute(target, session, job.action, route); };
     auto result = tray::Dispatch(job.action, target && target->toolbar, invoke, observe);
     if (target && target->element && result.outcome == tray::Outcome::Unavailable && !result.attempts.empty() &&

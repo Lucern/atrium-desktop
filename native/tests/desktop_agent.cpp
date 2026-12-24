@@ -812,6 +812,58 @@ TEST(DesktopAgentTest, HostOversizedIconAndReconnectResync)
     EXPECT_EQ(hostExit.load(), 0) << "resync test host exited cleanly";
 }
 
+TEST(DesktopAgentTest, LiveTrayUpdateKeepsDoubleClickOnTheSameIcon)
+{
+    const auto cmdPipe = UniquePipe(L"LiveTrayCmd", 51), evtPipe = UniquePipe(L"LiveTrayEvt", 51);
+    const DWORD pid = GetCurrentProcessId();
+    std::atomic_int sent{0};
+    MockCmdServer server(cmdPipe, pid, 506, [&](const AgentCommandMessage& cmd, AgentCommandReply& reply) {
+        reply.ok = true;
+        if (cmd.type == AgentCommandType::TraySend) {
+            EXPECT_EQ(cmd.key, L"hwnd:100:2");
+            EXPECT_EQ(cmd.action, sent.load() == 0 ? tray::HostAction::Left : tray::HostAction::DoubleContinuation);
+            reply.sendStatus = HostSendStatus::Sent;
+            ++sent;
+        }
+        return true;
+    });
+    TrayModel model(nullptr, 0);
+    DesktopAgentCallbacks cb;
+    cb.onTrayChanged = [&] { model.NotifyRemoteChanged(); };
+    DesktopAgentClient client(cb, MakeLoopbackOpts(cmdPipe, evtPipe, pid, 506));
+    ASSERT_TRUE(WaitUntil([&] { return client.Running() && client.EvtServerReady(); }));
+    model.SetDesktopAgent(&client);
+    TrayAgentResetGuard resetGuard(&model);
+    client.SetTrayHosting(true);
+    ASSERT_TRUE(client.Hosting());
+
+    // Two icons from the same process. The second updates between the button releases, without a shell rescan.
+    AgentEventMessage snap{AgentEventType::TraySnapshot};
+    snap.snapshot.icons = {
+        {L"hwnd:100:1", 100, 1, 0x460, 4, true, L"Settings", L"meter.exe", pid, 1, false, 1, false, 1, 1, {1, 2, 3, 255}},
+        {L"hwnd:100:2", 100, 2, 0x460, 4, true, L"10%", L"meter.exe", pid, 2, false, 2, false, 1, 1, {4, 5, 6, 255}},
+    };
+    std::string reply;
+    ASSERT_TRUE(SendNamedPipeOneShot(evtPipe, SerializeAgentEvent(snap), reply, 2000));
+    const auto first = model.Icons();
+    ASSERT_EQ(first.size(), 2u);
+    model.Click(first[1], false);
+    auto& meter = snap.snapshot.icons[1];
+    meter.imageVersion = 3;
+    meter.pixels = {7, 8, 9, 255};
+    meter.tip = L"20%";
+    ASSERT_TRUE(SendNamedPipeOneShot(evtPipe, SerializeAgentEvent(snap), reply, 2000));
+    const auto next = model.Icons();
+    ASSERT_EQ(next.size(), 2u);
+    ASSERT_TRUE(next[1].image);
+    EXPECT_EQ(next[1].image->Bytes(), meter.pixels);
+    EXPECT_EQ(next[1].tip, meter.tip);
+    EXPECT_FALSE(tray::SameGestureTarget(first[1].Target(), next[0].Target()));
+    ASSERT_TRUE(tray::SameGestureTarget(first[1].Target(), next[1].Target()));
+    model.DoubleClick(next[1], true);
+    EXPECT_TRUE(WaitUntil([&] { return sent.load() == 2; }));
+}
+
 TEST(DesktopAgentTest, TrayModelSendHostedNoUntrustedRelay)
 {
     constexpr UINT kCallbackMsg = WM_APP + 77;

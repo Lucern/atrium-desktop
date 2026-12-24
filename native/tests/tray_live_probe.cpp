@@ -14,13 +14,16 @@ using namespace atrium;
 namespace {
 constexpr UINT kResult = WM_APP + 42;
 int g_completion = -1;
+int g_completions = 0;
 HWND g_fixtureView = nullptr;
 bool g_fixtureRespond = true;
 std::vector<std::pair<UINT, UINT>> g_fixtureEvents;
 LRESULT CALLBACK ProbeProc(HWND h, UINT m, WPARAM w, LPARAM l)
 {
-    if (m == kResult && w)
+    if (m == kResult && w) {
         g_completion = int(w);
+        ++g_completions;
+    }
     if (m == WM_TIMER && w == 99) {
         EndMenu();
         return 0;
@@ -89,10 +92,10 @@ void WaitForModelLoaded(TrayModel& model, DWORD timeoutMs)
         PumpFor(10);
 }
 
-void WaitForCompletion(DWORD timeoutMs)
+void WaitForCompletion(DWORD timeoutMs, int count = 1)
 {
     const ULONGLONG deadline = GetTickCount64() + timeoutMs;
-    while (g_completion < 0 && GetTickCount64() < deadline)
+    while ((g_completion < 0 || g_completions < count) && GetTickCount64() < deadline)
         PumpFor(10);
 }
 
@@ -336,7 +339,7 @@ int RunTree(IUIAutomation* uia)
     return 0;
 }
 
-int RunClick(const std::wstring& mode, const wchar_t* exePath, const std::wstring& action)
+int RunClick(const std::wstring& mode, const wchar_t* target, const std::wstring& action)
 {
     WNDCLASSW wc{};
     wc.lpfnWndProc = ProbeProc;
@@ -352,9 +355,9 @@ int RunClick(const std::wstring& mode, const wchar_t* exePath, const std::wstrin
         const auto icons = model.Icons();
         const TrayIcon* chosen = nullptr;
         for (const auto& icon : icons) {
-            if (_wcsicmp(icon.exe.c_str(), exePath) == 0) {
+            if (*target && (_wcsicmp(icon.exe.c_str(), target) == 0 || _wcsicmp(icon.recordId.c_str(), target) == 0)) {
                 if (chosen) {
-                    std::wcerr << L"Ambiguous executable; refusing to choose an icon\n";
+                    std::wcerr << L"Ambiguous target; use the exact identity from the snapshot\n";
                     DestroyWindow(window);
                     return 2;
                 }
@@ -369,13 +372,21 @@ int RunClick(const std::wstring& mode, const wchar_t* exePath, const std::wstrin
                 std::wcout << L"prepared=" << prepared << L'\n';
                 g_completion = -1; // Wait for the actual click, not the overflow's completion.
             }
+            g_completions = 0;
             if (action == L"open")
                 model.OpenIcon(*chosen);
-            else if (action == L"double")
+            else if (action == L"pair") {
+                // Match the panel's two button releases, including the async first click.
+                model.Click(*chosen, false);
+                PumpFor(100);
+                model.DoubleClick(*chosen, true);
+            } else if (action == L"double")
                 model.DoubleClick(*chosen);
             else
                 model.Click(*chosen, action == L"right");
-            WaitForCompletion(10000);
+            WaitForCompletion(10000, action == L"pair" ? 2 : 1);
+            if (action == L"pair" && g_completions < 2)
+                g_completion = -1;
             std::wcout << L"completion=" << g_completion << L" (1=observed,2=system-popup,3=needs-user,4=accepted-unconfirmed,5=explicit-popup)\n";
             result = g_completion == 1 ? 0 : 1;
         }
@@ -401,8 +412,9 @@ int wmain(int argc, wchar_t** argv)
     if (argc == 2 && std::wstring(argv[1]) == L"--tree")
         return RunTree(uia.get());
     if (argc != 4 || (std::wstring(argv[1]) != L"--click" && std::wstring(argv[1]) != L"--visible-click") ||
-        (std::wstring(argv[3]) != L"left" && std::wstring(argv[3]) != L"right" && std::wstring(argv[3]) != L"double" && std::wstring(argv[3]) != L"open")) {
-        std::wcerr << L"usage: tray_live_probe [--click FULL_EXE_PATH left|right|double|open]\n";
+        (std::wstring(argv[3]) != L"left" && std::wstring(argv[3]) != L"right" && std::wstring(argv[3]) != L"double" && std::wstring(argv[3]) != L"open" &&
+         std::wstring(argv[3]) != L"pair")) {
+        std::wcerr << L"usage: tray_live_probe [--click FULL_EXE_PATH_OR_IDENTITY left|right|double|pair|open]\n";
         return 2;
     }
     return RunClick(argv[1], argv[2], argv[3]);
