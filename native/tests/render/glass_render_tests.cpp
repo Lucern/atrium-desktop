@@ -1,6 +1,7 @@
 #include "warp_harness.h"
 
 #include "bar_edge.h"
+#include "ui/surface.h"
 
 #include <algorithm>
 #include <array>
@@ -190,6 +191,52 @@ winrt::com_ptr<ID3D11Texture2D> MakeSolidFp16Texture(const Gpu& gpu, int width, 
     winrt::com_ptr<ID3D11Texture2D> tex;
     winrt::check_hresult(gpu.device->CreateTexture2D(&td, &init, tex.put()));
     return tex;
+}
+
+TEST(GlassRenderTest, AppNamesStayReadableAcrossLightAndDarkWindows)
+{
+    const Gpu gpu = Gpu::ForWarp();
+    auto target = atrium::render_test::CreateWarpD2dTarget(gpu, 420, 192);
+    atrium::Surface surface(GetModuleHandleW(nullptr), L"Atrium text contrast", false, 0);
+    atrium::Canvas c(surface, target.d2d.get(), 1.5f);
+    c.theme = atrium::Theme::For(false);
+    c.halo = false;
+    c.ink = {14, 1, 30, 192, {1, 1, 1, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0}};
+    target.d2d->SetTarget(target.target.get());
+    target.d2d->BeginDraw();
+    target.d2d->Clear(D2D1::ColorF(0, 0, 0, 0));
+    c.BeginGroup(1, 1, 0, 0, 20, 0);
+    c.Text(L"App", D2D1::RectF(0, 0, 260, 32), 16, c.theme.text);
+    c.Text(L"Application Launcher", D2D1::RectF(0, 32, 260, 64), 16, c.theme.text);
+    c.Text(L"Application Launcher", D2D1::RectF(0, 64, 260, 96), 16, c.theme.accentText);
+    // Light window on the right, with a centered, truncated name.
+    for (float& dark : c.ink.dark)
+        dark = 1 - dark;
+    c.Text(L"Application Launcher Settings", D2D1::RectF(0, 96, 125, 128), 16, c.theme.text, DWRITE_FONT_WEIGHT_NORMAL, 1);
+    c.EndGroup();
+    ASSERT_TRUE(SUCCEEDED(target.d2d->EndDraw()));
+    target.d2d->SetTarget(nullptr);
+    const BgraImage image = ReadbackBgra(gpu, target.texture.get());
+    auto checkInk = [&](int row, int left, int right, bool dark) {
+        int count = 0, wrong = 0;
+        for (int y = row * 48; y < (row + 1) * 48; ++y)
+            for (int x = left; x < right; ++x) {
+                const auto pixel = image.At(x, y);
+                if (pixel.a < 100)
+                    continue;
+                ++count;
+                if ((2 * pixel.r < pixel.a) != dark)
+                    ++wrong;
+            }
+        EXPECT_GT(count, 0);
+        EXPECT_EQ(wrong, 0) << "row " << row << ", x " << left << " to " << right;
+    };
+    checkInk(0, 30, 150, true); // empty space in the row must not affect the label
+    checkInk(1, 30, 150, true);
+    checkInk(1, 150, 420, false);
+    checkInk(2, 30, 150, false); // the selection's white ink stays white on accent
+    checkInk(3, 30, 150, false);
+    checkInk(3, 150, 420, true);
 }
 
 TEST(GlassRenderTest, SolidBackdropOpaqueInteriorAndShadow)

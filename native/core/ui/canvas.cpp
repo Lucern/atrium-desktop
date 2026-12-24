@@ -38,6 +38,28 @@ D2D1_RECT_F TransformRect(D2D1_RECT_F r, const D2D1_MATRIX_3X2_F& m)
                        std::max({c0.y, c1.y, c2.y, c3.y}));
 }
 
+// A single light/dark boundary through a label (two windows under the Start menu).
+// Keep the usual majority ink on busy backgrounds. The clip is in local pixels.
+std::optional<float> TextInkBoundary(const InkField& ink, D2D1_RECT_F bounds, const D2D1_MATRIX_3X2_F& transform)
+{
+    if (ink.w < 2 || ink.h <= 0 || transform._11 <= 0 || transform._12 != 0 || transform._21 != 0)
+        return {};
+    const auto p = TransformRect(bounds, transform);
+    const int y = std::clamp(int((p.top + p.bottom) * 0.5f / ink.cellY), 0, ink.h - 1);
+    const int first = std::clamp(int(p.left / ink.cellX), 0, ink.w - 1);
+    const int last = std::clamp(int((p.right - 0.01f) / ink.cellX), 0, ink.w - 1);
+    const auto dark = [&](int x) { return ink.dark[size_t(y) * size_t(ink.w) + size_t(x)] >= 0.5f; };
+    if (first >= last || dark(first) == dark(last))
+        return {};
+    int edge = first + 1;
+    while (dark(edge) == dark(first))
+        ++edge;
+    for (int x = edge + 1; x < last; ++x)
+        if (dark(x) != dark(last))
+            return {};
+    return (float(edge) * ink.cellX - transform._31) / transform._11;
+}
+
 } // namespace
 
 D2D1_RECT_F Canvas::Px(D2D1_RECT_F r) const { return D2D1::RectF(r.left * scale, r.top * scale, r.right * scale, r.bottom * scale); }
@@ -405,29 +427,59 @@ D2D1_COLOR_F Canvas::InkAt(D2D1_RECT_F r, D2D1_COLOR_F c, D2D1_COLOR_F& haloInk)
 
 void Canvas::Text(const std::wstring& s, D2D1_RECT_F r, float size, D2D1_COLOR_F c, DWRITE_FONT_WEIGHT w, int align, bool wrap)
 {
-    if (s.empty() || !s_.dwrite_)
+    if (s.empty() || !s_.dwrite_ || r.right <= r.left || r.bottom <= r.top)
         return;
-    D2D1_COLOR_F haloInk;
-    // The ink for what is under the words, not the whole box: a wide box over two backdrops takes the words' side.
+    IDWriteTextFormat* f = Format(size * scale, GlassWeight(size, w), align, wrap);
+    const D2D1_RECT_F p = Px(r);
+    winrt::com_ptr<IDWriteTextLayout> layout;
+    if (!f)
+        return;
+
+    // Measure and draw the same layout, including its alignment and ellipsis. Empty space in the row gets no vote.
     D2D1_RECT_F under = r;
-    if (!ink.dark.empty() && !wrap) {
-        const float words = std::min(TextWidth(s, size, w), r.right - r.left), spare = (r.right - r.left) - words;
-        under.left += align == 1 ? spare / 2 : align == 2 ? spare : 0;
-        under.right = under.left + words;
-    }
-    c = InkAt(under, c, haloInk);
-    if (IDWriteTextFormat* f = Format(size * scale, GlassWeight(size, w), align, wrap)) {
-        D2D1_RECT_F p = Px(r);
-        if (halo && haloInk.a > 0) { // the bar's halo: a soft copy just below the ink
-            float o = std::max(1.0f, scale * 0.6f);
-            D2D1_COLOR_F hc = haloInk;
-            hc.a *= c.a;
-            if (ID2D1SolidColorBrush* haloBrush = Brush(hc))
-                DrawUiText(d2d_, s_.dwrite_.get(), s, f, D2D1::RectF(p.left, p.top + o, p.right, p.bottom + o), haloBrush, D2D1_DRAW_TEXT_OPTIONS_CLIP);
+    std::optional<float> boundary;
+    if (!ink.dark.empty() && !inkArea_ && !wrap && c.a <= 0.965f &&
+        SUCCEEDED(UiTextLayout(s_.dwrite_.get(), s, f, p.right - p.left, p.bottom - p.top, layout.put()))) {
+        DWRITE_TEXT_METRICS metrics{};
+        if (SUCCEEDED(layout->GetMetrics(&metrics)) && metrics.width > 0) {
+            under.left += metrics.left / scale;
+            under.right = under.left + metrics.width / scale;
+            under.top += metrics.top / scale;
+            under.bottom = under.top + metrics.height / scale;
+            D2D1_MATRIX_3X2_F transform;
+            d2d_->GetTransform(&transform);
+            boundary = TextInkBoundary(ink, Px(under), transform);
         }
-        if (ID2D1SolidColorBrush* textBrush = Brush(c))
-            DrawUiText(d2d_, s_.dwrite_.get(), s, f, p, textBrush, D2D1_DRAW_TEXT_OPTIONS_CLIP);
     }
+    const float offset = std::max(1.f, scale * 0.6f);
+    auto paint = [&](D2D1_COLOR_F color, float dy) {
+        if (auto* b = Brush(color)) {
+            if (layout)
+                d2d_->DrawTextLayout(D2D1::Point2F(p.left, p.top + dy), layout.get(), b, D2D1_DRAW_TEXT_OPTIONS_CLIP);
+            else
+                DrawUiText(d2d_, s_.dwrite_.get(), s, f, D2D1::RectF(p.left, p.top + dy, p.right, p.bottom + dy), b, D2D1_DRAW_TEXT_OPTIONS_CLIP);
+        }
+    };
+    auto draw = [&](D2D1_RECT_F area) {
+        D2D1_COLOR_F haloInk;
+        const auto text = InkAt(area, c, haloInk);
+        if (halo && haloInk.a > 0) {
+            haloInk.a *= text.a;
+            paint(haloInk, offset);
+        }
+        paint(text, 0);
+    };
+    if (!boundary) {
+        draw(under);
+        return;
+    }
+    // Clip the ink only. Splitting the string would break shaping and move the second half.
+    d2d_->PushAxisAlignedClip(D2D1::RectF(p.left, p.top, *boundary, p.bottom + offset), D2D1_ANTIALIAS_MODE_ALIASED);
+    draw(D2D1::RectF(under.left, under.top, *boundary / scale, under.bottom));
+    d2d_->PopAxisAlignedClip();
+    d2d_->PushAxisAlignedClip(D2D1::RectF(*boundary, p.top, p.right, p.bottom + offset), D2D1_ANTIALIAS_MODE_ALIASED);
+    draw(D2D1::RectF(*boundary / scale, under.top, under.right, under.bottom));
+    d2d_->PopAxisAlignedClip();
 }
 
 void Canvas::ImeGlyph(const std::wstring& s, D2D1_RECT_F r, float size, D2D1_COLOR_F c, DWRITE_FONT_WEIGHT w)
