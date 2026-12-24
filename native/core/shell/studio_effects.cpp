@@ -1,7 +1,5 @@
 #include "shell/studio_effects.h"
 
-#include "log.h"
-
 #include <windows.h>
 
 #include <mfapi.h>
@@ -9,9 +7,9 @@
 
 #include <ks.h>
 #include <ksmedia.h>
-#include <winrt/base.h>
+#include <winrt/Windows.Foundation.h>
 
-#include <algorithm>
+#include <utility>
 #include <vector>
 
 namespace atrium {
@@ -23,15 +21,13 @@ using winrt::com_ptr;
 struct Control {
     ULONG id;
     ULONG value; // the size of what follows the header
-    uint64_t mask;
+    uint64_t on;
 };
 // By StudioEffect.
 constexpr Control kControls[kStudioEffects] = {
     {KSPROPERTY_CAMERACONTROL_EXTENDED_DIGITALWINDOW, sizeof(KSCAMERA_EXTENDEDPROP_DIGITALWINDOW_SETTING), KSCAMERA_EXTENDEDPROP_DIGITALWINDOW_AUTOFACEFRAMING},
-    {KSPROPERTY_CAMERACONTROL_EXTENDED_EYEGAZECORRECTION, sizeof(KSCAMERA_EXTENDEDPROP_VALUE),
-     KSCAMERA_EXTENDEDPROP_EYEGAZECORRECTION_ON | KSCAMERA_EXTENDEDPROP_EYEGAZECORRECTION_STARE},
-    {KSPROPERTY_CAMERACONTROL_EXTENDED_BACKGROUNDSEGMENTATION, sizeof(KSCAMERA_EXTENDEDPROP_VALUE),
-     KSCAMERA_EXTENDEDPROP_BACKGROUNDSEGMENTATION_BLUR | KSCAMERA_EXTENDEDPROP_BACKGROUNDSEGMENTATION_SHALLOWFOCUS},
+    {KSPROPERTY_CAMERACONTROL_EXTENDED_EYEGAZECORRECTION, sizeof(KSCAMERA_EXTENDEDPROP_VALUE), KSCAMERA_EXTENDEDPROP_EYEGAZECORRECTION_ON},
+    {KSPROPERTY_CAMERACONTROL_EXTENDED_BACKGROUNDSEGMENTATION, sizeof(KSCAMERA_EXTENDEDPROP_VALUE), KSCAMERA_EXTENDEDPROP_BACKGROUNDSEGMENTATION_BLUR},
 };
 
 // Windows' store of the cameras' defaults; none before Windows 11 22H2 or without Media Foundation.
@@ -48,35 +44,38 @@ com_ptr<IMFCameraConfigurationManager> Manager()
 com_ptr<IMFAttributes> CameraAttributes()
 {
     com_ptr<IMFAttributes> attributes;
-    MFCreateAttributes(attributes.put(), 2);
-    attributes->SetGUID(MF_DEVSOURCE_ATTRIBUTE_SOURCE_TYPE, MF_DEVSOURCE_ATTRIBUTE_SOURCE_TYPE_VIDCAP_GUID);
+    if (FAILED(MFCreateAttributes(attributes.put(), 2)) ||
+        FAILED(attributes->SetGUID(MF_DEVSOURCE_ATTRIBUTE_SOURCE_TYPE, MF_DEVSOURCE_ATTRIBUTE_SOURCE_TYPE_VIDCAP_GUID)))
+        return {};
     return attributes;
 }
 
 com_ptr<IMFCameraControlDefaultsCollection> Load(IMFCameraConfigurationManager& manager, const std::wstring& camera)
 {
     const auto attributes = CameraAttributes();
-    attributes->SetString(MF_DEVSOURCE_ATTRIBUTE_SOURCE_TYPE_VIDCAP_SYMBOLIC_LINK, camera.c_str());
+    if (!attributes || FAILED(attributes->SetString(MF_DEVSOURCE_ATTRIBUTE_SOURCE_TYPE_VIDCAP_SYMBOLIC_LINK, camera.c_str())))
+        return {};
     com_ptr<IMFCameraControlDefaultsCollection> defaults;
     manager.LoadDefaults(attributes.get(), defaults.put());
     return defaults;
 }
 
-// Hands an effect's request and its header to `use`; false when the camera does not have it.
-template<class F> bool WithControl(IMFCameraControlDefaultsCollection& defaults, const Control& control, F&& use)
+// GetOrAdd queries the capabilities even when the user has never set a default. The collection stays local.
+StudioMode ReadControl(IMFCameraControlDefaultsCollection& defaults, StudioEffect effect)
 {
+    const Control& control = kControls[size_t(effect)];
     com_ptr<IMFCameraControlDefaults> entry;
     if (FAILED(defaults.GetOrAddExtendedControl(MF_CAMERA_CONTROL_CONFIGURATION_TYPE_POSTSTART, control.id, KSCAMERA_EXTENDEDPROP_FILTERSCOPE,
                                                 sizeof(KSCAMERA_EXTENDEDPROP_HEADER) + control.value, entry.put())))
-        return false;
-    KSPROPERTY* request = nullptr;
-    KSCAMERA_EXTENDEDPROP_HEADER* header = nullptr;
+        return StudioMode::Unsupported;
+    void* request = nullptr;
+    void* data = nullptr;
     ULONG requestSize = 0, dataSize = 0;
-    if (FAILED(entry->LockControlData(reinterpret_cast<void**>(&request), &requestSize, reinterpret_cast<void**>(&header), &dataSize)))
-        return false;
-    use(*request, *header);
-    entry->UnlockControlData();
-    return true;
+    if (FAILED(entry->LockControlData(&request, &requestSize, &data, &dataSize)))
+        return StudioMode::Unsupported;
+    const auto* header = static_cast<const KSCAMERA_EXTENDEDPROP_HEADER*>(data);
+    const auto mode = header && dataSize >= sizeof(*header) ? DecodeStudioMode(effect, header->Capability, header->Flags) : StudioMode::Unsupported;
+    return SUCCEEDED(entry->UnlockControlData()) ? mode : StudioMode::Unsupported;
 }
 
 std::vector<std::wstring> Cameras()
@@ -84,7 +83,8 @@ std::vector<std::wstring> Cameras()
     std::vector<std::wstring> links;
     IMFActivate** devices = nullptr;
     UINT32 count = 0;
-    if (FAILED(MFEnumDeviceSources(CameraAttributes().get(), &devices, &count)))
+    const auto attributes = CameraAttributes();
+    if (!attributes || FAILED(MFEnumDeviceSources(attributes.get(), &devices, &count)))
         return links;
     for (UINT32 i = 0; i < count; ++i) {
         com_ptr<IMFActivate> device;
@@ -101,6 +101,42 @@ std::vector<std::wstring> Cameras()
 
 } // namespace
 
+StudioMode DecodeStudioMode(StudioEffect effect, uint64_t capability, uint64_t flags)
+{
+    const uint64_t on = kControls[size_t(effect)].on;
+    if (!(capability & on))
+        return StudioMode::Unsupported;
+    // STARE and SHALLOWFOCUS modify an enabled effect. Background mask metadata alone is not blur.
+    flags &= capability;
+    if (!(flags & on))
+        return StudioMode::Off;
+    if (effect == StudioEffect::EyeContact)
+        return flags & KSCAMERA_EXTENDEDPROP_EYEGAZECORRECTION_STARE ? StudioMode::Teleprompter : StudioMode::Standard;
+    if (effect == StudioEffect::Background)
+        return flags & KSCAMERA_EXTENDEDPROP_BACKGROUNDSEGMENTATION_SHALLOWFOCUS ? StudioMode::PortraitBlur : StudioMode::StandardBlur;
+    return StudioMode::On;
+}
+
+std::optional<bool> StudioState::Enabled() const
+{
+    std::optional<bool> enabled;
+    for (StudioMode mode : modes) {
+        if (mode == StudioMode::Unsupported)
+            continue;
+        if (mode != StudioMode::Off)
+            return true;
+        enabled = false;
+    }
+    return enabled;
+}
+
+std::wstring StudioState::SettingsUri() const
+{
+    if (camera.empty())
+        return L"ms-settings:camera";
+    return L"ms-settings:camera?cameraId=" + std::wstring(winrt::Windows::Foundation::Uri::EscapeComponent(camera));
+}
+
 StudioState ReadStudioEffects()
 {
     const auto manager = Manager();
@@ -113,34 +149,14 @@ StudioState ReadStudioEffects()
             continue;
         StudioState state{.camera = camera};
         for (size_t i = 0; i < kStudioEffects; ++i)
-            WithControl(*defaults, kControls[i], [&](const KSPROPERTY&, const KSCAMERA_EXTENDEDPROP_HEADER& header) {
-                state.can[i] = header.Capability & kControls[i].mask;
-                state.flags[i] = header.Flags & state.can[i];
-            });
-        if (std::ranges::any_of(state.can, [](uint64_t can) { return can != 0; })) {
+            state.modes[i] = ReadControl(*defaults, StudioEffect(i));
+        if (state.Enabled().has_value()) {
             found = std::move(state);
             break;
         }
     }
     manager->Shutdown();
     return found;
-}
-
-bool SetStudioEffect(const std::wstring& camera, StudioEffect effect, uint64_t flags)
-{
-    const auto manager = Manager();
-    if (!manager)
-        return false;
-    const Control& control = kControls[size_t(effect)];
-    const auto defaults = Load(*manager, camera);
-    const bool set = defaults && WithControl(*defaults, control, [&](KSPROPERTY& request, KSCAMERA_EXTENDEDPROP_HEADER& header) {
-                         request.Flags = KSPROPERTY_TYPE_SET;
-                         header.Flags = (header.Flags & ~control.mask) | flags;
-                     });
-    const HRESULT saved = set ? manager->SaveDefaults(defaults.get()) : E_FAIL;
-    manager->Shutdown();
-    Log(L"studio effects: effect %d set to %llu: 0x%08X", int(effect), flags, unsigned(saved));
-    return SUCCEEDED(saved);
 }
 
 } // namespace atrium

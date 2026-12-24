@@ -11,6 +11,8 @@
 
 #include <dwmapi.h>
 #include <gtest/gtest.h>
+#include <winrt/Windows.Foundation.Collections.h>
+#include <winrt/Windows.Foundation.h>
 
 #include <algorithm>
 #include <functional>
@@ -385,6 +387,46 @@ TEST(PanelFixesTest, StatesToggleStartsSettledAndAnimatesChanges)
     states.Clear();
     c.now = 2000.0;
     EXPECT_FLOAT_EQ(states.Toggle(c, L"wifi#on", true), 1.f) << "after Clear (re-opening popup), on toggle starts settled at 1";
+}
+
+TEST(PanelFixesTest, StudioDefaultsRecognizeCombinedModes)
+{
+    // Windows stores eye contact as ON | STARE and portrait blur as BLUR | SHALLOWFOCUS.
+    EXPECT_EQ(DecodeStudioMode(StudioEffect::EyeContact, 3, 3), StudioMode::Teleprompter);
+    EXPECT_EQ(DecodeStudioMode(StudioEffect::EyeContact, 3, 1), StudioMode::Standard);
+    EXPECT_EQ(DecodeStudioMode(StudioEffect::EyeContact, 3, 2), StudioMode::Off);
+    EXPECT_EQ(DecodeStudioMode(StudioEffect::Background, 7, 5), StudioMode::PortraitBlur);
+    EXPECT_EQ(DecodeStudioMode(StudioEffect::Background, 7, 3), StudioMode::StandardBlur);
+    EXPECT_EQ(DecodeStudioMode(StudioEffect::Background, 7, 2), StudioMode::Off);
+    EXPECT_EQ(DecodeStudioMode(StudioEffect::Background, 2, 2), StudioMode::Unsupported);
+}
+
+TEST(PanelFixesTest, StudioTileReflectsRefreshedCameraDefaults)
+{
+    StudioState studio;
+    EXPECT_FALSE(studio.Enabled().has_value());
+    studio.modes[size_t(StudioEffect::Framing)] = DecodeStudioMode(StudioEffect::Framing, 1, 0);
+    EXPECT_EQ(studio.Enabled(), false);
+    studio.modes[size_t(StudioEffect::Background)] = DecodeStudioMode(StudioEffect::Background, 7, 1);
+    EXPECT_EQ(studio.Enabled(), true);
+    studio.modes[size_t(StudioEffect::Background)] = DecodeStudioMode(StudioEffect::Background, 7, 0);
+    EXPECT_EQ(studio.Enabled(), false);
+}
+
+TEST(PanelFixesTest, StudioSettingsTargetSelectedCamera)
+{
+    StudioState studio;
+    EXPECT_EQ(studio.SettingsUri(), L"ms-settings:camera");
+
+    // A symbolic link contains both query and fragment delimiters. Windows must get a single, intact cameraId.
+    studio.camera = LR"(\\?\usb#vid_1234&pid_5678&mi_00#7&abc#{e5323777-f976-4f5b-9b55-b94699c46e44}\global)";
+    const winrt::Windows::Foundation::Uri uri(studio.SettingsUri());
+    EXPECT_EQ(uri.SchemeName(), L"ms-settings");
+    EXPECT_EQ(uri.Path(), L"camera");
+    EXPECT_TRUE(uri.Fragment().empty());
+    const auto query = uri.QueryParsed();
+    ASSERT_EQ(query.Size(), 1u);
+    EXPECT_EQ(query.GetFirstValueByName(L"cameraId"), studio.camera);
 }
 
 TEST(PanelFixesTest, BluetoothOpSettlement)

@@ -245,20 +245,11 @@ private:
     bool SaverShown() const;
     void ReadBattery();
     void OnBattery();
-    // Studio effects (control_studio.cpp): an effect of the camera, or a kind of one that is on.
-    struct StudioRow {
-        StudioEffect effect;
-        const wchar_t* title;
-        std::optional<Icon> icon; // none: a kind
-        uint64_t flags;           // the kind's
-        bool on;
-    };
-    std::vector<StudioRow> StudioRows() const;
+    // Studio effects (control_studio.cpp): Windows' defaults and a link to change them.
     float StudioHeight() const;
     void PaintStudio(Canvas& c, const Theme& t, D2D1_RECT_F card);
     void ReadStudio();
     void OnStudio();
-    void ShowStudio(StudioState state);
     bool ActivateStudio(const std::wstring& id);
     void PaintSound(Canvas& c, const Theme& t, D2D1_RECT_F card);
     void PaintSoundOutputRow(Canvas& c, const Theme& t, const AudioOutput& o, int idx, float w, float y);
@@ -535,8 +526,6 @@ private:
     BatteryInfo battery_;
     std::optional<BatteryInfo> batterySlot_;
     StudioState studio_;
-    bool studioRead_ = false;
-    std::array<uint64_t, kStudioEffects> studioKind_{kStudioOn, kStudioOn, kStudioOn}; // what an effect comes on as: its last kind
     std::optional<StudioState> studioSlot_;
     Worker fastWorker_, slowWorker_, wifiWorker_, audioWorker_;
     VpnWorker vpnWorker_;

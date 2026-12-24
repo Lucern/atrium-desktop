@@ -1,11 +1,11 @@
-// Windows Studio Effects: what the camera's driver can do to its picture (automatic framing, eye
-// contact, the background blurred), read and kept as the camera's defaults (Windows' own store,
-// Windows 11 22H2). Reading does not turn the camera on.
+// Windows Studio Effects defaults (Windows 11 22H2). Reading does not turn the camera on.
+// Windows reserves saving defaults for Settings and the camera's registered companion app.
 #pragma once
 
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <optional>
 #include <string>
 
 namespace atrium {
@@ -13,18 +13,18 @@ namespace atrium {
 enum class StudioEffect { Framing, EyeContact, Background };
 inline constexpr size_t kStudioEffects = 3;
 
-// An effect's flags (ksmedia.h's KSCAMERA_EXTENDEDPROP_*); 0 is off.
-inline constexpr uint64_t kStudioOn = 1;           // framing; the standard eye contact and blur
-inline constexpr uint64_t kStudioTeleprompter = 2; // eye contact while reading
-inline constexpr uint64_t kStudioPortrait = 1 | 4; // the blur of a shallow focus
+enum class StudioMode { Unsupported, Off, On, Standard, Teleprompter, StandardBlur, PortraitBlur };
+StudioMode DecodeStudioMode(StudioEffect effect, uint64_t capability, uint64_t flags);
 
 struct StudioState {
     std::wstring camera; // its symbolic link; empty: no camera has effects
-    std::array<uint64_t, kStudioEffects> can{}, flags{};
+    std::array<StudioMode, kStudioEffects> modes{};
+
+    std::optional<bool> Enabled() const; // no value if none of the effects are available
+    std::wstring SettingsUri() const;
 };
 
-// Both may block (worker thread, COM initialised).
+// May block (worker thread, COM initialised).
 StudioState ReadStudioEffects();
-bool SetStudioEffect(const std::wstring& camera, StudioEffect effect, uint64_t flags);
 
 } // namespace atrium
