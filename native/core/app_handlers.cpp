@@ -151,6 +151,19 @@ void HandleTrayCallback(WPARAM w, LPARAM l)
     }
 }
 
+void LogWinKeyFallback(WinKeyFallback reason, DWORD pid)
+{
+    const wchar_t* detail = nullptr;
+    switch (reason) {
+    case WinKeyFallback::HigherIntegrity: detail = L"higher integrity"; break;
+    case WinKeyFallback::AccessDenied: detail = L"integrity query denied"; break;
+    case WinKeyFallback::SystemStart: detail = L"system Start or Search in foreground"; break;
+    case WinKeyFallback::MaskFailed: detail = L"SendInput release mask incomplete"; break;
+    default: return;
+    }
+    Log(L"winkey: passed through (foreground pid %lu, %s)", pid, detail);
+}
+
 void HandleWinKeyMessage(WPARAM w)
 {
     Bar* bar = WinKeyBar();
@@ -937,6 +950,7 @@ bool HandleUiAndStatusMessage(HWND h, UINT m, WPARAM w, LPARAM l, LRESULT& resul
             OnImeSample(*sample);
         return true;
     case WM_WIN_KEY: HandleWinKeyMessage(w); return true;
+    case WM_WIN_KEY_FALLBACK: LogWinKeyFallback(static_cast<WinKeyFallback>(w), static_cast<DWORD>(l)); return true;
     case WM_NOTICE: HandleNoticeMessage(l); return true;
     case WM_TOAST_ACTIVATED:
         if (g_app.notes)

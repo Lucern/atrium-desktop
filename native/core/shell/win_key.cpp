@@ -24,6 +24,20 @@ INPUT Key(DWORD vk, DWORD scan, bool extended)
     return i;
 }
 
+WinKeyFallback ForegroundFallback(HWND window, DWORD& pid)
+{
+    pid = 0;
+    if (!window)
+        return WinKeyFallback::None;
+    GetWindowThreadProcessId(window, &pid);
+    const auto block = ProcessIntegrityBlock(pid);
+    if (block == IntegrityBlock::Higher)
+        return WinKeyFallback::HigherIntegrity;
+    if (block == IntegrityBlock::AccessDenied)
+        return WinKeyFallback::AccessDenied;
+    return IsSystemStartMenuWindow(window) ? WinKeyFallback::SystemStart : WinKeyFallback::None;
+}
+
 } // namespace
 
 bool IsSystemStartMenuWindow(HWND window)
@@ -50,9 +64,10 @@ bool IsSystemStartMenuWindow(HWND window)
     return IsSystemStartMenuProcessName(base);
 }
 
-WinKey::WinKey(HWND notify, UINT msg, bool alone, bool numbers)
+WinKey::WinKey(HWND notify, UINT msg, UINT fallbackMsg, bool alone, bool numbers)
     : notify_(notify),
       msg_(msg),
+      fallbackMsg_(fallbackMsg),
       alone_(alone),
       numbers_(numbers),
       keyToken_(KeyboardHook::Instance().Add(&WinKey::OnKey, this))
@@ -73,11 +88,13 @@ bool WinKey::OnKey(void* context, DWORD vk, DWORD scan, bool extended, bool down
     const bool winAsync = state.key != 0 && (vk != state.key || down) && (GetAsyncKeyState(int(state.key)) & 0x8000) != 0;
     const bool freshWin = IsWindowsKey(vk) && down && (!state.key || LostWindowsKey(state, vk, down, winAsync));
     const bool startOpen = self->startMenuOpen_.load(std::memory_order_acquire);
-    const HWND fg = (freshWin && !startOpen) ? GetForegroundWindow() : nullptr;
-    const bool passThrough = fg != nullptr && (WindowHasHigherIntegrity(fg) || IsSystemStartMenuWindow(fg));
+    const auto fallback = freshWin ? ForegroundFallback(startOpen ? nullptr : GetForegroundWindow(), self->foregroundPid_) : WinKeyFallback::None;
     const bool modified = (freshWin || (down && state.key && vk >= '0' && vk <= '9')) &&
                           ((GetAsyncKeyState(VK_SHIFT) | GetAsyncKeyState(VK_CONTROL) | GetAsyncKeyState(VK_MENU)) & 0x8000) != 0;
-    const WinKeyAction action = StepWinKey(state, vk, down, winAsync, passThrough, modified, injected, self->alone_, self->numbers_);
+    const WinKeyAction action = StepWinKey(state, vk, down, winAsync, fallback, modified, injected, self->alone_, self->numbers_);
+    // Keep formatting and logging off the low-level hook thread.
+    if (action.fallback != WinKeyFallback::None)
+        PostMessageW(self->notify_, self->fallbackMsg_, WPARAM(action.fallback), self->foregroundPid_);
     if (action.maskRelease) {
         // Keep the placeholder and release in a single batch. If Windows blocks
         // SendInput (for example after a focus change), pass the physical release.
@@ -85,8 +102,10 @@ bool WinKey::OnKey(void* context, DWORD vk, DWORD scan, bool extended, bool down
         INPUT keys[] = {Key(kMenuMaskKey, 0, false), Key(kMenuMaskKey, 0, false), Key(vk, scan, extended)};
         keys[1].ki.dwFlags |= KEYEVENTF_KEYUP;
         keys[2].ki.dwFlags |= KEYEVENTF_KEYUP;
-        if (SendInput(3, keys, sizeof(INPUT)) != 3)
+        if (SendInput(3, keys, sizeof(INPUT)) != 3) {
+            PostMessageW(self->notify_, self->fallbackMsg_, WPARAM(WinKeyFallback::MaskFailed), self->foregroundPid_);
             return false;
+        }
     }
     if (action.notify)
         PostMessageW(self->notify_, self->msg_, action.notifyParam, 0);

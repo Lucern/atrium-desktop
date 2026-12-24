@@ -38,5 +38,6 @@ constexpr UINT WM_TOAST_ACTIVATED = WM_APP + 31; // wParam: card ID, lParam: ori
 constexpr UINT WM_ICON_PACK_READY = WM_APP + 32; // the icon pack loader has a result (IconPackLoader::TakeResult)
 // Sent by the pipe thread (set-widget): a widget's own settings wait in SettingsServer::TakeWidgetOptions.
 constexpr UINT WM_ATRIUM_SET_WIDGET = WM_APP + 33;
+constexpr UINT WM_WIN_KEY_FALLBACK = WM_APP + 34; // wParam: WinKeyFallback, lParam: foreground PID at key-down
 
 } // namespace atrium

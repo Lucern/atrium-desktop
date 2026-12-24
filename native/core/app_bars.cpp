@@ -261,7 +261,7 @@ void ApplyDesktopAndSystemSettings(const Settings& s)
     if (keyStart != g_app.winKeyStart || keyNumbers != g_app.winNumbers || bool(g_app.winKey) != (keyStart || keyNumbers)) {
         g_app.winKey.reset();
         if (keyStart || keyNumbers) {
-            g_app.winKey = std::make_unique<WinKey>(g_app.host, WM_WIN_KEY, keyStart, keyNumbers);
+            g_app.winKey = std::make_unique<WinKey>(g_app.host, WM_WIN_KEY, WM_WIN_KEY_FALLBACK, keyStart, keyNumbers);
             if (g_app.start)
                 g_app.winKey->SetStartMenuOpen(g_app.start->Visible());
         }

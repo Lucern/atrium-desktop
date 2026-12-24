@@ -156,23 +156,27 @@ DWORD SelfIntegrityRid()
 
 bool IsElevatedProcess() { return IsElevatedIntegrityRid(SelfIntegrityRid()); }
 
-bool WindowHasHigherIntegrity(HWND window)
+IntegrityBlock ProcessIntegrityBlock(DWORD pid)
 {
-    if (!window)
-        return false;
-    DWORD pid = 0;
-    GetWindowThreadProcessId(window, &pid);
     if (!pid || pid == GetCurrentProcessId())
-        return false;
+        return IntegrityBlock::None;
     HANDLE proc = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
     if (!proc)
-        return GetLastError() == ERROR_ACCESS_DENIED;
+        return GetLastError() == ERROR_ACCESS_DENIED ? IntegrityBlock::AccessDenied : IntegrityBlock::None;
     DWORD err = 0;
     const DWORD targetRid = ProcessIntegrityRid(proc, &err);
     CloseHandle(proc);
     if (targetRid == 0)
-        return err == ERROR_ACCESS_DENIED;
-    return IsHigherIntegrityRid(SelfIntegrityRid(), targetRid);
+        return err == ERROR_ACCESS_DENIED ? IntegrityBlock::AccessDenied : IntegrityBlock::None;
+    return IsHigherIntegrityRid(SelfIntegrityRid(), targetRid) ? IntegrityBlock::Higher : IntegrityBlock::None;
+}
+
+bool WindowHasHigherIntegrity(HWND window)
+{
+    DWORD pid = 0;
+    if (window)
+        GetWindowThreadProcessId(window, &pid);
+    return ProcessIntegrityBlock(pid) != IntegrityBlock::None;
 }
 
 ProcessSecurityContext QueryProcessSecurityContext(HANDLE process, DWORD* errorOut)

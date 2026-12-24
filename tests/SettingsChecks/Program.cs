@@ -906,7 +906,9 @@ Require(GameFinder.ParseVdfField(acf, "name") == "Portal 2" && GameFinder.ParseV
     "ACF fields must parse.");
 Require(GameFinder.IsExcludedRuntime("Steamworks Common Redistributables") &&
         GameFinder.IsExcludedRuntime("Foo Redistributable") && !GameFinder.IsExcludedRuntime("Portal 2"),
-    "Steam runtime exclusion must filter runtimes only.");
+    "Steam runtime exclusion must preserve games.");
+Require(GameFinder.IsExcludedRuntime("obs STUDIO") && !GameFinder.IsExcludedRuntime("OBS Studio Tycoon"),
+    "Steam discovery must skip OBS Studio by exact name.");
 var epicValid = GameFinder.ParseEpicManifest(
     """{"AppCategories":["games"],"DisplayName":"Hades","InstallLocation":"C:\\Games\\Hades","LaunchExecutable":"Hades.exe"}""");
 Require(epicValid is { Name: "Hades", Folder: @"C:\Games\Hades", LaunchExe: "Hades.exe" }, "Valid Epic manifest must parse.");
@@ -917,9 +919,11 @@ var merged = GameFinder.MergeGames([
     new("Portal 2", @"d:\steam\common\portal 2\", "a.exe"),
     new("Portal 2", @"D:\Steam\common\Portal 2\portal2.exe", "b.exe"),
     new("Notepad", @"c:\windows\notepad.exe", "n.exe"),
+    new("OBS Studio", @"E:\Steam\steamapps\common\OBS Studio\", "obs64.exe"),
+    new("OBS", @"e:\steam\steamapps\common\obs studio\bin\64bit\obs64.exe", "obs64.exe"),
 ]);
 Require(merged.Count == 2 && merged[0].Title == "Notepad" && merged[1].Title == "Portal 2",
-    "MergeGames must deduplicate exe entries inside game folders.");
+    "MergeGames must deduplicate game folders and omit Steam OBS even if Game Bar reports it separately.");
 
 static JsonElement ReleaseJson(string tag, string? assetName = null, string? digest = null)
 {

@@ -13,8 +13,9 @@ bool Passed(WinKeyAction action) { return !action.swallow && !action.notify && !
 TEST(WinKeyTest, SoloWinAndCombinations)
 {
     WinKeyState s;
-    auto key = [&](DWORD vk, bool down, bool winDown, bool passThrough = false, bool modified = false, bool injected = false, bool alone = true,
-                   bool numbers = true) { return StepWinKey(s, vk, down, winDown, passThrough, modified, injected, alone, numbers); };
+    auto key = [&](DWORD vk, bool down, bool winDown, bool injected = false) {
+        return StepWinKey(s, vk, down, winDown, WinKeyFallback::None, false, injected, true, true);
+    };
 
     EXPECT_TRUE(Passed(key(VK_LWIN, true, false))) << "physical Win down passes";
     EXPECT_EQ(s.key, DWORD(VK_LWIN)) << "physical Win down passes";
@@ -34,7 +35,7 @@ TEST(WinKeyTest, SoloWinAndCombinations)
 
     s = {};
     key(VK_LWIN, true, false);
-    EXPECT_TRUE(Passed(key(0xE8, true, true, false, false, true))) << "a clipboard hook can consume V and leave its mask key";
+    EXPECT_TRUE(Passed(key(0xE8, true, true, true))) << "a clipboard hook can consume V and leave its mask key";
     EXPECT_TRUE(Passed(key(VK_LWIN, false, true))) << "clipboard hook mask cancels the solo Win action";
 
     s = {};
@@ -55,8 +56,9 @@ TEST(WinKeyTest, SoloWinAndCombinations)
 TEST(WinKeyTest, DigitHotkeysAndPassThroughModes)
 {
     WinKeyState s;
-    auto key = [&](DWORD vk, bool down, bool winDown, bool passThrough = false, bool modified = false, bool injected = false, bool alone = true,
-                   bool numbers = true) { return StepWinKey(s, vk, down, winDown, passThrough, modified, injected, alone, numbers); };
+    auto key = [&](DWORD vk, bool down, bool winDown, WinKeyFallback fallback = WinKeyFallback::None, bool modified = false, bool alone = true) {
+        return StepWinKey(s, vk, down, winDown, fallback, modified, false, alone, true);
+    };
 
     key(VK_LWIN, true, false);
     auto a = key('1', true, true);
@@ -73,24 +75,54 @@ TEST(WinKeyTest, DigitHotkeysAndPassThroughModes)
 
     s = {};
     key(VK_LWIN, true, false);
-    EXPECT_TRUE(Passed(key('0', true, true, false, true))) << "modified Win+digit passes";
+    EXPECT_TRUE(Passed(key('0', true, true, WinKeyFallback::None, true))) << "modified Win+digit passes";
     EXPECT_TRUE(Passed(key(VK_LWIN, false, true))) << "modified chord release passes";
 
     s = {};
-    key(VK_LWIN, true, false, true);
+    key(VK_LWIN, true, false, WinKeyFallback::HigherIntegrity);
     EXPECT_TRUE(Passed(key('1', true, true))) << "higher integrity window receives the native chord";
     EXPECT_TRUE(Passed(key(VK_LWIN, false, true))) << "higher integrity window receives the native chord";
 
     s = {};
-    key(VK_LWIN, true, false, false, false, false, false);
-    EXPECT_TRUE(Passed(key(VK_LWIN, false, true, false, false, false, false))) << "digit-only mode forwards solo Win";
+    key(VK_LWIN, true, false, WinKeyFallback::None, false, false);
+    EXPECT_TRUE(Passed(key(VK_LWIN, false, true, WinKeyFallback::None, false, false))) << "digit-only mode forwards solo Win";
 
     s = {};
-    EXPECT_TRUE(Passed(key(VK_LWIN, true, false, true))) << "passThrough Win down passes";
-    a = key(VK_LWIN, false, true, true);
+    EXPECT_TRUE(Passed(key(VK_LWIN, true, false, WinKeyFallback::HigherIntegrity))) << "passThrough Win down passes";
+    a = key(VK_LWIN, false, true);
     EXPECT_FALSE(a.notify) << "passThrough solo Win tap passes through without opening Atrium Start";
     EXPECT_FALSE(a.maskRelease) << "passThrough solo Win tap passes through without opening Atrium Start";
     EXPECT_FALSE(a.swallow) << "passThrough solo Win tap passes through without opening Atrium Start";
+}
+
+TEST(WinKeyTest, ReportsForegroundFallbackOnlyForSoloTaps)
+{
+    WinKeyState state;
+    auto key = [&](DWORD vk, bool down, WinKeyFallback reason = WinKeyFallback::None, bool modified = false, bool alone = true) {
+        return StepWinKey(state, vk, down, true, reason, modified, false, alone, true);
+    };
+    for (auto reason : {WinKeyFallback::HigherIntegrity, WinKeyFallback::AccessDenied, WinKeyFallback::SystemStart}) {
+        EXPECT_EQ(key(VK_LWIN, true, reason).fallback, WinKeyFallback::None);
+        EXPECT_EQ(key(VK_LWIN, true).fallback, WinKeyFallback::None);
+        const auto release = key(VK_LWIN, false);
+        EXPECT_TRUE(Passed(release));
+        EXPECT_EQ(release.fallback, reason);
+        EXPECT_EQ(key(VK_LWIN, false).fallback, WinKeyFallback::None);
+
+        key(VK_LWIN, true, reason);
+        EXPECT_TRUE(Passed(key('1', true)));
+        EXPECT_EQ(key(VK_LWIN, false).fallback, WinKeyFallback::None);
+        key(VK_RWIN, true, reason, true);
+        EXPECT_EQ(key(VK_RWIN, false).fallback, WinKeyFallback::None);
+        key(VK_RWIN, true, reason, false, false);
+        EXPECT_EQ(key(VK_RWIN, false, WinKeyFallback::None, false, false).fallback, WinKeyFallback::None);
+
+        key(VK_LWIN, true, reason);
+        StepWinKey(state, VK_LWIN, true, false, WinKeyFallback::None, false, false, true, true);
+        const auto fresh = key(VK_LWIN, false);
+        EXPECT_EQ(fresh.fallback, WinKeyFallback::None);
+        EXPECT_TRUE(fresh.notify);
+    }
 }
 
 TEST(WinKeyTest, IntegrityAndStartMenuProcessNames)

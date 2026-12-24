@@ -436,6 +436,40 @@ TEST(GlassRenderTest, MeltedPartsAndCapsulesAndWaves)
     EXPECT_EQ(leftEdge.At(48, 128).a, 255);
 }
 
+TEST(GlassRenderTest, MergedPanelKeepsRimLightAndInteriorRipple)
+{
+    const Gpu gpu = Gpu::ForWarp();
+    GlassRenderer glass(GlassRenderer::Offscreen{}, gpu, kDefaultW, kDefaultH);
+    const auto checker = MakeCheckerBgraTexture(gpu, kFrameW, kFrameH, 4, {30, 30, 30, 255}, {180, 180, 180, 255});
+
+    GlassParams p = MakeDefaultParams();
+    p.refract = 9;
+    p.highlight = 1;
+    p.rippleX = 128;
+    p.rippleY = 48;
+    p.rippleR = 14;
+    p.rippleA = 0.8f;
+    const auto single = RenderOffscreen(gpu, glass, checker.get(), 64, 64, p);
+
+    // At the end of the transition the two parts have become the same card.
+    // Compare straight edges and interior, away from the different corner coverage equations.
+    p.partCount = 2;
+    p.partMix = 1;
+    p.melt = 12;
+    for (int i = 0; i < 2; ++i) {
+        p.parts[i][0] = i == 0 ? 12.f : 132.f;
+        p.parts[i][1] = 12;
+        p.parts[i][2] = i == 0 ? 124.f : 244.f;
+        p.parts[i][3] = 84;
+        std::ranges::fill(p.partRadii[i], p.radius);
+    }
+    const auto merged = RenderOffscreen(gpu, glass, checker.get(), 64, 64, p);
+    EXPECT_EQ(CountDifferingPixels(single, merged, 54, 0, 202, kDefaultH, 1), 0);
+    p.rippleA = 0;
+    const auto still = RenderOffscreen(gpu, glass, checker.get(), 64, 64, p);
+    EXPECT_GT(CountDifferingPixels(still, merged, 110, 34, 146, 62, 15), 20);
+}
+
 TEST(GlassRenderTest, PressRippleDisplacesRim)
 {
     const Gpu gpu = Gpu::ForWarp();

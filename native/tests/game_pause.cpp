@@ -209,6 +209,15 @@ TEST(GamePauseTest, ExcludesStoreLaunchersWhileRecognizingStoreGames)
     EXPECT_TRUE(IsStoreGamePath(LR"(C:\XboxGames\Halo Infinite\Content\game.exe)"));
 }
 
+TEST(GamePauseTest, SteamObsStudioIsNotAGame)
+{
+    constexpr auto kObs = LR"(E:\Steam\steamapps\common\OBS Studio\bin\64bit\obs64.exe)";
+    EXPECT_TRUE(IsExcludedStoreAppPath(kObs));
+    EXPECT_FALSE(IsStoreGamePath(kObs));
+    EXPECT_FALSE(IsStoreGamePath(LR"(D:\Games\STEAMAPPS\COMMON\obs studio\bin\64bit\obs-browser-page.exe)"));
+    EXPECT_TRUE(IsStoreGamePath(LR"(E:\Steam\steamapps\common\OBS Studio Tycoon\game.exe)"));
+}
+
 TEST(GamePauseTest, DeniedGamePidPollingThrottlesOutsideTimerTicks)
 {
     GameWatchPollState poll{4242u, 10000};

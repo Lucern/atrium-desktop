@@ -13,15 +13,18 @@
 namespace atrium {
 
 enum class WinKeyUse { Alone, Forwarded, BarDigit };
+enum class WinKeyFallback { None, HigherIntegrity, AccessDenied, SystemStart, MaskFailed };
 
 struct WinKeyAction {
     bool swallow = false, notify = false, maskRelease = false;
     WPARAM notifyParam = 0;
+    WinKeyFallback fallback = WinKeyFallback::None;
 };
 
 struct WinKeyState {
     DWORD key = 0, digit = 0;
     WinKeyUse use = WinKeyUse::Alone;
+    WinKeyFallback soloFallback = WinKeyFallback::None;
 };
 
 inline bool AsciiEqualIgnoreCase(std::wstring_view a, std::wstring_view b)
@@ -55,19 +58,25 @@ inline bool IsWindowsKey(DWORD vk) { return vk == VK_LWIN || vk == VK_RWIN; }
 // runs before Windows applies that event to its asynchronous key state.
 inline bool LostWindowsKey(const WinKeyState& s, DWORD vk, bool down, bool winAsyncDown) { return s.key != 0 && (vk != s.key || down) && !winAsyncDown; }
 
-inline WinKeyAction StepWinKey(WinKeyState& s, DWORD vk, bool down, bool winAsyncDown, bool passThrough, bool modified, bool injected, bool alone, bool numbers)
+inline WinKeyAction StepWinKey(WinKeyState& s, DWORD vk, bool down, bool winAsyncDown, WinKeyFallback fallback, bool modified, bool injected, bool alone,
+                               bool numbers)
 {
     const bool win = IsWindowsKey(vk);
     if (win && injected)
         return {};
     if (LostWindowsKey(s, vk, down, winAsyncDown))
         s = {};
+    // Only report a solo tap. Repeats keep the original foreground decision, chords cancel the diagnostic.
+    if (down && vk != s.key)
+        s.soloFallback = WinKeyFallback::None;
     if (s.digit && vk != s.digit && (!s.key || (!win && down)))
         s.digit = 0;
     if (win && down) {
         if (!s.key) {
             s.key = vk;
-            s.use = passThrough || modified ? WinKeyUse::Forwarded : WinKeyUse::Alone;
+            s.use = fallback != WinKeyFallback::None || modified ? WinKeyUse::Forwarded : WinKeyUse::Alone;
+            if (alone && !modified)
+                s.soloFallback = fallback;
         } else if (vk != s.key) {
             s.use = WinKeyUse::Forwarded;
         }
@@ -78,7 +87,7 @@ inline WinKeyAction StepWinKey(WinKeyState& s, DWORD vk, bool down, bool winAsyn
             return {};
         s.key = 0;
         const bool notify = alone && s.use == WinKeyUse::Alone;
-        return {.notify = notify, .maskRelease = notify || s.use == WinKeyUse::BarDigit};
+        return {.notify = notify, .maskRelease = notify || s.use == WinKeyUse::BarDigit, .fallback = s.soloFallback};
     }
     if (s.digit && vk == s.digit && !injected) {
         if (!down)
@@ -102,7 +111,8 @@ class WinKey {
 public:
     // Posts `msg` to `notify`: wParam 0 when the Windows key was pressed alone
     // (if `alone`), 1..10 for Win + 1..9, 0 (if `numbers`).
-    WinKey(HWND notify, UINT msg, bool alone, bool numbers);
+    // For a native fallback, posts fallbackMsg with the reason and foreground PID instead.
+    WinKey(HWND notify, UINT msg, UINT fallbackMsg, bool alone, bool numbers);
     ~WinKey();
     WinKey(const WinKey&) = delete;
     WinKey& operator=(const WinKey&) = delete;
@@ -112,10 +122,11 @@ public:
 private:
     static bool OnKey(void* context, DWORD vk, DWORD scan, bool extended, bool down, bool injected, ULONG_PTR extraInfo);
     HWND notify_;
-    UINT msg_;
+    UINT msg_, fallbackMsg_;
     bool alone_, numbers_;
     std::atomic<bool> startMenuOpen_{false};
     WinKeyState state_;
+    DWORD foregroundPid_ = 0;
     int keyToken_ = 0; // the shared hook's registration
 };
 

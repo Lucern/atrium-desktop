@@ -236,7 +236,10 @@ float4 PSImpl(VSOut i, bool basic)
     // meets a straight side, deep inside, it jumps by hundreds of px between
     // neighbours, and fwidth would leave a half-covered line there. Past 2 px in
     // the shape is plainly covered.
-    float edgeDistance = ShapeDistance(px, true, basic);
+    // Merging parts already use the metric field for coverage (see ShapeDistance).
+    // Reuse it before taking derivatives instead of evaluating the whole union twice.
+    float edgeDistance = d;
+    [branch] if (basic || PartCount < 0.5) edgeDistance = ShapeDistance(px, true, basic);
     float aa = max(fwidth(edgeDistance), 1e-3);
     float cov = d < -2 ? 1 : saturate(0.5 - edgeDistance / aa);
     float keep = saturate(1 - Fade);
@@ -244,12 +247,18 @@ float4 PSImpl(VSOut i, bool basic)
     if (cov <= 0)
         return float4(0, 0, 0, shadowA);
 
-    float e = 1.0;
-    float2 g = float2(Dist(px + float2(e, 0), basic) - Dist(px - float2(e, 0), basic), Dist(px + float2(0, e), basic) - Dist(px - float2(0, e), basic));
-    float gl = length(g);
-    float2 n = gl > 1e-5 ? g / gl : float2(0, 0);
-
     float depth = max(-d, 0);
+    // Inside a melting panel the glow is the last effect that needs a normal.
+    // Beyond it, skip four multi-part distance evaluations. Ripples use their own direction.
+    float2 n = 0;
+    [branch] if (basic || PartCount < 0.5 || depth <= max(1.6, Edge * 1.6))
+    {
+        float e = 1.0;
+        float2 g = float2(Dist(px + float2(e, 0), basic) - Dist(px - float2(e, 0), basic), Dist(px + float2(0, e), basic) - Dist(px - float2(0, e), basic));
+        float gl = length(g);
+        n = gl > 1e-5 ? g / gl : float2(0, 0);
+    }
+
     float t = saturate(1 - depth / max(Edge, 1));
     float profile = 1 - sqrt(saturate(1 - t * t)); // circular lens cross-section
     float2 off = -n * Refract * profile;

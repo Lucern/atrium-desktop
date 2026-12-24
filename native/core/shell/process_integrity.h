@@ -53,6 +53,9 @@ DWORD SelfIntegrityRid();
 
 bool IsElevatedProcess();
 
+// Both higher integrity and denied queries require the same hands-off policy.
+enum class IntegrityBlock { None, Higher, AccessDenied };
+IntegrityBlock ProcessIntegrityBlock(DWORD pid);
 bool WindowHasHigherIntegrity(HWND window);
 
 ProcessSecurityContext QueryProcessSecurityContext(HANDLE process, DWORD* errorOut = nullptr);
