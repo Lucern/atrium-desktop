@@ -55,7 +55,10 @@ void DesktopLyrics::SetLyrics(std::shared_ptr<const Lyrics> lyrics)
         Update();
         return;
     }
+    const bool changed = !active_ || lyrics != stage_.Current();
     active_ = true;
+    if (changed)
+        clock_.Reset();
     stage_.SetLyrics(std::move(lyrics));
     Update();
     surface_.Invalidate();

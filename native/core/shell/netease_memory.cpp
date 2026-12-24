@@ -191,19 +191,22 @@ bool NeteaseMemory::ReadDouble(uintptr_t rva, double& value) const
 
 void NeteaseMemory::ScanRegion(uintptr_t rva, uintptr_t avail, double lo, double hi, std::vector<uint8_t>& bytes, Doubles& found) const
 {
-    for (uintptr_t off = 0; off + sizeof(double) <= avail; off += kChunk) {
-        const size_t n = std::min<size_t>(kChunk, static_cast<size_t>(avail - off)) & ~size_t(7);
+    for (uintptr_t off = 0; off + sizeof(double) <= avail;) {
+        const size_t n = std::min<size_t>(kChunk, static_cast<size_t>(avail - off)) & ~size_t(3);
         if (n < sizeof(double))
             break;
         SIZE_T read = 0;
-        if (!ReadProcessMemory(process_.get(), reinterpret_cast<LPCVOID>(base_ + rva + off), bytes.data(), n, &read))
-            continue;
-        for (size_t i = 0; i + 8 <= read; i += 8) {
-            double v = 0;
-            std::memcpy(&v, bytes.data() + i, 8);
-            if (std::isfinite(v) && v >= lo && v <= hi)
-                found.emplace_back(rva + off + i, v);
+        if (ReadProcessMemory(process_.get(), reinterpret_cast<LPCVOID>(base_ + rva + off), bytes.data(), n, &read)) {
+            for (size_t i = 0; i + sizeof(double) <= read; i += 4) {
+                double v = 0;
+                std::memcpy(&v, bytes.data() + i, sizeof(double));
+                if (std::isfinite(v) && v >= lo && v <= hi)
+                    found.emplace_back(rva + off + i, v);
+            }
         }
+        if (off + n >= avail)
+            break;
+        off += n - 4; // overlap the 4 bytes straddling the chunk boundary so no 4-byte-aligned double is skipped
     }
 }
 
@@ -308,6 +311,7 @@ void NeteaseMemory::Verify(bool playing, double nowMs, double length)
         Log(L"netease: the position at %llx", uint64_t(positionRva_));
     } else if (moved.empty()) {
         candidates_.clear(); // the guess (or every candidate) failed: a full scan next
+        probeMs_ = 0;
         if (++failures_ >= kMaxFailures) {
             Log(L"netease: no position found; the track's time is estimated");
             retryMs_ = nowMs + 600000; // ten minutes: perhaps the player reloads

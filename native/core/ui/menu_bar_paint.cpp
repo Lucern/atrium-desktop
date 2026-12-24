@@ -1,5 +1,6 @@
 #include "ui/menu_bar.h"
 
+#include "clock.h"
 #include "localization.h"
 #include "log.h"
 #include "render/ime_glyph_data.h"
@@ -1204,6 +1205,11 @@ void MenuBar::SetLyrics(std::shared_ptr<const Lyrics> lyrics, const MediaSnapsho
     media_ = media;
     lyricClock_.Set(media.timeline);
     const bool other = lyrics != lyrics_.Current();
+    if (other) {
+        lyricClock_.Reset();
+        lyricMs_ = lyricClock_.PositionMs(ClockMs());
+        lyricLine_ = SIZE_MAX;
+    }
     lyrics_.SetLyrics(std::move(lyrics));
     if (!on_ || !Shows(L"lyrics"))
         return;

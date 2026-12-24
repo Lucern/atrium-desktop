@@ -522,15 +522,17 @@ private:
 
     bool ReadSessionSnapshot(TrackedSession& ts, bool isSystemCurrent, MediaSnapshot& outSnap, MediaSessionSummary& outSummary)
     {
-        const double nowMs = ClockMs();
+        double nowMs = ClockMs();
         const bool timelineUpdated = ts.timelineDirty->exchange(false, std::memory_order_acq_rel);
         const bool dirty = ts.mediaDirty->exchange(false, std::memory_order_acq_rel);
         if (dirty) {
             ts.mediaFailCount = 0;
             ts.mediaRetryAfterMs = 0.0;
         }
-        if (dirty || (ts.mediaRetryAfterMs > 0.0 && nowMs >= ts.mediaRetryAfterMs))
+        if (dirty || (ts.mediaRetryAfterMs > 0.0 && nowMs >= ts.mediaRetryAfterMs)) {
             ReadMediaProperties(ts, nowMs);
+            nowMs = ClockMs(); // ReadMediaProperties awaits COM IPC and decodes artwork
+        }
 
         outSnap.sessionId = ts.id;
         outSnap.appId = ts.appId;
@@ -578,8 +580,10 @@ private:
             tl->get_EndTime(&end);
             tl->get_Position(&pos);
             tl->get_LastUpdatedTime(&updated);
+            const int64_t fileTime100Ns = CurrentFileTime100Ns();
+            nowMs = ClockMs();
             outSnap.timeline =
-                ts.gsmtc.Update(start.Duration / 10, end.Duration / 10, pos.Duration / 10, updated.UniversalTime, CurrentFileTime100Ns(), nowMs, rate, playing);
+                ts.gsmtc.Update(start.Duration / 10, end.Duration / 10, pos.Duration / 10, updated.UniversalTime, fileTime100Ns, nowMs, rate, playing);
         } else {
             ts.gsmtc.Reset();
             outSnap.timeline.rate = rate;

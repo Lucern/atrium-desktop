@@ -1,4 +1,5 @@
 #include "shell/lyrics.h"
+#include "ui/lyric_stage.h"
 
 #include <gtest/gtest.h>
 
@@ -76,6 +77,83 @@ TEST(LyricsTest, InflatesAStreamAndRefusesABrokenOne)
     EXPECT_EQ(out, "hello hello hello hello");
     out.clear();
     EXPECT_FALSE(InflateZlib(stream.data(), 6, out));
+}
+
+TEST(LyricsTest, OffsetTagShiftsLrcAndKrcTimestamps)
+{
+    const auto lrcEarlier = ParseLrc(L"[offset:+500]\n[00:00.30]Intro\n[00:02.00]Verse\n");
+    ASSERT_EQ(lrcEarlier.size(), 2u);
+    EXPECT_EQ(lrcEarlier[0].startMs, 0);
+    EXPECT_EQ(lrcEarlier[1].startMs, 1500);
+
+    const auto lrcLater = ParseLrc(L"[OFFSET: -300 ]\n[00:02.00]Verse\n");
+    ASSERT_EQ(lrcLater.size(), 1u);
+    EXPECT_EQ(lrcLater[0].startMs, 2300);
+
+    const auto krcEarlier = ParseKrc(L"\uFEFF[id:$00000000][offset:250]\n[1000,900]<0,400,0>Hello <400,500,0>world\n");
+    ASSERT_EQ(krcEarlier.size(), 1u);
+    EXPECT_EQ(krcEarlier[0].startMs, 750);
+    EXPECT_EQ(krcEarlier[0].endMs, 1650);
+    ASSERT_EQ(krcEarlier[0].words.size(), 2u);
+    EXPECT_EQ(krcEarlier[0].words[0].startMs, 750);
+    EXPECT_EQ(krcEarlier[0].words[0].endMs, 1150);
+    EXPECT_EQ(krcEarlier[0].words[1].startMs, 1150);
+    EXPECT_EQ(krcEarlier[0].words[1].endMs, 1650);
+
+    const auto krcInvalid = ParseKrc(L"[offset:notanumber]\n[offset:99999999999999]\n[1000,900]<0,400,0>Hi\n");
+    ASSERT_EQ(krcInvalid.size(), 1u);
+    EXPECT_EQ(krcInvalid[0].startMs, 1000);
+}
+
+TEST(LyricsTest, LyricClockDoesNotLagAfterIdleWakeOrPauseResume)
+{
+    LyricClock clock;
+    MediaTimeline playing{.startUs = 0, .endUs = 180'000'000, .anchorPosUs = 10'000'000, .anchorMs = 1000.0, .rate = 1.0, .playing = true};
+    clock.Set(playing);
+
+    // First sample snaps directly to timeline position regardless of anchor time.
+    EXPECT_NEAR(clock.PositionMs(1000.0), 10'000.0, 1e-3);
+
+    // Waking after 350 ms and 590 ms timer sleeps must not drop elapsed playback time.
+    EXPECT_NEAR(clock.PositionMs(1350.0), 10'350.0, 1e-3);
+    EXPECT_NEAR(clock.PositionMs(1940.0), 10'940.0, 1e-3);
+    EXPECT_NEAR(clock.PositionMs(4940.0), 13'940.0, 1e-3);
+
+    // Small report jitter while playing still smooths instead of jumping immediately.
+    MediaTimeline jittered = playing;
+    jittered.anchorPosUs = 10'100'000; // +100 ms shift
+    clock.Set(jittered);
+    const double smoothed = clock.PositionMs(4956.0);
+    EXPECT_GT(smoothed, 13'956.0);
+    EXPECT_LT(smoothed, 14'056.0);
+
+    // Large seek (> 400 ms) snaps immediately.
+    MediaTimeline seeked = playing;
+    seeked.anchorPosUs = 50'000'000;
+    seeked.anchorMs = 5000.0;
+    clock.Set(seeked);
+    EXPECT_NEAR(clock.PositionMs(5000.0), 50'000.0, 1e-3);
+
+    // Pause freezes cleanly and resuming after 300 ms does not add pause duration.
+    MediaTimeline paused = seeked;
+    paused.anchorPosUs = 50'250'000;
+    paused.anchorMs = 5250.0;
+    paused.playing = false;
+    clock.Set(paused);
+    EXPECT_NEAR(clock.PositionMs(5250.0), 50'250.0, 1e-3);
+
+    MediaTimeline resumed = paused;
+    resumed.anchorMs = 5550.0;
+    resumed.playing = true;
+    clock.Set(resumed);
+    EXPECT_NEAR(clock.PositionMs(5550.0), 50'250.0, 1e-3);
+    EXPECT_NEAR(clock.PositionMs(5750.0), 50'450.0, 1e-3);
+
+    // Reset on track switch snaps even when the new track position is within 400 ms.
+    MediaTimeline nextTrack{.startUs = 0, .endUs = 120'000'000, .anchorPosUs = 50'600'000, .anchorMs = 5750.0, .rate = 1.0, .playing = true};
+    clock.Set(nextTrack);
+    clock.Reset();
+    EXPECT_NEAR(clock.PositionMs(5750.0), 50'600.0, 1e-3);
 }
 
 } // namespace

@@ -289,9 +289,16 @@ std::array<D2D1_COLOR_F, 3> ArtworkColors(const IconImage& art)
 
 double LyricClock::PositionMs(double nowMs)
 {
-    const double told = double(timeline_.PositionUs(nowMs)) / 1000, dt = std::clamp(nowMs - atMs_, 0.0, 200.0);
+    const double told = double(timeline_.PositionUs(nowMs)) / 1000;
+    if (!initialized_ || !timeline_.playing) {
+        initialized_ = true;
+        atMs_ = nowMs;
+        shownMs_ = told;
+        return shownMs_;
+    }
+    const double dt = std::max(0.0, nowMs - atMs_);
     atMs_ = nowMs;
-    const double expected = shownMs_ + (timeline_.playing ? dt * timeline_.rate : 0);
+    const double expected = shownMs_ + dt * timeline_.rate;
     // A small difference is made up for on the way; a large one is a seek or another track.
     shownMs_ = std::fabs(told - expected) > 400 ? told : expected + (told - expected) * (1 - std::exp(-dt / 400));
     return shownMs_;
@@ -1136,8 +1143,10 @@ double LyricStage::Paint(Canvas& c, float left, float right, float mid, double p
     if (singing && posMs >= line.startMs - 60)
         return 0;
     double next = index_ + 1 < lines.size() ? lines[index_ + 1].startMs - LeadMs(index_ + 1) - posMs : -1;
-    if (posMs < line.startMs)
-        next = line.startMs - posMs;
+    if (singing && posMs < line.startMs - 60) {
+        const double wake = line.startMs - 60 - posMs;
+        next = next < 0 ? wake : std::min(next, wake);
+    }
     return next < 0 ? -1 : std::max(next, 1.0);
 }
 

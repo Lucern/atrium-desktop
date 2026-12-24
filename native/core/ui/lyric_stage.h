@@ -36,13 +36,20 @@ std::array<D2D1_COLOR_F, 3> ArtworkColors(const IconImage& art);
 // The player's position, without the small steps back and forth its reports make.
 class LyricClock {
 public:
-    void Set(const MediaTimeline& timeline) { timeline_ = timeline; }
+    void Set(const MediaTimeline& timeline)
+    {
+        if (timeline.playing != timeline_.playing || timeline.rate != timeline_.rate)
+            initialized_ = false;
+        timeline_ = timeline;
+    }
+    void Reset() { initialized_ = false; }
     bool Playing() const { return timeline_.playing; }
     double PositionMs(double nowMs);
 
 private:
     MediaTimeline timeline_;
     double shownMs_ = 0, atMs_ = 0;
+    bool initialized_ = false;
 };
 
 class LyricStage {

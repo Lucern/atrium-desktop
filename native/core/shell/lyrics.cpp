@@ -13,6 +13,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cerrno>
 #include <cmath>
 #include <cwctype>
 #include <map>
@@ -54,6 +55,43 @@ template<class Each> void ForLines(std::wstring_view text, Each each)
         each(line);
         text = end == std::wstring_view::npos ? std::wstring_view{} : text.substr(end + 1);
     }
+}
+
+// Standard LRC / KRC "[offset:±ms]": positive shifts lyrics earlier (subtracts from timestamps).
+int ParseOffsetMs(std::wstring_view text, int fallback = 0)
+{
+    if (text.starts_with(L'\uFEFF'))
+        text.remove_prefix(1);
+    int offset = fallback;
+    ForLines(text, [&](std::wstring_view line) {
+        while (!line.empty()) {
+            while (!line.empty() && iswspace(line.front()))
+                line.remove_prefix(1);
+            if (line.empty() || line.front() != L'[')
+                break;
+            const size_t close = line.find(L']');
+            if (close == std::wstring_view::npos)
+                break;
+            const std::wstring_view tag = line.substr(1, close - 1);
+            line.remove_prefix(close + 1);
+            if (tag.size() < 8 || _wcsnicmp(tag.data(), L"offset:", 7) != 0)
+                continue;
+            std::wstring_view value = tag.substr(7);
+            while (!value.empty() && iswspace(value.front()))
+                value.remove_prefix(1);
+            while (!value.empty() && iswspace(value.back()))
+                value.remove_suffix(1);
+            if (value.empty())
+                continue;
+            wchar_t* end = nullptr;
+            const std::wstring buf(value);
+            errno = 0;
+            const long parsed = std::wcstol(buf.c_str(), &end, 10);
+            if (errno == 0 && end && end != buf.c_str() && *end == L'\0')
+                offset = int(std::clamp<long>(parsed, -60000L, 60000L));
+        }
+    });
+    return offset;
 }
 
 // "[start,length]" at the front of a line, taken off it.
@@ -176,31 +214,10 @@ std::wstring Str(const json::JsonObject& o, const wchar_t* key)
 
 json::JsonObject Object(const json::JsonObject& o, const wchar_t* key) { return o.GetNamedObject(key, json::JsonObject()); }
 
-} // namespace
-
-std::wstring LyricLine::Text() const
-{
-    std::wstring s;
-    for (const LyricWord& w : words)
-        s += w.text;
-    return s;
-}
-
-std::vector<LyricLine> ParseYrc(std::wstring_view text)
-{
-    static const std::wregex kTag(LR"(\((\d+),(\d+),\d+\))");
-    return ParseTagged(text, kTag, false);
-}
-
-std::vector<LyricLine> ParseKrc(std::wstring_view text)
-{
-    static const std::wregex kTag(LR"(<(\d+),(\d+),\d+>)");
-    return ParseTagged(text, kTag, true);
-}
-
-std::vector<LyricLine> ParseLrc(std::wstring_view text)
+std::vector<LyricLine> ParseLrcWithOffset(std::wstring_view text, int fallbackOffset)
 {
     static const std::wregex kTag(LR"(^\[(\d+):(\d+(?:[.:]\d+)?)\])");
+    const int offset = ParseOffsetMs(text, fallbackOffset);
     std::vector<LyricLine> lines;
     ForLines(text, [&](std::wstring_view raw) {
         std::wstring rest(raw);
@@ -208,7 +225,8 @@ std::vector<LyricLine> ParseLrc(std::wstring_view text)
         for (std::wsmatch m; std::regex_search(rest, m, kTag);) {
             std::wstring seconds = m[2].str();
             std::ranges::replace(seconds, L':', L'.');
-            starts.push_back(Number(m[1].str()) * 60000 + int(std::lround(std::wcstod(seconds.c_str(), nullptr) * 1000)));
+            const int start = Number(m[1].str()) * 60000 + int(std::lround(std::wcstod(seconds.c_str(), nullptr) * 1000));
+            starts.push_back(std::max(0, start - offset));
             rest = m.suffix().str();
         }
         for (const int start : starts)
@@ -250,6 +268,41 @@ std::vector<LyricLine> ParseLrc(std::wstring_view text)
     }
     return lines;
 }
+
+} // namespace
+
+std::wstring LyricLine::Text() const
+{
+    std::wstring s;
+    for (const LyricWord& w : words)
+        s += w.text;
+    return s;
+}
+
+std::vector<LyricLine> ParseYrc(std::wstring_view text)
+{
+    static const std::wregex kTag(LR"(\((\d+),(\d+),\d+\))");
+    return ParseTagged(text, kTag, false);
+}
+
+std::vector<LyricLine> ParseKrc(std::wstring_view text)
+{
+    static const std::wregex kTag(LR"(<(\d+),(\d+),\d+>)");
+    auto lines = ParseTagged(text, kTag, true);
+    if (const int offset = ParseOffsetMs(text); offset != 0) {
+        for (LyricLine& line : lines) {
+            line.startMs = std::max(0, line.startMs - offset);
+            line.endMs = std::max(line.startMs, line.endMs - offset);
+            for (LyricWord& w : line.words) {
+                w.startMs = std::max(0, w.startMs - offset);
+                w.endMs = std::max(w.startMs, w.endMs - offset);
+            }
+        }
+    }
+    return lines;
+}
+
+std::vector<LyricLine> ParseLrc(std::wstring_view text) { return ParseLrcWithOffset(text, 0); }
 
 namespace {
 
@@ -522,9 +575,11 @@ struct LyricsSource::State {
         const auto o = json::JsonObject::Parse(Get(http, L"https://music.163.com/api/song/lyric/v1?cp=false&lv=0&tv=0&rv=0&kv=0&yv=0&ytv=0&yrv=0&id=" + id));
         auto lines = ParseYrc(Str(Object(o, L"yrc"), L"lyric"));
         byWord = !lines.empty();
+        const bool useYtlrc = byWord && o.HasKey(L"ytlrc");
+        const std::wstring lrc = !byWord || !useYtlrc ? Str(Object(o, L"lrc"), L"lyric") : std::wstring{};
         if (!byWord)
-            lines = ParseLrc(Str(Object(o, L"lrc"), L"lyric"));
-        Translate(lines, ParseLrc(Str(Object(o, byWord && o.HasKey(L"ytlrc") ? L"ytlrc" : L"tlyric"), L"lyric")));
+            lines = ParseLrc(lrc);
+        Translate(lines, ParseLrcWithOffset(Str(Object(o, useYtlrc ? L"ytlrc" : L"tlyric"), L"lyric"), useYtlrc ? 0 : ParseOffsetMs(lrc)));
         return lines;
     }
 
