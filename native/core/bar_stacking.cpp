@@ -18,14 +18,48 @@
 #include <cwchar>
 #include <iterator>
 #include <map>
+#include <string_view>
 #include <utility>
 #include <vector>
 
 namespace atrium {
 
+ExplorerFlyouts& BarFlyouts()
+{
+    static ExplorerFlyouts flyouts;
+    return flyouts;
+}
+
 namespace {
 
 constexpr UINT kGuardFastMs = 150; // while below a system taskbar the user is using
+
+// Windows 11 draws Explorer's context menus and their submenus ("App extensions", "New", ...)
+// as owned WinUI popup windows. Both classes must be recognised everywhere the bar decides
+// about z-order, or a submenu opening can be covered by the bar the moment it appears.
+bool IsExplorerMenuClass(std::wstring_view cls)
+{
+    return cls == L"Microsoft.UI.Content.PopupWindowSiteBridge" || cls == L"Xaml_WindowedPopupClass";
+}
+
+std::wstring_view WindowClass(HWND window, wchar_t* buffer, size_t count)
+{
+    if (!window || !GetClassNameW(window, buffer, int(count)))
+        return {};
+    return std::wstring_view(buffer);
+}
+
+// WinUI can insert another popup site bridge between a submenu and its Explorer frame.
+HWND MenuSessionOwner(HWND window)
+{
+    HWND owner = GetWindow(window, GW_OWNER);
+    for (int depth = 0; owner && depth < 8; ++depth, owner = GetWindow(owner, GW_OWNER)) {
+        wchar_t cls[64]{};
+        if (WindowClass(owner, cls, ARRAYSIZE(cls)) == L"CabinetWClass")
+            return owner;
+    }
+    return nullptr;
+}
 
 enum class TrayAction { None, Done, Raise };
 
@@ -154,26 +188,60 @@ bool WindowOverlapsBar(const RECT& windowBounds, const RECT& barZone)
     return IntersectRect(&overlap, &windowBounds, &barZone) != FALSE && overlap.right > overlap.left && overlap.bottom > overlap.top;
 }
 
+bool ShouldTuckBar(bool visible, bool covered, bool revealed)
+{
+    return visible && covered && !revealed;
+}
+
+bool ExplorerFlyouts::Tracked(HWND window) const
+{
+    return std::ranges::find(popups_, window, &Popup::window) != popups_.end();
+}
+
+bool ExplorerFlyouts::InSession(HWND window) const
+{
+    if (!window)
+        return false;
+    if (window == owner_ || Tracked(window))
+        return true;
+    wchar_t cls[64]{};
+    if (IsExplorerMenuClass(WindowClass(window, cls, ARRAYSIZE(cls))))
+        return GetAncestor(window, GA_ROOTOWNER) == owner_;
+    return false;
+}
+
 bool ExplorerFlyouts::Show(HWND window, HWND foreground)
 {
-    if (!foreground || GetWindow(window, GW_OWNER) != foreground)
+    if (!window || !foreground || Tracked(window))
         return false;
     wchar_t cls[64]{};
-    GetClassNameW(window, cls, ARRAYSIZE(cls));
-    if (wcscmp(cls, L"Microsoft.UI.Content.PopupWindowSiteBridge") != 0 && wcscmp(cls, L"Xaml_WindowedPopupClass") != 0)
+    if (!IsExplorerMenuClass(WindowClass(window, cls, ARRAYSIZE(cls))))
         return false;
-    if (!GetClassNameW(foreground, cls, ARRAYSIZE(cls)) || wcscmp(cls, L"CabinetWClass") != 0)
+    const HWND owner = MenuSessionOwner(window);
+    if (!owner)
         return false;
-    SetForeground(foreground);
-    owner_ = foreground;
-    if (std::ranges::find(popups_, window, &Popup::window) == popups_.end())
-        popups_.push_back({window, {}});
+    // WinUI activates a popup site bridge when a submenu opens, so the foreground window
+    // can be the parent menu, another popup of the session, or the Explorer frame itself.
+    // EVENT_OBJECT_SHOW and EVENT_SYSTEM_FOREGROUND may arrive in either order.
+    if (foreground != owner && !Tracked(foreground) && !InSession(foreground)) {
+        wchar_t fgCls[64]{};
+        if (!IsExplorerMenuClass(WindowClass(foreground, fgCls, ARRAYSIZE(fgCls))) || MenuSessionOwner(foreground) != owner)
+            return false;
+    }
+    // Only a different Explorer frame ends the session. Switching foreground between the
+    // parent menu and its submenu must not clear the parent's bounds or raise the bar.
+    SetForeground(owner);
+    owner_ = owner;
+    popups_.push_back({window, {}});
     return Move(window);
 }
 
 bool ExplorerFlyouts::Hide(HWND window)
 {
-    return std::erase_if(popups_, [window](const Popup& popup) { return popup.window == window; }) != 0;
+    const bool removed = std::erase_if(popups_, [window](const Popup& popup) { return popup.window == window; }) != 0;
+    if (popups_.empty())
+        owner_ = nullptr;
+    return removed;
 }
 
 bool ExplorerFlyouts::Move(HWND window)
@@ -192,9 +260,13 @@ bool ExplorerFlyouts::Move(HWND window)
 
 bool ExplorerFlyouts::SetForeground(HWND foreground)
 {
-    if (popups_.empty() || owner_ == foreground)
+    // The foreground window of an open WinUI menu is often one of its popups, not the
+    // Explorer frame that owns them. Clearing the session there makes the bar raise itself
+    // over a submenu while WinUI is still positioning it.
+    if (popups_.empty() || InSession(foreground))
         return false;
     popups_.clear();
+    owner_ = nullptr;
     return true;
 }
 
@@ -362,6 +434,11 @@ void Bar::UpdateCover()
 
 void Bar::Raise()
 {
+    // An Explorer context menu (parent or submenu) owns the topmost band while it is
+    // interactive. Raising here would put the glass bar over the menu as WinUI opens
+    // the "App extensions" submenu, which then appears missing or misplaced.
+    if (BarFlyouts().Active())
+        return;
     SetWindowPos(visual_, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER);
     SetWindowPos(input_, visual_, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER);
 }
@@ -412,14 +489,17 @@ void Bar::PlaceWindows(const RECT& win, bool shown)
     const bool becomingVisible = shown && !appliedVisible_;
     const bool allowFs = revealed_ || (settings_.autoHide == L"never" && !settings_.barFullscreenHide);
     const bool wantTopmost = shown && !belowTray_ && (becomingVisible || (GetWindowLongPtrW(visual_, GWL_EXSTYLE) & WS_EX_TOPMOST) == 0);
-    const bool canRaise = wantTopmost && !ScanAboveVisual(win, ShellTaskbar(), allowFs).ignoredCover;
+    const bool menuOpen = shown && BarFlyouts().Active();
+    const bool canRaise = !menuOpen && wantTopmost && !ScanAboveVisual(win, ShellTaskbar(), allowFs).ignoredCover;
     const UINT visualZ = canRaise ? 0 : SWP_NOZORDER;
     // Like a closed Surface, a hidden Dock must leave no HWND bounds over other apps.
     const int width = shown ? win.right - win.left : 0;
     const int height = shown ? win.bottom - win.top : 0;
     SetWindowPos(visual_, HWND_TOPMOST, win.left, win.top, width, height, SWP_NOACTIVATE | show | visualZ);
-    // Input window right below the visual one, region = the rounded shape.
-    SetWindowPos(input_, visual_, win.left, win.top, width, height, SWP_NOACTIVATE | show);
+    // Input window right below the visual one, region = the rounded shape. Do not disturb the
+    // z-order of either window while an Explorer menu session is open.
+    SetWindowPos(input_, visual_, win.left, win.top, width, height,
+                 SWP_NOACTIVATE | show | (menuOpen ? SWP_NOZORDER : 0));
     applied_ = win;
     appliedVisible_ = shown;
     if (becomingVisible)
@@ -441,7 +521,7 @@ bool ShouldIgnoreTopmostCover(std::wstring_view cls, LONG_PTR style, LONG_PTR ex
 void Bar::GuardStacking(const wchar_t* why)
 {
     UpdateCover();
-    if (!visible_ || tucked_ || dragging_) {
+    if (!visible_ || tucked_ || dragging_ || BarFlyouts().Active()) {
         if (tucked_ && belowTray_) {
             belowTray_ = false;
             SetTimer(input_, kGuardTimer, kGuardMs, nullptr);

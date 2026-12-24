@@ -179,6 +179,11 @@ struct Settings {
     std::vector<std::wstring> menuBarItems{std::begin(kMenuBarDefaultItems), std::end(kMenuBarDefaultItems)}; // shown on its right (kMenuBarItems)
     std::vector<PinnedApp> menuBarApps; // apps kept on the menu bar, left of its entries (max 16)
     bool menuBarAppsRunningOnly = false; // true: a kept app's slot only while it has a live tray icon; false: always shows it as a shortcut
+    // Windows 11's tray: icons dragged out of the tray panel onto the bar show after its arrow,
+    // dragging one back onto the arrow returns it to the panel. Both lists hold stable ids
+    // (shell/tray_order.h) and are edited by dragging, never by a settings page.
+    std::vector<std::wstring> barTrayIcons; // kept on the bar, in bar order (max 16)
+    std::vector<std::wstring> trayIconOrder; // the panel's own order, free to rearrange
     std::vector<std::wstring> controlRows{L"wide:stage"}; // the control centre's optional modules in rows (control_rows.h)
     int controlButtonSize = 56; // a round button's diameter there, DIP (56, 64 or 72; its row is 72 tall)
     // One Dock, summoned at another display's bottom edge, as on macOS.

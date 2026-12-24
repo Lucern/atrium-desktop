@@ -8,6 +8,7 @@
 #include "motion.h"
 #include "shell/task_model.h"
 #include "shell/tray_model.h"
+#include "shell/tray_order.h"
 #include "ui/kit.h"
 #include "ui/surface.h"
 
@@ -56,15 +57,20 @@ public:
     // An icon waits for its app's attention: it flashes, or its app's window asks (a new message).
     bool HasAttention(const TrayIcon& icon) const;
     // `icon` clicked somewhere else than in the panel (the menu bar's kept apps, `cell` on screen):
-    // the same left click, double click and menu as in the panel.
-    void ActivateIcon(const TrayIcon& selected, RECT cell, bool right);
+    // the same left click, double click and menu as in the panel. `iconAnchor` tells the
+    // menu follow that the click came from an icon on a bar, so its menu aligns with that icon.
+    void ActivateIcon(const TrayIcon& selected, RECT cell, bool right, bool iconAnchor = false);
     void SetRadius(float dip)
     {
         radius_ = dip;
         surface_.SetRadius(dip);
     }
+    // The saved order of the panel's icons, and the ids of the icons kept on the bar (hidden here).
+    void SetTrayLayout(std::vector<std::wstring> order, std::vector<std::wstring> keptOnBar);
 
     std::function<void()> onSystemTray; // the fallback button
+    // The icons' new order after a drag inside the grid (stable ids, to be saved).
+    std::function<void(const std::vector<std::wstring>& ids)> onIconOrder;
     // Drag start and every pointer move, in screen coordinates; cancellation clears the ghost and all insertion previews.
     std::function<void(const TrayIcon& icon, POINT screen)> onMenuBarDrag;
     std::function<void()> onMenuBarDragCancel;
@@ -81,7 +87,7 @@ private:
         std::wstring id;
     };
     static std::optional<size_t> IconIndex(std::wstring_view id);
-    static void FollowMenuAt(POINT at, const std::wstring& exe, DWORD preferredPid);
+    static void FollowMenuAt(POINT at, const std::wstring& exe, DWORD preferredPid, std::optional<RECT> icon = std::nullopt);
     static void StopMenuFollow();
     static bool MatchesIconProcess(DWORD pid, const TrayIcon& icon);
     void Paint(Canvas& c);
@@ -94,6 +100,12 @@ private:
     void OnMouseDownMessage(POINT pt);
     void OnMouseUpMessage(UINT m, POINT pt);
     void CancelDrag();
+    std::vector<TrayIcon> LoadIcons();
+    void ApplyTrayLayout();
+    std::optional<size_t> DropInsertionAt(POINT pt) const;
+    void ReorderPreview(size_t to);
+    void CommitDragOrder();
+    void ResetDragOrder();
     bool PressedIconLive();
     void OnOutsideMouseDown(LPARAM l);
     void HandleDeactivate(HWND activating);
@@ -139,6 +151,9 @@ private:
     std::optional<TrayIcon> pressedIcon_;
     POINT dragStart_{};
     bool dragArmed_ = false, dragging_ = false;
+    std::vector<std::wstring> iconOrder_, keptOnBar_;
+    size_t dragFrom_ = SIZE_MAX, dragTo_ = SIZE_MAX; // the dragged cell's original and current index
+    bool externalDrag_ = false; // the ghost outside the grid (bar / menu bar drop)
     POINT lastAt_{};
     ULONGLONG lastWhen_ = 0;
     bool tracking_ = false;

@@ -261,7 +261,8 @@ Bar::LayoutMetrics Bar::ComputeLayoutMetrics(const RelayoutTarget& target)
     const int statusSlots = st.statusStyle == L"icons" ? int(status_.audio) + int(status_.battery) : 0;
     // Show Desktop: a narrow slot at the bar's right end, a thin line in it, as the system taskbar's.
     m.deskW = m.showDesktop ? std::max(Px(10, s), int(std::lround(m.icon * 0.45))) : 0;
-    const int rightPlates = int(m.showStacks) + int(m.showTray) + int(m.showIme) + int(m.showStatus) + int(m.showMusic) + int(m.showNotifications);
+    const int rightPlates = int(m.showStacks) + int(m.showTray) + int(m.showIme) + int(m.showStatus) + int(m.showMusic) + int(m.showNotifications) +
+                            int(barTrayIcons_.size());
     m.rightCount = rightPlates + int(m.clockW != 0) + int(m.showDesktop);
     m.groupGap = m.rightCount ? m.sepGap : 0;
 
@@ -367,7 +368,7 @@ void Bar::ResolveTaskIcon(const TaskItem& t, int iconPx, std::map<std::wstring, 
 
 // The right-hand group on the scene: each entry a plate (the status entry and Show Desktop as wide as
 // they are), its hit cell splitting the gaps; the last one reaches to the bar's very end.
-void Bar::PlaceRight(BarScene& scene, const std::array<RightEntry, 8>& right, const EntryMetrics& m, float timePx, float datePx)
+void Bar::PlaceRight(BarScene& scene, const std::vector<RightEntry>& right, const EntryMetrics& m, float timePx, float datePx)
 {
     const RightEntry* last = nullptr;
     for (const auto& e : right)
@@ -387,6 +388,14 @@ void Bar::PlaceRight(BarScene& scene, const std::array<RightEntry, 8>& right, co
         it.key = e.key;
         it.symbol = e.symbol;
         it.plate = plate;
+        if (IsBarTrayIconKey(e.key)) {
+            const std::wstring id = BarTrayIconId(e.key);
+            if (auto icon = std::ranges::find_if(barTrayIcons_, [&](const BarTrayIcon& i) { return i.id == id; }); icon != barTrayIcons_.end()) {
+                it.image = icon->image;
+                it.imageId = icon->imageId;
+                it.attention = icon->attention;
+            }
+        }
         // The icon's square centred on the plate; a wider entry draws across its slot.
         const bool square = e.width == m.plate;
         const float il = square ? float(e.left) + float(m.plate - m.icon) / 2 : float(e.left), iw = square ? float(m.icon) : float(e.width);
@@ -457,16 +466,24 @@ void Bar::BuildLayoutScene(const RelayoutTarget& target, const LayoutMetrics& m)
         cursor -= m.gap;
         return left;
     };
-    std::array<RightEntry, 8> right{{{kDesktopKey, m.deskW, std::nullopt, m.showDesktop},
-                                     {kNotifyKey, m.plate, dnd_ ? Icon::BellOff : Icon::Bell, m.showNotifications},
-                                     {kClockKey, m.clockW, std::nullopt, m.clockW != 0},
-                                     {kMusicKey, m.plate, std::nullopt, m.showMusic},
-                                     {kStatusKey, m.statusW, std::nullopt, m.showStatus},
-                                     {kImeKey, m.plate, std::nullopt, m.showIme},
-                                     {kTrayKey, m.plate, Icon::ChevronUp, m.showTray},
-                                     {kStacksKey, m.plate, std::nullopt, m.showStacks}}};
+    // The entries are placed right to left in this order. The tray icons kept on the bar sit
+    // after the arrow (to its right), so they enter the list between the IME entry and #tray,
+    // in reverse order: the last one here is the leftmost on screen.
+    std::vector<RightEntry> right{{kDesktopKey, m.deskW, std::nullopt, m.showDesktop},
+                                  {kNotifyKey, m.plate, dnd_ ? Icon::BellOff : Icon::Bell, m.showNotifications},
+                                  {kClockKey, m.clockW, std::nullopt, m.clockW != 0},
+                                  {kMusicKey, m.plate, std::nullopt, m.showMusic},
+                                  {kStatusKey, m.statusW, std::nullopt, m.showStatus},
+                                  {kImeKey, m.plate, std::nullopt, m.showIme}};
+    for (auto it = barTrayIcons_.rbegin(); it != barTrayIcons_.rend(); ++it)
+        right.push_back({BarTrayIconKey(it->id), m.plate, std::nullopt, true});
+    right.push_back({kTrayKey, m.plate, Icon::ChevronUp, m.showTray});
+    right.push_back({kStacksKey, m.plate, std::nullopt, m.showStacks});
     for (auto& e : right)
         e.left = rightSlot(e.width, e.shown);
+    trayLeft_ = -1;
+    if (const auto tray = std::ranges::find_if(right, [](const RightEntry& e) { return e.shown && e.key == kTrayKey; }); tray != right.end())
+        trayLeft_ = float(tray->left);
     const int rightLeft = m.rightCount ? cursor + m.gap : m.insetX + m.barW - m.pad;
     const int leftCount = int(settings_.showStart) + int(settings_.LaunchpadOnTaskbar()) + int(settings_.SpotlightOnTaskbar());
     const int appsMin = leftCount > 0 ? startLeft + leftCount * m.plate + (leftCount + 1) * m.gap : startLeft;
@@ -572,6 +589,35 @@ void Bar::ApplyLayout(const RelayoutTarget& target, const LayoutMetrics& m)
         onMonitorChanged();
     onItemsChanged();
     onDropLayoutChanged();
+}
+
+void Bar::RefreshBarTrayIcons()
+{
+    std::vector<BarTrayIcon> fresh;
+    if (barTrayIconProvider) {
+        // Icons are rendered for their magnified size, so ask for a picture that
+        // big instead of blowing up the tray's small DPI-sized artwork.
+        const int iconPx = std::max(16, int(std::lround(float(Px(settings_.iconSize, scale_)) * std::clamp(settings_.magnify, 1.0, 2.0))));
+        fresh = barTrayIconProvider(settings_.barTrayIcons, iconPx);
+    }
+    if (fresh.size() > 16)
+        fresh.resize(16);
+    // The provider's picture ids live in the tray model's counter, which overlaps
+    // the bar's own bitmap cache ids: map them into this bar's namespace first.
+    for (BarTrayIcon& icon : fresh) {
+        if (!icon.image) {
+            icon.imageId = 0;
+            continue;
+        }
+        auto it = trayIconImageIds_.find(icon.imageId);
+        if (it == trayIconImageIds_.end())
+            it = trayIconImageIds_.emplace(icon.imageId, nextIconId_++).first;
+        icon.imageId = it->second;
+    }
+    if (fresh == barTrayIcons_)
+        return;
+    barTrayIcons_ = std::move(fresh);
+    Relayout();
 }
 
 void Bar::Relayout()

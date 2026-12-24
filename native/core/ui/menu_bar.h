@@ -418,6 +418,8 @@ class MenuBarDragOverlay {
 public:
     explicit MenuBarDragOverlay(HINSTANCE instance);
     void Show(const TrayIcon& icon, POINT center);
+    // A pinned tray icon already on the dock: only its picture is at hand, not its live TrayIcon.
+    void ShowImage(std::shared_ptr<const IconImage> image, POINT center);
     void Move(POINT center);
     void Drop(POINT center);
     void Cancel();

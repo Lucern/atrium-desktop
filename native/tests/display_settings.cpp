@@ -17,6 +17,7 @@
 #include <algorithm>
 #include <iostream>
 #include <optional>
+#include <string>
 #include <string_view>
 
 using namespace atrium;
@@ -349,6 +350,31 @@ TEST(DisplaySettingsTest, MenuBarItemsKeepTheirOrderAndTheSystemsEntries)
     EXPECT_EQ(defaults.menuBarItems.size(), std::size(kMenuBarDefaultItems)) << "a new menu bar shows default entries (optional monitors off)";
     EXPECT_EQ(std::ranges::find(defaults.menuBarItems, L"netspeed"), defaults.menuBarItems.end());
     EXPECT_EQ(std::ranges::find(defaults.menuBarItems, L"sysmon"), defaults.menuBarItems.end());
+}
+
+TEST(DisplaySettingsTest, TrayDragLayoutSurvivesASettingsCommit)
+{
+    Settings settings, parsed;
+    EXPECT_TRUE(settings.barTrayIcons.empty() && settings.trayIconOrder.empty());
+    settings.barTrayIcons = {L"host:a", L"record:b"};
+    settings.trayIconOrder = {L"host:c", L"host:a", L"host:d"};
+    ASSERT_TRUE(Settings::FromJson(settings.ToJson(), Settings{}, parsed));
+    EXPECT_EQ(parsed.barTrayIcons, settings.barTrayIcons);
+    EXPECT_EQ(parsed.trayIconOrder, settings.trayIconOrder);
+    ASSERT_TRUE(Settings::FromJson(LR"({})", settings, parsed)) << "a settings page that knows nothing about them keeps them";
+    EXPECT_EQ(parsed.barTrayIcons, settings.barTrayIcons);
+    EXPECT_EQ(parsed.trayIconOrder, settings.trayIconOrder);
+    ASSERT_TRUE(Settings::FromJson(LR"({"barTrayIcons":["host:a","host:a"],"trayIconOrder":["host:c","host:c"]})", Settings{}, parsed));
+    EXPECT_EQ(parsed.barTrayIcons, (std::vector<std::wstring>{L"host:a"})) << "duplicate ids are dropped by Clamp";
+    EXPECT_EQ(parsed.trayIconOrder, (std::vector<std::wstring>{L"host:c"}));
+    std::vector<std::wstring> many;
+    for (int i = 0; i < 80; ++i)
+        many.push_back(L"host:" + std::to_wstring(i));
+    parsed.barTrayIcons = many;
+    parsed.trayIconOrder = many;
+    parsed.Clamp();
+    EXPECT_EQ(parsed.barTrayIcons.size(), 16u) << "Clamp caps the bar's kept icons";
+    EXPECT_EQ(parsed.trayIconOrder.size(), 64u) << "and the panel's saved order";
 }
 
 TEST(DisplaySettingsTest, WeChatReadDbSetting)
@@ -1199,6 +1225,9 @@ TEST(DisplaySettingsTest, EdgeSummonAndRevealThickness)
 TEST(DisplaySettingsTest, IgnoreTopmostOverlayWindowPolicy)
 {
     EXPECT_TRUE(ShouldIgnoreTopmostOverlayWindow(L"#32768", 0, 0, false, false));
+    EXPECT_TRUE(ShouldIgnoreTopmostOverlayWindow(L"Xaml_WindowedPopupClass", 0, 0, false, false));
+    EXPECT_TRUE(ShouldIgnoreTopmostOverlayWindow(L"Microsoft.UI.Content.PopupWindowSiteBridge", 0, 0, false, false))
+        << "Explorer's WinUI context-menu submenus must never make the bar raise itself";
     EXPECT_TRUE(ShouldIgnoreTopmostOverlayWindow(L"tooltips_class32", 0, 0, false, false));
     EXPECT_TRUE(ShouldIgnoreTopmostOverlayWindow(L"Shell_SecondaryTrayWnd", 0, 0, false, false));
     EXPECT_TRUE(ShouldIgnoreTopmostOverlayWindow(L"Progman", 0, 0, false, false));
@@ -1240,6 +1269,7 @@ TEST(DisplaySettingsTest, WidgetStackingShellSurfacesAndEditHost)
              L"XamlExplorerHostIslandWindow",
              L"TopLevelWindowForOverflowXamlIsland",
              L"Xaml_WindowedPopupClass",
+             L"Microsoft.UI.Content.PopupWindowSiteBridge",
              L"ForegroundStaging",
              L"MultitaskingViewFrame",
              L"Shell_InputSwitchTopLevelWindow",

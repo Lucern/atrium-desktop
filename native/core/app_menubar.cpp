@@ -2,6 +2,7 @@
 #include "app_runtime.h"
 
 #include "app_launch.h"
+#include "bar.h"
 #include "extras_host.h"
 #include "localization.h"
 #include "log.h"
@@ -11,6 +12,7 @@
 #include "shell/shell_launch.h"
 #include "shell/task_model.h"
 #include "shell/tray_model.h"
+#include "shell/tray_order.h"
 #include "ui/calendar_panel.h"
 #include "ui/control_center.h"
 #include "ui/glass_menu.h"
@@ -383,6 +385,8 @@ void CancelTrayMenuBarDrag()
 {
     SharedMenuBarDragOverlay().Cancel();
     ForMenuBars([](MenuBar& bar) { bar.CancelAppDrop(); });
+    if (g_app.bar)
+        ForBars([](Bar& bar) { bar.HintTrayDrop(false); });
 }
 
 void MoveTrayIconToMenuBar(const TrayIcon& icon, POINT at)
@@ -393,6 +397,10 @@ void MoveTrayIconToMenuBar(const TrayIcon& icon, POINT at)
     else
         overlay.Show(icon, at);
     ForMenuBars([&](MenuBar& bar) { bar.TrackAppDrop(at); });
+    // The dock's tray group competes with the menu bar for the same ghost: its arrow lights up
+    // while the pointer is over the entries at and after it.
+    if (g_app.bar)
+        ForBars([&](Bar& bar) { bar.HintTrayDrop(bar.TrackTrayDrop(at).has_value()); });
 }
 
 PinnedApp PinnedAppFromTrayIcon(const TrayIcon& icon)
@@ -411,6 +419,33 @@ PinnedApp PinnedAppFromTrayIcon(const TrayIcon& icon)
 
 bool DropTrayIconOnMenuBar(const TrayIcon& icon, POINT at)
 {
+    // Windows 11's tray: a ghost dropped on the dock's tray group is kept after its arrow.
+    // The dock takes it before the menu bar's kept apps, since the two groups can overlap.
+    const std::wstring id = TrayIconStableId(icon);
+    if (!id.empty() && g_app.server && g_app.bar) {
+        BarTrayDrop target;
+        bool onDock = false;
+        ForBars([&](Bar& bar) {
+            if (!onDock)
+                if (auto drop = bar.TrackTrayDrop(at)) {
+                    onDock = true;
+                    target = *drop;
+                }
+        });
+        if (onDock) {
+            bool changed = false;
+            const bool saved = g_app.server->Modify([&](Settings& s) { changed = PinTrayIcon(s.barTrayIcons, id, target.index); });
+            ForMenuBars([](MenuBar& bar) { bar.CancelAppDrop(); });
+            ForBars([](Bar& bar) { bar.HintTrayDrop(false); });
+            if (saved && changed) {
+                SharedMenuBarDragOverlay().Drop(target.center);
+                Log(L"tray: icon kept on the bar at %zu (%s)", target.index, id.c_str());
+            } else {
+                SharedMenuBarDragOverlay().Cancel();
+            }
+            return false; // the panel stays open, as Windows' hidden-icons panel does
+        }
+    }
     MenuBar* targetBar = nullptr;
     ForMenuBars([&](MenuBar& bar) {
         if (!targetBar && bar.TrackAppDrop(at))
@@ -454,6 +489,10 @@ void InitializeMenuBar(HINSTANCE instance)
         g_app.trayPanel->onMenuBarDrag = MoveTrayIconToMenuBar;
         g_app.trayPanel->onMenuBarDragCancel = CancelTrayMenuBarDrag;
         g_app.trayPanel->onMenuBarDrop = DropTrayIconOnMenuBar;
+        g_app.trayPanel->onIconOrder = [](const std::vector<std::wstring>& ids) {
+            if (g_app.server)
+                g_app.server->Modify([&](Settings& s) { s.trayIconOrder = ids; });
+        };
     }
     g_app.menuBar = std::make_unique<MenuBar>(instance, std::wstring{}, true);
     ConfigureMenuBar(*g_app.menuBar);

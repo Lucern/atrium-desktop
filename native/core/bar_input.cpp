@@ -7,6 +7,7 @@
 #include "shell/shell_taskbar.h"
 #include "shell/task_rules.h"
 #include "shell/task_split.h"
+#include "ui/menu_bar.h"
 #include "ui/surface.h"
 
 #include <shellapi.h>
@@ -32,6 +33,38 @@ POINT Bar::LayoutPoint(POINT client) const
 }
 
 RECT Bar::EdgeZone() const { return BarEdgeZone(edge_, window_, monitor_, scene_.bar); }
+
+std::optional<BarTrayDrop> Bar::TrackTrayDrop(POINT screen)
+{
+    if (!visible_ || slidOut_ || !settings_.bar || trayLeft_ < 0)
+        return std::nullopt;
+    const EdgeFrame frame{edge_, window_};
+    const POINT layout = frame.FromArea(screen);
+    RECT glass{LONG(scene_.bar.left), LONG(scene_.bar.top), LONG(scene_.bar.right), LONG(scene_.bar.bottom)};
+    InflateRect(&glass, 0, 24); // a little air above and below the glass
+    if (!PtInRect(&glass, layout) || layout.x < LONG(trayLeft_) - plate_)
+        return std::nullopt; // only the arrow and the group after it accept tray icons
+    std::vector<float> centers;
+    for (const SceneItem& it : scene_.extras)
+        if (IsBarTrayIconKey(it.key))
+            centers.push_back((it.plate.left + it.plate.right) / 2);
+    std::ranges::sort(centers);
+    const size_t index = std::min(centers.size(), size_t(std::ranges::count_if(centers, [&](float c) { return layout.x >= c; })));
+    const float cx = index < centers.size() ? centers[index] :
+                     centers.empty()        ? trayLeft_ + float(plate_) * 1.5f :
+                                              centers.back() + float(std::max(1, pitch_));
+    const float cy = (scene_.bar.top + scene_.bar.bottom) / 2;
+    return BarTrayDrop{index, frame.ToArea(POINT{LONG(cx), LONG(cy)})};
+}
+
+void Bar::HintTrayDrop(bool over)
+{
+    const std::wstring wanted = over && settings_.bar && visible_ && !slidOut_ ? std::wstring(kTrayKey) : std::wstring();
+    if (scene_.hoverKey == wanted)
+        return;
+    scene_.hoverKey = wanted;
+    Publish();
+}
 
 std::wstring Bar::HitTest(POINT pt) const
 {
@@ -83,7 +116,8 @@ bool DismissForegroundMenu(HWND fg, HWND barInput, HWND barVisual)
     }
     if (wcscmp(cls, L"#32768") == 0 || wcscmp(cls, L"Shell_TrayWnd") == 0 || wcscmp(cls, L"Shell_SecondaryTrayWnd") == 0 ||
         wcscmp(cls, L"TopLevelWindowForOverflowXamlIsland") == 0 || wcscmp(cls, L"NotifyIconOverflowWindow") == 0 ||
-        wcscmp(cls, L"Xaml_WindowedPopupClass") == 0 || wcscmp(cls, L"Windows.UI.Core.CoreWindow") == 0)
+        wcscmp(cls, L"Xaml_WindowedPopupClass") == 0 || wcscmp(cls, L"Microsoft.UI.Content.PopupWindowSiteBridge") == 0 ||
+        wcscmp(cls, L"Windows.UI.Core.CoreWindow") == 0)
         return true;
     const LONG_PTR style = GetWindowLongPtrW(fg, GWL_STYLE);
     const LONG_PTR ex = GetWindowLongPtrW(fg, GWL_EXSTYLE);
@@ -123,12 +157,20 @@ void Bar::HandleMouseMove(HWND h, WPARAM w, POINT pt)
         UpdateDrag(pt);
         return;
     }
+    if (trayIconDragging_) {
+        UpdateTrayIconDrag(pt);
+        return;
+    }
     const int baseDrag = std::max(4, GetSystemMetrics(Vertical(edge_) ? SM_CYDRAG : SM_CXDRAG));
     const int alongDrag = touchActive_ ? std::max(baseDrag, Px(28, scale_)) : baseDrag;
     const int dx = std::abs(pt.x - pressPt_.x);
     const int dy = std::abs(pt.y - pressPt_.y);
     if (pressedLeft_ && !pressed_.empty() && !IsEntry(pressed_) && (w & MK_LBUTTON) && dx > alongDrag && dx >= dy) {
         BeginDrag(pt);
+        return;
+    }
+    if (pressedLeft_ && IsBarTrayIconKey(pressed_) && (w & MK_LBUTTON) && std::max(dx, dy) > baseDrag) {
+        BeginTrayIconDrag(pt);
         return;
     }
     // Remember brief visits; only the current cursor samples determine approach or retreat above it.
@@ -217,6 +259,11 @@ bool Bar::HandleInputTimer(HWND h, WPARAM w)
 
 void Bar::HandleButtonUp(UINT m, WPARAM w, POINT pt)
 {
+    if (trayIconDragging_) {
+        EndTrayIconDrag(pt, m == WM_LBUTTONUP);
+        ReleaseCapture();
+        return;
+    }
     if (dragging_) {
         // Dropped well above or below the bar: cancel, like the system taskbar.
         const int mid = int((scene_.bar.top + scene_.bar.bottom) / 2);
@@ -267,6 +314,11 @@ void Bar::HandleButtonUp(UINT m, WPARAM w, POINT pt)
 void Bar::ClickEntry(const std::wstring& key)
 {
     onInteract(); // Bind even when no mouse move/activation preceded the click (#466).
+    if (IsBarTrayIconKey(key)) {
+        if (onBarTrayIconActivate)
+            onBarTrayIconActivate(BarTrayIconId(key), EntryIconRect(key), false);
+        return;
+    }
     const RECT anchor = EntryRect(key);
     if (key == kMoreKey && onOverflow)
         onOverflow(hidden_, anchor);
@@ -285,6 +337,8 @@ void Bar::HandleCaptureChanged(HWND h, LPARAM l)
     if (reinterpret_cast<HWND>(l) != h && dragging_) {
         EndDrag(false); // capture taken away (e.g. a system menu opened)
         SetRegion(false);
+    } else if (reinterpret_cast<HWND>(l) != h && trayIconDragging_) {
+        EndTrayIconDrag({}, false);
     } else if (reinterpret_cast<HWND>(l) != h && (!pressed_.empty() || pressedLeft_)) {
         pressed_.clear();
         pressedLeft_ = false;
@@ -327,6 +381,11 @@ void Bar::HandleRightButtonUp(HWND h, POINT pt)
     HideTooltip();
     KillTimer(h, kTooltipTimer);
     const POINT screen = EdgeFrame{edge_, window_}.ToArea(POINT{pt.x, 0});
+    if (IsBarTrayIconKey(key)) {
+        if (onBarTrayIconActivate)
+            onBarTrayIconActivate(BarTrayIconId(key), EntryIconRect(key), true);
+        return;
+    }
     if (!key.empty() && !IsEntry(key) && onItemMenu)
         onItemMenu(key, screen);
     else if (key == kStartKey && onStartMenu) // the logo: Windows' Start button menu (Win+X)
@@ -538,6 +597,58 @@ void Bar::EndDrag(bool commit)
     Relayout(); // the dropped icon slides from the pointer into its slot
     if (moved && onReorder)
         onReorder(key, insertAt);
+}
+
+// A kept tray icon dragged back onto the tray arrow: it goes back into the panel.
+void Bar::BeginTrayIconDrag(POINT)
+{
+    const std::wstring id = BarTrayIconId(pressed_);
+    const auto icon = std::ranges::find_if(barTrayIcons_, [&](const BarTrayIcon& i) { return i.id == id; });
+    if (icon == barTrayIcons_.end())
+        return;
+    if (input_)
+        KillTimer(input_, kTouchHoldTimer);
+    trayIconDragging_ = true;
+    draggingTrayIconId_ = id;
+    HideTooltip();
+    if (onPreviewClose)
+        onPreviewClose();
+    scene_.pressedKey.clear();
+    POINT cursor{};
+    GetCursorPos(&cursor);
+    SharedMenuBarDragOverlay().ShowImage(icon->image, cursor);
+    Publish();
+}
+
+void Bar::UpdateTrayIconDrag(POINT pt)
+{
+    POINT cursor{};
+    GetCursorPos(&cursor);
+    SharedMenuBarDragOverlay().Move(cursor);
+    // The arrow lights up while it is the drop target, as its hover plate would on a click.
+    const std::wstring wanted = HitTest(pt) == kTrayKey ? std::wstring(kTrayKey) : std::wstring();
+    if (scene_.hoverKey != wanted) {
+        scene_.hoverKey = wanted;
+        Publish();
+    }
+}
+
+void Bar::EndTrayIconDrag(POINT pt, bool commit)
+{
+    trayIconDragging_ = false;
+    const std::wstring id = std::exchange(draggingTrayIconId_, {});
+    pressed_.clear(), pressedLeft_ = false, scene_.pressedKey.clear();
+    const bool overArrow = commit && HitTest(pt) == kTrayKey;
+    if (overArrow && onBarTrayIconUnpin && onBarTrayIconUnpin(id)) {
+        const POINT center = EdgeFrame{edge_, window_}.ToArea(
+            POINT{LONG(trayLeft_ + float(plate_) / 2), LONG((scene_.bar.top + scene_.bar.bottom) / 2)});
+        SharedMenuBarDragOverlay().Drop(center);
+        Log(L"bar: tray icon %s went back into the tray", id.c_str());
+    } else {
+        SharedMenuBarDragOverlay().Cancel();
+    }
+    scene_.hoverKey.clear();
+    Publish();
 }
 
 std::wstring Bar::FileDragOver(POINT screen)
@@ -773,6 +884,12 @@ std::wstring Bar::TooltipText(const std::wstring& key) const
     }
     if (key == kTrayKey)
         return Tr(L"Tray");
+    if (IsBarTrayIconKey(key)) {
+        const std::wstring id = BarTrayIconId(key);
+        if (auto icon = std::ranges::find_if(barTrayIcons_, [&](const BarTrayIcon& i) { return i.id == id; }); icon != barTrayIcons_.end())
+            return icon->appTooltip ? std::wstring{} : icon->label.empty() ? Tr(L"Tray icon") : icon->label;
+        return Tr(L"Tray icon");
+    }
     if (key == kImeKey)
         return Tr(L"Input method");
     if (key == kDesktopKey)

@@ -32,7 +32,7 @@ bool IsWidgetHelperWindow(std::wstring_view cls) { return cls == L"AtriumWidgets
 
 bool IsShellSurface(std::wstring_view cls)
 {
-    static constexpr std::array<std::wstring_view, 13> kShellClasses = {
+    static constexpr std::array<std::wstring_view, 14> kShellClasses = {
         L"Progman",
         L"WorkerW",
         L"Shell_TrayWnd",
@@ -40,6 +40,7 @@ bool IsShellSurface(std::wstring_view cls)
         L"NotifyIconOverflowWindow",
         L"TopLevelWindowForOverflowXamlIsland",
         L"Xaml_WindowedPopupClass",
+        L"Microsoft.UI.Content.PopupWindowSiteBridge",
         L"XamlExplorerHostIslandWindow",
         L"Windows.UI.Core.CoreWindow",
         L"ApplicationFrameWindow",

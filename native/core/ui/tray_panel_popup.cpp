@@ -7,6 +7,7 @@
 #include "shell/shell_taskbar.h"
 #include "shell/tray_click.h"
 
+#include <dwmapi.h>
 #include <shlwapi.h>
 #include <windowsx.h>
 
@@ -48,12 +49,19 @@ bool IsCustomMenuStyle(HWND hwnd, const wchar_t* cls)
 
 constexpr UINT kMenuFollowMs = 30000; // a moved menu is followed until it closes, at most this long
 constexpr int kMaxMenuMoves = 8;      // and moved back at most this often (an app that fights forever wins)
+constexpr UINT kMenuSettleMs = 120;   // Chromium finishes sizing its popup after SHOW
+constexpr int kMaxMenuSettles = 5;    // look again for at most 600 ms, then leave the app alone
 
 struct MenuFollow {
     HWINEVENTHOOK hook = nullptr;
     POINT at{};
+    std::optional<RECT> icon; // the bar icon that was clicked, in screen px
+    POINT target{};           // where the visible edge of an icon-anchored menu belongs
+    int placedW = 0, placedH = 0; // the menu's visible size when it was last placed
+    bool placed = false;
     std::wstring exe;
-    UINT_PTR timer = 0;
+    UINT_PTR timer = 0, settleTimer = 0;
+    int settles = 0;
     DWORD pid = 0, clickInput = 0;
     ULONGLONG until = 0;
     HWND menu = nullptr;
@@ -66,9 +74,14 @@ void StopFollow()
         UnhookWinEvent(g_follow.hook);
     if (g_follow.timer)
         KillTimer(nullptr, g_follow.timer);
-    g_follow.hook = nullptr, g_follow.menu = nullptr, g_follow.timer = 0, g_follow.pid = 0;
-    g_follow.moves = 0;
+    if (g_follow.settleTimer)
+        KillTimer(nullptr, g_follow.settleTimer);
+    g_follow.hook = nullptr, g_follow.menu = nullptr, g_follow.timer = 0, g_follow.settleTimer = 0, g_follow.pid = 0;
+    g_follow.icon.reset(), g_follow.target = {}, g_follow.placed = false, g_follow.placedW = g_follow.placedH = 0;
+    g_follow.moves = g_follow.settles = 0;
 }
+
+void CALLBACK FollowSettled(HWND, UINT, UINT_PTR, DWORD);
 
 void CALLBACK FollowExpired(HWND, UINT, UINT_PTR timer, DWORD)
 {
@@ -129,24 +142,53 @@ void PlaceFollowedMenu(HWND hwnd, DWORD pid, const wchar_t* name, const wchar_t*
     RECT r{};
     if (GetAncestor(hwnd, GA_ROOT) != hwnd || !IsWindowVisible(hwnd) || !GetWindowRect(hwnd, &r))
         return;
-    const int w = r.right - r.left, h = r.bottom - r.top;
+    RECT frame{};
+    if (FAILED(DwmGetWindowAttribute(hwnd, DWMWA_EXTENDED_FRAME_BOUNDS, &frame, sizeof(frame))) || frame.right <= frame.left || frame.bottom <= frame.top)
+        frame = r;
     MONITORINFO mi{sizeof(mi)};
-    GetMonitorInfoW(MonitorFromPoint(g_follow.at, MONITOR_DEFAULTTONEAREST), &mi);
+    const POINT monitorAnchor = g_follow.icon ? POINT{(g_follow.icon->left + g_follow.icon->right) / 2, (g_follow.icon->top + g_follow.icon->bottom) / 2}
+                                             : g_follow.at;
+    GetMonitorInfoW(MonitorFromPoint(monitorAnchor, MONITOR_DEFAULTTONEAREST), &mi);
+    // A shadowed popup's window rectangle includes transparent padding; the visible
+    // DWM frame is what must line up with the icon. The panel/menu-bar path (no icon
+    // anchor) keeps its historic window-rectangle behaviour.
+    const RECT bounds = g_follow.icon ? frame : r;
+    const int w = bounds.right - bounds.left, h = bounds.bottom - bounds.top;
     if (w < 40 || h < 20 || w > (mi.rcWork.right - mi.rcWork.left) * 3 / 5 || h > (mi.rcWork.bottom - mi.rcWork.top) * 19 / 20)
         return;
     // Some apps finish sizing or positioning after SHOW. Keep the same popup
     // for the original discovery period even when its first rectangle fits.
     g_follow.menu = hwnd;
     g_follow.pid = pid;
-    if (!tray::ShouldMoveFollowedMenu(r, g_follow.at, mi.rcMonitor, mi.rcWork, nativeMenu))
+    // Chromium/Electron size their popup after SHOW. A placement made from that first
+    // small rectangle would leave the finished menu offset from its icon, so place it
+    // again when the rectangle changes (only for a menu anchored to one of our icons).
+    const bool resized = g_follow.icon && g_follow.placed && tray::ShouldReplaceMenuPlacement(w, h, g_follow.placedW, g_follow.placedH);
+    // An icon-anchored menu is placed over its icon once even when the app already put
+    // it near the pointer: "near the pointer" is not the same as centred on the icon.
+    const bool firstIconPlacement = g_follow.icon && !g_follow.placed;
+    if (!firstIconPlacement && !resized && !tray::ShouldMoveFollowedMenu(r, g_follow.at, mi.rcMonitor, mi.rcWork, nativeMenu))
         return;
-    const POINT p = tray::PlaceMenu(g_follow.at, w, h, mi.rcWork);
+    const POINT visible = g_follow.icon ? tray::PlaceMenuAtIcon(*g_follow.icon, w, h, mi.rcWork) : POINT{};
+    const POINT p = g_follow.icon ? tray::PlaceVisibleMenuAtIcon(r, frame, *g_follow.icon, mi.rcWork) : tray::PlaceMenu(g_follow.at, w, h, mi.rcWork);
     if (!SetWindowPos(hwnd, nullptr, p.x, p.y, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS)) {
         Log(L"tray: %s's menu (%s) at %ld,%ld could not be moved (%lu)", name, cls, r.left, r.top, GetLastError());
         StopFollow();
         return;
     }
-    Log(L"tray: %s's menu (%s) moved from %ld,%ld to %ld,%ld", name, cls, r.left, r.top, p.x, p.y);
+    if (g_follow.icon)
+        Log(L"tray: %s's menu (%s) moved from %ld,%ld to %ld,%ld (visible %ld,%ld %dx%d, icon %ld,%ld-%ld,%ld)", name, cls, r.left, r.top, p.x, p.y,
+            visible.x, visible.y, w, h, g_follow.icon->left, g_follow.icon->top, g_follow.icon->right, g_follow.icon->bottom);
+    else
+        Log(L"tray: %s's menu (%s) moved from %ld,%ld to %ld,%ld", name, cls, r.left, r.top, p.x, p.y);
+    g_follow.placed = true, g_follow.placedW = w, g_follow.placedH = h;
+    if (g_follow.icon) {
+        g_follow.target = visible;
+        // SHOW/LOCATIONCHANGE may never report Chromium's final size. Recheck the
+        // visible frame a few times and put it back over the icon if it grew or moved.
+        if (!g_follow.settleTimer)
+            g_follow.settleTimer = SetTimer(nullptr, 0, kMenuSettleMs, FollowSettled);
+    }
     if (++g_follow.moves >= kMaxMenuMoves) {
         StopFollow();
         return;
@@ -159,6 +201,47 @@ void PlaceFollowedMenu(HWND hwnd, DWORD pid, const wchar_t* name, const wchar_t*
     g_follow.timer = SetTimer(nullptr, 0, kMenuFollowMs, FollowExpired);
     if (!g_follow.timer)
         StopFollow();
+}
+
+// A final-size popup that we placed from its first, smaller rectangle (or that the
+// app moved back itself) is offset from the icon even though no win-event arrives.
+void RealignFollowedMenu()
+{
+    if (!g_follow.icon || !g_follow.placed || !g_follow.menu || !IsWindowVisible(g_follow.menu))
+        return;
+    RECT r{}, frame{};
+    if (!GetWindowRect(g_follow.menu, &r))
+        return;
+    if (FAILED(DwmGetWindowAttribute(g_follow.menu, DWMWA_EXTENDED_FRAME_BOUNDS, &frame, sizeof(frame))) || frame.right <= frame.left || frame.bottom <= frame.top)
+        frame = r;
+    if (std::abs(frame.left - g_follow.target.x) <= 2 && std::abs(frame.top - g_follow.target.y) <= 2)
+        return;
+    MONITORINFO mi{sizeof(mi)};
+    const POINT anchor{(g_follow.icon->left + g_follow.icon->right) / 2, (g_follow.icon->top + g_follow.icon->bottom) / 2};
+    GetMonitorInfoW(MonitorFromPoint(anchor, MONITOR_DEFAULTTONEAREST), &mi);
+    const int w = frame.right - frame.left, h = frame.bottom - frame.top;
+    if (w < 40 || h < 20 || w > (mi.rcWork.right - mi.rcWork.left) * 3 / 5 || h > (mi.rcWork.bottom - mi.rcWork.top) * 19 / 20)
+        return;
+    const POINT visible = tray::PlaceMenuAtIcon(*g_follow.icon, w, h, mi.rcWork);
+    const POINT p = tray::PlaceVisibleMenuAtIcon(r, frame, *g_follow.icon, mi.rcWork);
+    if (!SetWindowPos(g_follow.menu, nullptr, p.x, p.y, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS))
+        return StopFollow();
+    Log(L"tray: icon menu settled from visible %ld,%ld to %ld,%ld (%dx%d)", frame.left, frame.top, visible.x, visible.y, w, h);
+    g_follow.target = visible, g_follow.placedW = w, g_follow.placedH = h;
+    if (++g_follow.moves >= kMaxMenuMoves)
+        StopFollow();
+}
+
+void CALLBACK FollowSettled(HWND, UINT, UINT_PTR timer, DWORD)
+{
+    if (timer != g_follow.settleTimer || !FollowStillValid())
+        return;
+    if (++g_follow.settles >= kMaxMenuSettles) {
+        KillTimer(nullptr, timer);
+        g_follow.settleTimer = 0;
+        return;
+    }
+    RealignFollowedMenu();
 }
 
 void CALLBACK MenuShown(HWINEVENTHOOK, DWORD event, HWND hwnd, LONG idObject, LONG idChild, DWORD, DWORD)
@@ -187,7 +270,7 @@ void CALLBACK MenuShown(HWINEVENTHOOK, DWORD event, HWND hwnd, LONG idObject, LO
     PlaceFollowedMenu(hwnd, pid, PathFindFileNameW(path.c_str()), cls, nativeMenu);
 }
 
-void FollowMenu(POINT at, const std::wstring& exe, DWORD preferredPid)
+void FollowMenu(POINT at, const std::wstring& exe, DWORD preferredPid, std::optional<RECT> icon)
 {
     StopFollow();
     if (exe.empty())
@@ -198,7 +281,8 @@ void FollowMenu(POINT at, const std::wstring& exe, DWORD preferredPid)
     LASTINPUTINFO input{sizeof(input)};
     if (!GetLastInputInfo(&input))
         return;
-    g_follow.clickInput = input.dwTime, g_follow.at = at, g_follow.exe = exe, g_follow.pid = preferredPid, g_follow.until = GetTickCount64() + 3000;
+    g_follow.clickInput = input.dwTime, g_follow.at = at, g_follow.exe = exe, g_follow.pid = preferredPid;
+    g_follow.icon = icon, g_follow.until = GetTickCount64() + 3000;
     g_follow.hook = SetWinEventHook(EVENT_OBJECT_SHOW, EVENT_OBJECT_LOCATIONCHANGE, nullptr, MenuShown, 0, 0, WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS);
     if (g_follow.hook)
         g_follow.timer = SetTimer(nullptr, 0, 3000, FollowExpired);
@@ -274,7 +358,10 @@ HWND FindVisibleHoverPopup(DWORD hoverPid, const std::wstring& hoverExe)
 
 } // namespace
 
-void TrayPanel::FollowMenuAt(POINT at, const std::wstring& exe, DWORD preferredPid) { FollowMenu(at, exe, preferredPid); }
+void TrayPanel::FollowMenuAt(POINT at, const std::wstring& exe, DWORD preferredPid, std::optional<RECT> icon)
+{
+    FollowMenu(at, exe, preferredPid, icon);
+}
 void TrayPanel::StopMenuFollow() { StopFollow(); }
 
 bool TrayPanel::MatchesIconProcess(DWORD pid, const TrayIcon& icon)

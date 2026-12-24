@@ -45,6 +45,7 @@ add_executable(atrium_unit_tests
     lyrics.cpp
     media_model.cpp
     menu_bar_interaction.cpp
+    menu_tracking.cpp
     messengers.cpp
     monitor_brightness.cpp
     music_bars.cpp
@@ -86,6 +87,7 @@ add_executable(atrium_unit_tests
     widget_layout.cpp
     quick_answer.cpp
     tray_protocol.cpp
+    tray_order.cpp
     task_split.cpp
     vpn.cpp
     weather.cpp

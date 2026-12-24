@@ -592,6 +592,7 @@ bool ShouldIgnoreTopmostOverlayWindow(std::wstring_view cls, LONG_PTR style, LON
                                               L"NotifyIconOverflowWindow",
                                               L"TopLevelWindowForOverflowXamlIsland",
                                               L"Xaml_WindowedPopupClass",
+                                              L"Microsoft.UI.Content.PopupWindowSiteBridge",
                                               L"XamlExplorerHostIslandWindow",
                                               L"Windows.UI.Core.CoreWindow",
                                               L"SysShadow",

@@ -109,6 +109,41 @@ inline POINT PlaceMenu(POINT at, int w, int h, const RECT& work)
     return POINT{left, top};
 }
 
+// A menu shown by an icon on Atrium's own bar belongs over that icon, not at the
+// pointer: Windows' tray centres a menu on its icon and opens it towards the inside
+// of the screen. `PlaceMenu` (above) is for the system tray, where the pointer and the
+// icon are the same small spot at the corner of the work area. Left-aligning a 300 px
+// menu with a 26 px icon in the middle of the dock puts the whole menu half a menu
+// width to the right of the icon; clamping to `work` makes it hug the screen edge
+// instead of overflowing, which is what the shell does with corner icons too.
+inline POINT PlaceMenuAtIcon(const RECT& icon, int w, int h, const RECT& work)
+{
+    constexpr int kGap = 8;
+    const bool above = (icon.top + icon.bottom) / 2 > (work.top + work.bottom) / 2;
+    const int centre = (icon.left + icon.right) / 2;
+    const int left = std::clamp(centre - w / 2, int(work.left), std::max(int(work.left), int(work.right) - w));
+    const int top = above ? icon.top - h - kGap : icon.bottom + kGap;
+    return POINT{left, std::clamp(top, int(work.top), std::max(int(work.top), int(work.bottom) - h))};
+}
+
+// Chromium/Electron and other custom popups draw their shadow and rounded corners
+// inside the window rectangle; DWMWA_EXTENDED_FRAME_BOUNDS is what the user sees.
+// Lay out with the visible rectangle, then translate back to the window rectangle
+// that SetWindowPos needs (the inset is usually 8..16 px on each side).
+inline POINT PlaceVisibleMenuAtIcon(const RECT& windowRect, const RECT& frame, const RECT& icon, const RECT& work)
+{
+    const POINT visible = PlaceMenuAtIcon(icon, frame.right - frame.left, frame.bottom - frame.top, work);
+    return POINT{visible.x - (frame.left - windowRect.left), visible.y - (frame.top - windowRect.top)};
+}
+
+// Chromium/Electron size their popup after EVENT_OBJECT_SHOW. A placement computed
+// from that first, smaller rectangle leaves the finished menu offset from its icon;
+// the follow hook must place it again once the rectangle changes.
+inline bool ShouldReplaceMenuPlacement(int w, int h, int placedW, int placedH)
+{
+    return w != placedW || h != placedH;
+}
+
 inline bool ExtendsBeyond(const RECT& r, const RECT& bounds, int tolerance)
 {
     return r.left < bounds.left - tolerance || r.top < bounds.top - tolerance || r.right > bounds.right + tolerance || r.bottom > bounds.bottom + tolerance;

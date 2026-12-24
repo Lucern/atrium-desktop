@@ -4,6 +4,7 @@
 #include "settings.h"
 #include "shell/desktop_agent_ipc.h"
 #include "shell/drop_paths.h"
+#include "shell/menu_tracking.h"
 #include "shell/pipe_io.h"
 #include "shell/process_integrity.h"
 #include "shell/tray_host.h"
@@ -1044,9 +1045,13 @@ void DesktopAgentHostApp::OnDropPollTimer()
     prevButtonDown_ = buttonDown;
     GUITHREADINFO gui{sizeof(gui)};
     DWORD capturePid = 0;
-    if (GetGUIThreadInfo(0, &gui) && gui.hwndCapture)
+    const bool haveGui = GetGUIThreadInfo(0, &gui) != FALSE;
+    if (haveGui && gui.hwndCapture)
         GetWindowThreadProcessId(gui.hwndCapture, &capturePid);
-    const bool externalDrag = buttonDown && !buttonPressedInsideOverlay_ && (capturePid != corePid_) && (GetCapture() == nullptr);
+    // Explorer's popup loop can capture the mouse too; a menu selection is not a file drag.
+    // WinUI context menus have no menu-loop flags, so their popup window is checked too.
+    const bool menuOpen = haveGui && IsTrackingSystemMenu(gui, GetForegroundWindow());
+    const bool externalDrag = !menuOpen && buttonDown && !buttonPressedInsideOverlay_ && (capturePid != corePid_) && (GetCapture() == nullptr);
     bool anyInDrag = false;
     for (auto& [id, ov] : overlays_) {
         const bool cursorIn = PtInRect(&ov.rect, pt) != FALSE;

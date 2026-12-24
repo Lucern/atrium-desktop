@@ -255,6 +255,63 @@ WindowPicture TryPrintWindow(HWND window, const RECT& win, const RECT& frame, in
     return result;
 }
 
+// GPU-composited windows (Chromium's Chrome_WidgetWin_1, WinUI 3, Tauri) often print a blank
+// frame, and Windows.Graphics.Capture can fail outright on some machines (for example 0x8000001C
+// "object must support IAgileObject" from CreateFreeThreaded). The DWM-composited desktop itself
+// still holds their pixels. Grab that one rectangle from the screen while the window is in front;
+// a window behind another one is never captured this way, so no foreign pixels enter a picture.
+WindowPicture TryScreenCapture(HWND window, const RECT& frame, int maxWidth, int maxHeight, float radius, int largeMax, WindowPicture* large,
+                               HANDLE stopEvent)
+{
+    if (stopEvent && WaitForSingleObject(stopEvent, 0) == WAIT_OBJECT_0)
+        return {};
+    const HWND fg = GetForegroundWindow();
+    if (!fg)
+        return {};
+    const HWND front = GetAncestor(fg, GA_ROOTOWNER);
+    if (front != window && GetAncestor(window, GA_ROOTOWNER) != front)
+        return {};
+    const int ww = frame.right - frame.left, wh = frame.bottom - frame.top;
+    if (ww <= 0 || wh <= 0 || ww > 16384 || wh > 16384)
+        return {};
+    MONITORINFO mi{sizeof(mi)};
+    if (!GetMonitorInfoW(MonitorFromRect(&frame, MONITOR_DEFAULTTONEAREST), &mi) || frame.left < mi.rcMonitor.left ||
+        frame.top < mi.rcMonitor.top || frame.right > mi.rcMonitor.right || frame.bottom > mi.rcMonitor.bottom)
+        return {};
+    HDC screen = GetDC(nullptr);
+    if (!screen)
+        return {};
+    HDC dc = CreateCompatibleDC(screen);
+    BITMAPINFO bi{};
+    bi.bmiHeader.biSize = sizeof(bi.bmiHeader);
+    bi.bmiHeader.biWidth = ww;
+    bi.bmiHeader.biHeight = -wh;
+    bi.bmiHeader.biPlanes = 1;
+    bi.bmiHeader.biBitCount = 32;
+    void* bits = nullptr;
+    HBITMAP dib = CreateDIBSection(screen, &bi, DIB_RGB_COLORS, &bits, nullptr, 0);
+    if (!dc || !dib || !bits) {
+        if (dib)
+            DeleteObject(dib);
+        if (dc)
+            DeleteDC(dc);
+        ReleaseDC(nullptr, screen);
+        return {};
+    }
+    HGDIOBJ old = SelectObject(dc, dib);
+    const BOOL printed = BitBlt(dc, 0, 0, ww, wh, screen, frame.left, frame.top, SRCCOPY);
+    ReleaseDC(nullptr, screen);
+    GdiFlush();
+    WindowPicture result;
+    const auto* src = static_cast<const uint8_t*>(bits);
+    if (printed && !Blank(src, ww, wh, ww * 4))
+        result = BuildPictures(window, src, ww, wh, ww * 4, maxWidth, maxHeight, radius, largeMax, large);
+    SelectObject(dc, old);
+    DeleteObject(dib);
+    DeleteDC(dc);
+    return result;
+}
+
 WindowPicture Capture(HWND window, int maxWidth, int maxHeight, float radius, int largeMax, WindowPicture* large, std::unordered_set<HWND>& logged,
                       WindowFrameCapturer& capturer, HANDLE stopEvent, RECT& frame)
 {
@@ -299,6 +356,8 @@ WindowPicture Capture(HWND window, int maxWidth, int maxHeight, float radius, in
     }
     if (stopEvent && WaitForSingleObject(stopEvent, 0) == WAIT_OBJECT_0)
         return {};
+    if (WindowPicture screen = TryScreenCapture(window, frame, maxWidth, maxHeight, radius, largeMax, large, stopEvent); screen.ok)
+        return screen;
     const wchar_t* reason = !printed ? L"PrintWindow+WGC failed" : (wgcFrame.width > 0 ? L"Blank (PrintWindow+WGC)" : L"Blank+WGC failed");
     LogCaptureFailure(logged, window, reason, ww, wh, FAILED(wgcHr) ? static_cast<DWORD>(wgcHr) : pwErr);
     return {};

@@ -347,6 +347,15 @@ inline const wchar_t* TrayActionName(tray::HostAction action)
                                                             L"hover";
 }
 
+// The core holds a copy of every hosted icon (callback, id, version, owner window),
+// so it can answer a click the way the shell does: send that callback sequence to the
+// owner window. This needs neither the agent's command pipe nor an Explorer UIA button
+// -- an icon kept on the bar after the tray arrow has no button in Explorer's tray.
+inline bool CanSendHostCallbackDirectly(const HostIcon& icon, tray::HostAction action, bool windowLive)
+{
+    return icon.callback != 0 && icon.hwnd != nullptr && windowLive && !tray::CallbackSequence(action, icon.version).empty();
+}
+
 template<class IconMap> inline std::vector<HostIcon> SortedHostIcons(const IconMap& icons)
 {
     std::vector<HostIcon> out;

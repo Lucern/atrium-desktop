@@ -45,6 +45,7 @@
 #include <map>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <thread>
 #include <vector>
@@ -59,6 +60,31 @@ inline int ChooseAutoBarRoomWidth(int currentRoomW, int barW, int maxW, int step
         return std::min(cap, barW + s);
     return currentRoomW;
 }
+
+// A tray icon kept on the bar, as Windows 11 keeps one dragged out of the hidden-icons panel.
+// The id is TrayIconStableId (shell/tray_order.h); the key is its bar/hit-test identity.
+inline constexpr wchar_t kBarTrayIconPrefix[] = L"#trayicon|";
+inline bool IsBarTrayIconKey(const std::wstring& key) { return key.starts_with(kBarTrayIconPrefix); }
+inline std::wstring BarTrayIconKey(const std::wstring& id) { return std::wstring(kBarTrayIconPrefix) + id; }
+inline std::wstring BarTrayIconId(const std::wstring& key)
+{
+    return IsBarTrayIconKey(key) ? key.substr(ARRAYSIZE(kBarTrayIconPrefix) - 1) : std::wstring();
+}
+
+struct BarTrayIcon {
+    std::wstring id;
+    std::wstring label; // the shell's tray tooltip text
+    std::shared_ptr<const IconImage> image;
+    uint64_t imageId = 0; // provider-side picture identity, mapped into the bar's bitmap cache
+    bool attention = false;
+    bool appTooltip = false; // version 4 icon drawing its own tooltip: show no label
+    bool operator==(const BarTrayIcon&) const = default;
+};
+
+struct BarTrayDrop {
+    size_t index = 0; // insertion point among the kept icons
+    POINT center{};    // where the dragged icon lands, screen px
+};
 
 struct TaskReorderPlan {
     bool pinModify = false;
@@ -159,8 +185,20 @@ public:
     // the game, a moment for the pointer to reach it, then gone again when the pointer is not on it.
     // False: it was up already.
     bool RevealOverGame();
+    // The live icons of the ids in barTrayIcons (settings), in that order. Called on every
+    // settings or tray-model change; a visually unchanged list does not relayout the bar.
+    void RefreshBarTrayIcons();
+    const std::vector<BarTrayIcon>& BarTrayIcons() const { return barTrayIcons_; }
+    // A tray icon dragged from the panel: the insertion point on this bar, if the pointer is
+    // over the bar's right-hand group at or after the tray arrow.
+    std::optional<BarTrayDrop> TrackTrayDrop(POINT screen);
+    // A drag from the tray panel: light the arrow while the pointer is over this bar's tray group.
+    void HintTrayDrop(bool over);
     // Screen rectangle of an entry ("#start", "#notify", an app key); empty if not shown.
     RECT EntryRect(const std::wstring& key) const;
+    // The drawn icon square rather than the wider hover plate: a menu anchored to a
+    // kept tray icon must line up with the artwork the user sees, not with its padding.
+    RECT EntryIconRect(const std::wstring& key) const;
     // Screen rectangle of the glass shape.
     RECT BarRect() const;
     RECT WindowRect() const { return window_; }
@@ -211,6 +249,9 @@ public:
     std::function<void(POINT)> onStartMenu;         // right click on the Atrium logo
     std::function<void(RECT anchor)> onNotifyClick; // the notification bell
     std::function<void(RECT anchor)> onTrayClick;   // the tray entry (Atrium's tray panel)
+    std::function<std::vector<BarTrayIcon>(const std::vector<std::wstring>& ids, int iconPx)> barTrayIconProvider;
+    std::function<void(const std::wstring& id, RECT cell, bool right)> onBarTrayIconActivate;
+    std::function<bool(const std::wstring& id)> onBarTrayIconUnpin; // dragged back onto the arrow
     std::function<void()> onDesktopClick;           // the Show Desktop slot at the bar's right end
     std::function<void(RECT anchor)> onStatusClick; // the status icon (Wi-Fi, battery: the control centre)
     std::function<void()> onImeClick;               // the input method entry: Chinese/English, or the next language
@@ -349,7 +390,7 @@ private:
     void ClickEntry(const std::wstring& key);
     // The right-hand group (Relayout): each entry from the bar's end leftwards, and the metrics they share.
     struct RightEntry {
-        const wchar_t* key;
+        std::wstring key; // an entry's id, or a kept tray icon's key
         int width;
         std::optional<Icon> symbol;
         bool shown;
@@ -359,10 +400,13 @@ private:
         int plate, gap, icon, hitTop, hitBottom, barEnd;
         float plateTop, iconTop;
     };
-    void PlaceRight(BarScene& scene, const std::array<RightEntry, 8>& right, const EntryMetrics& m, float timePx, float datePx);
+    void PlaceRight(BarScene& scene, const std::vector<RightEntry>& right, const EntryMetrics& m, float timePx, float datePx);
     void BeginDrag(POINT pt);
     void UpdateDrag(POINT pt);
     void EndDrag(bool commit);
+    void BeginTrayIconDrag(POINT pt);
+    void UpdateTrayIconDrag(POINT pt);
+    void EndTrayIconDrag(POINT pt, bool commit);
     friend struct BarDropTarget;
     friend struct BarRender;
     std::wstring FileDragOver(POINT screen); // returns the app under the point
@@ -444,6 +488,12 @@ private:
     std::wstring dragKey_;
     int dragInsert_ = -1;
     int dragX_ = 0, grabDx_ = 0;
+    // Tray icons kept after the arrow, and the arrow's left edge in layout coordinates.
+    std::vector<BarTrayIcon> barTrayIcons_;
+    std::map<uint64_t, uint64_t> trayIconImageIds_; // provider picture id -> this bar's bitmap cache id
+    float trayLeft_ = -1;
+    bool trayIconDragging_ = false;
+    std::wstring draggingTrayIconId_;
     // App strip metrics of the last layout (client px).
     int appsLeft_ = 0, pitch_ = 1, plate_ = 0, shown_ = 0;
     int roomW_ = 0;

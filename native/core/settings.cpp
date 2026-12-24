@@ -629,6 +629,8 @@ void WriteSystemJson(const json::JsonObject& o, const Settings& s)
     flag(L"menuBarAppsRunningOnly", s.menuBarAppsRunningOnly);
     str(L"menuBarStyle", s.menuBarStyle);
     WriteStringArrayJson(o, L"menuBarItems", s.menuBarItems);
+    WriteStringArrayJson(o, L"barTrayIcons", s.barTrayIcons);
+    WriteStringArrayJson(o, L"trayIconOrder", s.trayIconOrder);
     WriteStringArrayJson(o, L"controlRows", s.controlRows);
     o.SetNamedValue(L"controlButtonSize", json::JsonValue::CreateNumberValue(s.controlButtonSize));
     str(L"dockDisplayMode", s.dockDisplayMode);
@@ -889,6 +891,16 @@ void Settings::Clamp()
     NormalizeControlRows(controlRows);
     controlButtonSize = std::clamp(controlButtonSize, 56, 72);
     NormalizeMenuBar(menuBarStyle, menuBarItems, menuBarApps);
+    NormalizeStringList(barTrayIcons, 16);
+    NormalizeStringList(trayIconOrder, 64);
+    for (auto* list : {&barTrayIcons, &trayIconOrder}) {
+        std::vector<std::wstring> unique;
+        unique.reserve(list->size());
+        for (const std::wstring& id : *list)
+            if (std::ranges::find(unique, id) == unique.end())
+                unique.push_back(id);
+        *list = std::move(unique);
+    }
     if (pins && pins->size() > 64)
         pins->resize(64);
     if (preset != L"liquid" && preset != L"frosted")
@@ -954,6 +966,8 @@ bool Settings::FromJson(const std::wstring& text, const Settings& base, Settings
     flag(L"menuBarAppsRunningOnly", s.menuBarAppsRunningOnly);
     str(L"menuBarStyle", s.menuBarStyle);
     ReadStringArrayJson(o, L"menuBarItems", s.menuBarItems);
+    ReadStringArrayJson(o, L"barTrayIcons", s.barTrayIcons);
+    ReadStringArrayJson(o, L"trayIconOrder", s.trayIconOrder);
     if (o.HasKey(L"controlButtonSize") && o.GetNamedValue(L"controlButtonSize").ValueType() == json::JsonValueType::Number) {
         const double raw = o.GetNamedNumber(L"controlButtonSize");
         if (raw == raw)

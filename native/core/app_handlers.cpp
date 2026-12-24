@@ -535,6 +535,9 @@ void HandleTrayIconsMessage(HWND h, WPARAM w)
     SyncRemoteCompatibility();
     if (g_app.trayPanel)
         g_app.trayPanel->Refresh();
+    // The icons kept after the dock's arrow are live tray pictures: refresh them with the model.
+    if (g_app.bar)
+        ForBars([](Bar& bar) { bar.RefreshBarTrayIcons(); });
     SyncTrayRunningApps();
     ForMenuBars([](MenuBar& bar) { bar.TrayChanged(); });
     struct FlashingKey {

@@ -733,6 +733,20 @@ bool ShowOverflow(IUIAutomation* uia, HANDLE stopEvent)
 
 DWORD TrayModel::LastSyntheticInput() { return g_syntheticInput; }
 
+namespace {
+std::function<void(DWORD)> g_hostedRestoreHook;
+}
+
+void TrayModel::SetHostedRestoreHook(std::function<void(DWORD pid)> hook) { g_hostedRestoreHook = std::move(hook); }
+
+void TrayModel::ArmHostedRestore(DWORD pid, tray::HostAction action)
+{
+    if (pid && tray::ShouldArmHostedRestore(action) && g_hostedRestoreHook) {
+        Log(L"tray: arm restore pid=%lu action=%s", pid, tray::TrayActionName(action));
+        g_hostedRestoreHook(pid);
+    }
+}
+
 HostSendStatus TrayModel::SendHosted(const std::wstring& key, tray::HostAction action, POINT at, RECT cell)
 {
     DesktopAgentClient* agent = desktopAgent_.load();
@@ -778,7 +792,8 @@ bool TrayModel::ClickHosted(const TrayIcon& icon, tray::HostAction hostAction, R
 {
     if (icon.hostKey.empty())
         return false;
-    if (const DWORD pid = icon.pid ? icon.pid : tray::RecordPid(icon.recordId); pid != 0)
+    const DWORD pid = icon.pid ? icon.pid : tray::RecordPid(icon.recordId);
+    if (pid != 0)
         AllowSetForegroundWindow(pid);
     POINT at{};
     GetCursorPos(&at);
@@ -848,15 +863,84 @@ void TrayModel::PrepareFallback(Job& job, tray::HostAction hostAction)
     job.action = action;
 }
 
+// A click on an icon the tray host received is answered exactly as the shell answers
+// it: the callback sequence goes to the icon's owner window. The core already holds
+// the agent's icon snapshot, so this does not depend on the command pipe (which may
+// be busy serving Explorer) or on an Explorer UIA button (an icon kept on the bar
+// after the tray arrow has none, and the system taskbar can be hidden altogether).
+bool TrayModel::SendHostedDirectly(const std::wstring& key, tray::HostAction action, POINT at)
+{
+    DesktopAgentClient* agent = desktopAgent_.load();
+    if (!agent || key.empty())
+        return false;
+    // Only the HostIcon snapshot is required. The callback belongs to the icon's owner
+    // window, not to the agent's hosting state: the agent can yield to Explorer (or be
+    // restarted) while the owner window and its callback are still perfectly live.
+    const std::vector<HostIcon> hosted = agent->Icons();
+    const auto it = std::ranges::find_if(hosted, [&](const HostIcon& h) { return h.key == key; });
+    if (it == hosted.end()) {
+        Log(L"tray: direct %s on %s: no host snapshot (%zu icons, hosting=%d yielded=%d)", tray::TrayActionName(action), key.c_str(), hosted.size(),
+            agent->Hosting(), agent->Yielded());
+        return false;
+    }
+    const bool live = IsWindow(it->hwnd) != FALSE;
+    if (!tray::CanSendHostCallbackDirectly(*it, action, live)) {
+        Log(L"tray: direct %s on %s: unusable owner (v%u cb=0x%x live=%d)", tray::TrayActionName(action), key.c_str(), it->version, it->callback, live);
+        return false;
+    }
+    if (it->pid)
+        AllowSetForegroundWindow(it->pid); // as the shell does before an app takes the foreground
+    ArmHostedRestore(it->pid, action);     // the genie flight is the only animation on the app's restore
+    const std::vector<UINT> seq = tray::CallbackSequence(action, it->version);
+    size_t sent = 0;
+    for (UINT notification : seq) {
+        WPARAM wp = 0;
+        LPARAM lp = 0;
+        tray::EncodeCallback(it->version, it->uid, notification, at, wp, lp);
+        if (!SendNotifyMessageW(it->hwnd, it->callback, wp, lp)) {
+            Log(L"tray: direct %s on %s: send refused err=%lu", tray::TrayActionName(action), key.c_str(), GetLastError());
+            break; // a higher-integrity app refuses Atrium's messages (UIPI)
+        }
+        ++sent;
+    }
+    Log(L"tray: direct %s on %s v%u -> %zu/%zu", tray::TrayActionName(action), key.c_str(), it->version, sent, seq.size());
+    return sent == seq.size();
+}
+
+// A hosted icon's key survives the Explorer/host merge in hostKey; the record id
+// carries the same key prefixed with "host:", so either one is enough to answer it.
+static std::wstring HostedKeyOf(const TrayIcon& icon)
+{
+    if (!icon.hostKey.empty())
+        return icon.hostKey;
+    if (icon.recordId.starts_with(L"host:"))
+        return icon.recordId.substr(5);
+    return {};
+}
+
 void TrayModel::Click(const TrayIcon& icon, bool right, RECT cell)
 {
-    if (!ClickHosted(icon, right ? tray::HostAction::Right : tray::HostAction::Left, cell))
+    const tray::HostAction action = right ? tray::HostAction::Right : tray::HostAction::Left;
+    POINT at{};
+    GetCursorPos(&at);
+    const std::wstring key = HostedKeyOf(icon);
+    Log(L"tray: click %s key=%s", tray::TrayActionName(action), key.c_str());
+    if (!key.empty() && SendHostedDirectly(key, action, at))
+        return;
+    if (!ClickHosted(icon, action, cell))
         EnqueueUrgent({false, icon, right ? tray::Action::Right : tray::Action::Left});
 }
 
 void TrayModel::DoubleClick(const TrayIcon& icon, bool continuation, RECT cell)
 {
-    if (!ClickHosted(icon, continuation ? tray::HostAction::DoubleContinuation : tray::HostAction::Double, cell))
+    const tray::HostAction action = continuation ? tray::HostAction::DoubleContinuation : tray::HostAction::Double;
+    POINT at{};
+    GetCursorPos(&at);
+    const std::wstring key = HostedKeyOf(icon);
+    Log(L"tray: click %s key=%s", tray::TrayActionName(action), key.c_str());
+    if (!key.empty() && SendHostedDirectly(key, action, at))
+        return;
+    if (!ClickHosted(icon, action, cell))
         EnqueueUrgent({false, icon, continuation ? tray::Action::DoubleContinuation : tray::Action::Double});
 }
 

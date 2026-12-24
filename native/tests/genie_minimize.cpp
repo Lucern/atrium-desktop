@@ -28,11 +28,36 @@ struct GenieMinimizeTestAccess {
     static void Tick(GenieMinimize& g, double nowMs) { g.TickHardwareFlights(nowMs); }
     static void HoldWithPicture(GenieMinimize& g, HWND window, RECT frame, RECT target, const std::shared_ptr<const WindowPicture>& pic)
     {
+        CachePictureFor(g, window, frame, pic);
+        g.Hold(window, target);
+    }
+    // A picture in the cache and its meta, but without Hold(): the state just before
+    // Watch() gets to turn Windows' own minimize animation off.
+    static void CachePictureFor(GenieMinimize& g, HWND window, RECT frame, const std::shared_ptr<const WindowPicture>& pic)
+    {
         WindowSnapshotKey key{};
         ASSERT_TRUE(QueryWindowSnapshotKey(window, 1, key));
         ASSERT_TRUE(g.pictureCache_.Put(key, frame, pic));
+        GenieMinimize::PictureMeta& meta = g.EnsureProcessMeta(window, key);
+        meta.frame = frame;
+        meta.pictureId = ++g.nextPictureId_;
         g.front_ = window;
-        g.Hold(window, target);
+    }
+    static void SetFront(GenieMinimize& g, HWND window) { g.front_ = window; }
+    static void Prune(GenieMinimize& g, HWND root) { g.PruneWatchMeta(root); }
+    static size_t CachedPictureCount(const GenieMinimize& g) { return g.pictureCache_.Count(); }
+    static int TransitionHoldCount(const GenieMinimize& g, HWND h)
+    {
+        const auto it = g.transitionHolds_.find(h);
+        return it == g.transitionHolds_.end() ? 0 : it->second;
+    }
+    static size_t HostedHoldCount(const GenieMinimize& g) { return g.hostedRestoreHolds_.size(); }
+    static bool MinAnimateHeld(const GenieMinimize& g) { return g.minAnimateHeld_; }
+    static void ExpireHostedHolds(GenieMinimize& g) { g.ExpireHostedRestoreHolds(); }
+    static void ExpireHostedHoldNow(GenieMinimize& g, HWND h)
+    {
+        if (const auto it = g.hostedRestoreHolds_.find(h); it != g.hostedRestoreHolds_.end())
+            it->second = 0;
     }
 };
 
@@ -312,6 +337,152 @@ TEST(GenieMinimizeTest, TickHardwareFlightsPrunesBeforeReentrantCallback)
     EXPECT_FALSE(GenieMinimizeTestAccess::HasHardwareFlightFor(genie, winC.hwnd)) << "completed flight must be pruned";
     EXPECT_TRUE(GenieMinimizeTestAccess::HasHardwareFlightFor(genie, winB.hwnd))
         << "re-entrantly launched flight inside due callback must not be orphaned/erased";
+
+    genie.SetEnabled(false);
+    genie.SetHardwareHost(nullptr);
+}
+
+std::shared_ptr<WindowPicture> MakeGenieTestPicture()
+{
+    auto pic = std::make_shared<WindowPicture>();
+    pic->ok = true;
+    pic->width = pic->height = 32;
+    pic->image = IconImage::FromBgra(36, 36, std::vector<uint8_t>(36u * 36u * 4u, 0xFF));
+    return pic;
+}
+
+TEST(GenieMinimizeTest, FirstPicturePolicyDoesNotWaitAnotherTimerTurn)
+{
+    EXPECT_EQ(GeniePictureRefreshAfterMs(false, false, 350, 1000, 8000), 350ULL);
+    EXPECT_EQ(GeniePictureRefreshAfterMs(true, true, 350, 1000, 8000), 1000ULL);
+    EXPECT_EQ(GeniePictureRefreshAfterMs(true, false, 350, 1000, 8000), 8000ULL);
+
+    // A focus change takes a fresh picture even on an idle desktop; only an unchanged
+    // front window with a fitting picture and an idle pointer may reuse its old one.
+    EXPECT_FALSE(ShouldReuseIdleGeniePicture(true, true, false, true, true));
+    EXPECT_FALSE(ShouldReuseIdleGeniePicture(true, true, true, true, true));
+    EXPECT_TRUE(ShouldReuseIdleGeniePicture(false, true, false, true, true));
+    EXPECT_FALSE(ShouldReuseIdleGeniePicture(false, false, false, true, true));
+    EXPECT_FALSE(ShouldReuseIdleGeniePicture(false, true, true, true, true));
+    EXPECT_FALSE(ShouldReuseIdleGeniePicture(false, true, false, false, true));
+    EXPECT_FALSE(ShouldReuseIdleGeniePicture(false, true, false, true, false));
+}
+
+TEST(GenieMinimizeTest, ExternalRestorePoursOnlyOnce)
+{
+    // The shell's MINIMIZEEND fires for our own Restore()'s callback too, and while
+    // a flight is still on screen. Neither may launch a second one; a tray icon's
+    // own restore must get the flight.
+    EXPECT_TRUE(ShouldPourOnExternalRestore(true, false, false));
+    EXPECT_FALSE(ShouldPourOnExternalRestore(false, false, false));
+    EXPECT_FALSE(ShouldPourOnExternalRestore(true, true, false)) << "our own restore is already animated";
+    EXPECT_FALSE(ShouldPourOnExternalRestore(true, false, true)) << "a flight on screen is reused";
+    EXPECT_FALSE(ShouldPourOnExternalRestore(false, true, true));
+}
+
+TEST(GenieMinimizeTest, HostedRestoreHoldOnlyExpiresAfterItsFlight)
+{
+    EXPECT_TRUE(ShouldExpireHostedRestoreHold(false, 1000, 900));
+    EXPECT_FALSE(ShouldExpireHostedRestoreHold(false, 800, 900)) << "the app still has time to raise its window";
+    EXPECT_FALSE(ShouldExpireHostedRestoreHold(true, 5000, 900)) << "the genie flight is on screen";
+    EXPECT_FALSE(ShouldExpireHostedRestoreHold(true, 5000, 6000));
+
+    EXPECT_TRUE(ShouldTakeMinAnimate(false, true, 1));
+    EXPECT_FALSE(ShouldTakeMinAnimate(false, true, 0)) << "already off, nothing to put back";
+    EXPECT_FALSE(ShouldTakeMinAnimate(true, true, 1)) << "we already own the setting";
+    EXPECT_FALSE(ShouldTakeMinAnimate(false, false, 1)) << "no window to restore";
+    EXPECT_TRUE(ShouldGiveMinAnimateBack(true, false));
+    EXPECT_FALSE(ShouldGiveMinAnimateBack(true, true)) << "a hold is still alive";
+    EXPECT_FALSE(ShouldGiveMinAnimateBack(false, false));
+}
+
+TEST(GenieMinimizeTest, TrayClickHoldsTheWindowsOwnRestoreAnimation)
+{
+    // A tray icon's callback raises a minimized window itself. Windows' restore
+    // animation must already be off when the callback is sent, or the genie flight
+    // started by MINIMIZEEND runs on top of it.
+    const HINSTANCE inst = GetModuleHandleW(nullptr);
+    ScopedHwnd win{CreateWindowExW(0, L"STATIC", L"TrayRestore", WS_POPUP | WS_VISIBLE, -30000, -30000, 200, 200, nullptr, nullptr, inst, nullptr)};
+    ASSERT_TRUE(win.hwnd);
+    FakeGenieHost host;
+    GenieMinimize genie(inst, [](HWND) -> std::optional<RECT> { return RECT{10, 700, 58, 748}; }, [](HWND) { return false; });
+    genie.SetHardwareHost(&host);
+    genie.SetEnabled(true);
+    GenieMinimizeTestAccess::CachePictureFor(genie, win.hwnd, {100, 100, 300, 300}, MakeGenieTestPicture());
+    ShowWindow(win.hwnd, SW_MINIMIZE);
+    ASSERT_TRUE(IsIconic(win.hwnd));
+
+    genie.PrepareHostedRestore(GetCurrentProcessId());
+    EXPECT_EQ(GenieMinimizeTestAccess::TransitionHoldCount(genie, win.hwnd), 1);
+    EXPECT_EQ(GenieMinimizeTestAccess::HostedHoldCount(genie), 1u);
+    EXPECT_TRUE(GenieMinimizeTestAccess::MinAnimateHeld(genie)) << "the session's own restore animation is off as well";
+    genie.PrepareHostedRestore(GetCurrentProcessId());
+    EXPECT_EQ(GenieMinimizeTestAccess::TransitionHoldCount(genie, win.hwnd), 1) << "a second click must not stack holds";
+
+    GenieMinimizeTestAccess::ExpireHostedHoldNow(genie, win.hwnd);
+    GenieMinimizeTestAccess::ExpireHostedHolds(genie);
+    EXPECT_EQ(GenieMinimizeTestAccess::TransitionHoldCount(genie, win.hwnd), 0) << "a click that restores nothing gives the animation back";
+    EXPECT_EQ(GenieMinimizeTestAccess::HostedHoldCount(genie), 0u);
+    EXPECT_FALSE(GenieMinimizeTestAccess::MinAnimateHeld(genie)) << "the user's MinAnimate value is put back";
+
+    genie.SetEnabled(false);
+    genie.SetHardwareHost(nullptr);
+}
+
+TEST(GenieMinimizeTest, UnheldMinimizeKeepsPicturePolicy)
+{
+    EXPECT_TRUE(ShouldKeepPictureAfterUnheldMinimize(true, false));
+    EXPECT_FALSE(ShouldKeepPictureAfterUnheldMinimize(true, true));
+    EXPECT_FALSE(ShouldKeepPictureAfterUnheldMinimize(false, false));
+}
+
+TEST(GenieMinimizeTest, FirstCaptionMinimizePoursCachedPicture)
+{
+    const HINSTANCE inst = GetModuleHandleW(nullptr);
+    ScopedHwnd win{CreateWindowExW(0, L"STATIC", L"FirstMin", WS_POPUP, -30000, -30000, 200, 200, nullptr, nullptr, inst, nullptr)};
+    ASSERT_NE(win.hwnd, nullptr);
+    FakeGenieHost host;
+    const RECT frame{100, 100, 300, 300}, target{10, 700, 58, 748};
+    GenieMinimize genie(inst, [target](HWND) -> std::optional<RECT> { return target; }, [](HWND) { return false; });
+    genie.SetHardwareHost(&host);
+    genie.SetEnabled(true);
+    genie.SetTiming(100.0, 50.0);
+    GenieMinimizeTestAccess::CachePictureFor(genie, win.hwnd, frame, MakeGenieTestPicture());
+
+    const size_t scenesBefore = host.scenes.size();
+    genie.Minimizing(win.hwnd);
+    ASSERT_GT(host.scenes.size(), scenesBefore) << "an unheld first minimize must still pour";
+    const GenieSceneSnapshot& scene = host.scenes.back();
+    ASSERT_EQ(scene.flights.size(), 1U);
+    EXPECT_TRUE(EqualRect(&scene.flights.front().fromRect, &frame));
+    EXPECT_TRUE(EqualRect(&scene.flights.front().toRect, &target));
+    EXPECT_FALSE(scene.flights.front().isRestore);
+
+    genie.SetEnabled(false);
+    genie.SetHardwareHost(nullptr);
+}
+
+TEST(GenieMinimizeTest, BackgroundUnheldMinimizeKeepsPictureForFirstBarRestore)
+{
+    const HINSTANCE inst = GetModuleHandleW(nullptr);
+    ScopedHwnd win{CreateWindowExW(0, L"STATIC", L"BackMin", WS_POPUP | WS_VISIBLE, -30000, -30000, 200, 200, nullptr, nullptr, inst, nullptr)};
+    ScopedHwnd other{CreateWindowExW(0, L"STATIC", L"OtherFront", WS_POPUP | WS_VISIBLE, -30000, -30000, 200, 200, nullptr, nullptr, inst, nullptr)};
+    ASSERT_TRUE(win.hwnd && other.hwnd);
+    FakeGenieHost host;
+    GenieMinimize genie(inst, [](HWND) -> std::optional<RECT> { return RECT{10, 700, 58, 748}; }, [](HWND) { return false; });
+    genie.SetHardwareHost(&host);
+    genie.SetEnabled(true);
+    GenieMinimizeTestAccess::CachePictureFor(genie, win.hwnd, {100, 100, 300, 300}, MakeGenieTestPicture());
+    GenieMinimizeTestAccess::SetFront(genie, other.hwnd);
+    ASSERT_EQ(GenieMinimizeTestAccess::CachedPictureCount(genie), 1U);
+    ShowWindow(win.hwnd, SW_MINIMIZE);
+    ASSERT_TRUE(IsIconic(win.hwnd));
+    ASSERT_TRUE(IsWindowVisible(win.hwnd));
+
+    genie.Minimizing(win.hwnd);
+    GenieMinimizeTestAccess::Prune(genie, other.hwnd);
+    EXPECT_EQ(GenieMinimizeTestAccess::CachedPictureCount(genie), 1U)
+        << "the bar needs this picture to pour the window back out on its first restore";
 
     genie.SetEnabled(false);
     genie.SetHardwareHost(nullptr);

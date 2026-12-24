@@ -131,9 +131,9 @@ void TrayPanel::Open(RECT anchor, RECT bar, HWND previous)
     yieldedTopmost_ = false, hoverSettle_ = false, reflowOnRefresh_ = true;
     EndPopupSession();
     previous_ = previous, anchor_ = anchor, bar_ = bar;
-    icons_ = model_.Icons(), columns_ = 0, columns_ = Cols();
+    icons_ = LoadIcons(), columns_ = 0, columns_ = Cols();
     hover_.clear(), pressed_.clear(), states_.Clear(), openedMs_ = ClockMs();
-    pressedIcon_.reset(), dragArmed_ = dragging_ = false, dragStart_ = {};
+    pressedIcon_.reset(), dragArmed_ = dragging_ = false, dragStart_ = {}, ResetDragOrder();
     model_.Refresh();
     model_.SetHostPlaces(anchor);
     SetTimer(surface_.Hwnd(), kRefreshTimer, 1500, nullptr);
@@ -176,12 +176,104 @@ void TrayPanel::Close()
 void TrayPanel::CancelDrag()
 {
     const bool notify = dragging_;
+    const bool reordered = dragging_ && dragTo_ != SIZE_MAX && dragTo_ != dragFrom_;
     dragArmed_ = dragging_ = false;
     pressed_.clear(), pressedIcon_.reset();
     if (surface_.Hwnd() && GetCapture() == surface_.Hwnd())
         ReleaseCapture();
     if (notify && onMenuBarDragCancel)
         onMenuBarDragCancel();
+    if (reordered) {
+        icons_ = LoadIcons(); // an abandoned reorder goes back to the saved order
+        Place();
+    }
+    ResetDragOrder();
+    surface_.Invalidate();
+}
+
+std::vector<TrayIcon> TrayPanel::LoadIcons()
+{
+    std::vector<TrayIcon> icons = model_.Icons();
+    HidePinnedTrayIcons(icons, keptOnBar_);
+    OrderTrayIcons(icons, iconOrder_);
+    return icons;
+}
+
+void TrayPanel::ApplyTrayLayout()
+{
+    HidePinnedTrayIcons(icons_, keptOnBar_);
+    OrderTrayIcons(icons_, iconOrder_);
+}
+
+void TrayPanel::SetTrayLayout(std::vector<std::wstring> order, std::vector<std::wstring> keptOnBar)
+{
+    iconOrder_ = std::move(order);
+    keptOnBar_ = std::move(keptOnBar);
+    if (surface_.Visible())
+        Refresh();
+}
+
+void TrayPanel::ResetDragOrder()
+{
+    dragFrom_ = dragTo_ = SIZE_MAX;
+    externalDrag_ = false;
+}
+
+// The grid cell under the pointer, or none when the drag has left the panel's grid.
+std::optional<size_t> TrayPanel::DropInsertionAt(POINT pt) const
+{
+    if (icons_.empty() || !surface_.Visible())
+        return std::nullopt;
+    const float s = surface_.Scale(), x = float(pt.x) / s, y = float(pt.y) / s;
+    D2D1_RECT_F grid = CellRect(0); // the last row may be narrower than the first
+    for (size_t i = 1; i < icons_.size(); ++i) {
+        const D2D1_RECT_F cell = CellRect(i);
+        grid.left = std::min(grid.left, cell.left);
+        grid.top = std::min(grid.top, cell.top);
+        grid.right = std::max(grid.right, cell.right);
+        grid.bottom = std::max(grid.bottom, cell.bottom);
+    }
+    if (x < grid.left - 6 || x > grid.right + 6 || y < grid.top - 6 || y > grid.bottom + 6)
+        return std::nullopt;
+    size_t best = 0;
+    float bestDist = 1e9f;
+    for (size_t i = 0; i < icons_.size(); ++i) {
+        const D2D1_RECT_F cell = CellRect(i);
+        const float dx = x - (cell.left + cell.right) / 2, dy = y - (cell.top + cell.bottom) / 2;
+        if (const float d = dx * dx + dy * dy; d < bestDist) {
+            bestDist = d;
+            best = i;
+        }
+    }
+    return best;
+}
+
+void TrayPanel::ReorderPreview(size_t to)
+{
+    if (dragTo_ == SIZE_MAX || icons_.empty())
+        return;
+    to = std::min(to, icons_.size() - 1);
+    if (to == dragTo_)
+        return;
+    TrayIcon moving = std::move(icons_[dragTo_]);
+    icons_.erase(icons_.begin() + ptrdiff_t(dragTo_));
+    icons_.insert(icons_.begin() + ptrdiff_t(to), std::move(moving));
+    dragTo_ = to;
+    hover_.clear(), pressed_.clear(), HideTip(); // indices are no longer the saved ones
+    surface_.Invalidate();
+}
+
+void TrayPanel::CommitDragOrder()
+{
+    if (dragTo_ != SIZE_MAX && dragTo_ != dragFrom_) {
+        const std::vector<std::wstring> ids = TrayIconIds(icons_);
+        iconOrder_ = ids;
+        if (onIconOrder)
+            onIconOrder(ids);
+        Log(L"tray: icons reordered (%zu)", ids.size());
+    }
+    ResetDragOrder();
+    hover_.clear();
     surface_.Invalidate();
 }
 
@@ -206,7 +298,7 @@ void TrayPanel::Refresh()
     if (!pressed_.empty() || dragArmed_) {
         if (pressedIcon_ && !PressedIconLive()) {
             CancelDrag();
-            icons_ = model_.Icons();
+            icons_ = LoadIcons();
             Place();
         }
         return;
@@ -224,6 +316,7 @@ void TrayPanel::Refresh()
     icons_.clear();
     for (size_t i : tray::StableOrder(oldKeys, freshKeys))
         icons_.push_back(std::move(fresh[i]));
+    ApplyTrayLayout(); // the saved order, and the icons kept on the bar, out of the panel
     if (!bitmaps_.empty()) {
         std::unordered_set<uint64_t> activeVersions;
         for (const auto& icon : icons_)
@@ -285,12 +378,7 @@ void TrayPanel::ShowTip()
     const RECT win = surface_.Rect(), cellPx = CellScreenRect(i);
     const float s = surface_.Scale();
     const D2D1_RECT_F cell = CellRect(i);
-    std::wstring text;
-    for (wchar_t ch : icons_[i].tip)
-        if (ch != L'\r')
-            text.push_back(ch);
-    while (!text.empty() && (text.back() == L'\n' || text.back() == L' '))
-        text.pop_back();
+    const std::wstring text = TrayIconTooltip(icons_[i].tip, icons_[i].appTooltip);
     if (text.empty())
         return;
     if (tip_->Visible() && text == tipText_ && EqualRect(&cellPx, &tipCell_))
@@ -521,14 +609,15 @@ void TrayPanel::Activate(const std::wstring& id, bool right)
     ActivateIcon(pressedIcon_.value_or(icons_[*idx]), CellScreenRect(*idx), right);
 }
 
-void TrayPanel::ActivateIcon(const TrayIcon& selected, RECT cell, bool right)
+void TrayPanel::ActivateIcon(const TrayIcon& selected, RECT cell, bool right, bool iconAnchor)
 {
     if (!surface_.Visible())
         previous_ = GetForegroundWindow(); // from the menu bar: focus comes back to the app in front
     POINT at{};
     GetCursorPos(&at);
     if (right || tray::IsShellExplorerExe(selected.exe))
-        FollowMenuAt(at, selected.exe, selected.pid ? selected.pid : tray::RecordPid(selected.recordId));
+        FollowMenuAt(at, selected.exe, selected.pid ? selected.pid : tray::RecordPid(selected.recordId),
+                     iconAnchor ? std::optional<RECT>{cell} : std::optional<RECT>{});
     if (right) {
         lastClick_.reset();
         KillTimer(surface_.Hwnd(), kClickTimer), KillTimer(surface_.Hwnd(), kSettleTimer);
@@ -596,10 +685,20 @@ void TrayPanel::OnMouseUpMessage(UINT m, POINT pt)
     if (GetCapture() == surface_.Hwnd())
         ReleaseCapture();
     if (wasDrop) {
+        const std::optional<size_t> inside = DropInsertionAt(pt);
         pressed_.clear(), pressedIcon_.reset();
         HideTip(), model_.Hover(nullptr), surface_.Invalidate();
+        if (inside) {
+            CommitDragOrder(); // a drop inside the grid only saves the new order
+            return;
+        }
+        ResetDragOrder(); // an outside drop must not restore the order on Close()
+        // The drop handler owns the ghost (Drop animation or Cancel); it also clears the bars'
+        // insertion previews. False keeps this panel open, as when an icon is kept on the dock.
         if (onMenuBarDrop && onMenuBarDrop(*dropped, screen))
             Close();
+        else if (!onMenuBarDrop && onMenuBarDragCancel)
+            onMenuBarDragCancel();
         return;
     }
     const std::wstring h = HitAt(pt);
@@ -630,12 +729,25 @@ void TrayPanel::OnMouseMoveMessage(WPARAM w, POINT pt)
         }
         if (!dragging_ && (std::abs(pt.x - dragStart_.x) > GetSystemMetrics(SM_CXDRAG) || std::abs(pt.y - dragStart_.y) > GetSystemMetrics(SM_CYDRAG))) {
             dragging_ = true;
+            dragFrom_ = dragTo_ = IconIndex(pressed_).value_or(SIZE_MAX);
             HideTip(), model_.Hover(nullptr);
         }
         if (dragging_) {
             SetCursor(LoadCursorW(nullptr, IDC_HAND));
-            if (pressedIcon_ && onMenuBarDrag)
-                onMenuBarDrag(*pressedIcon_, surface_.ContentToScreen(pt));
+            // Inside the grid the icons make room under the pointer (free ordering); once the
+            // drag leaves the grid it becomes the ghost offered to the bar and the menu bar.
+            if (const auto inside = DropInsertionAt(pt)) {
+                if (externalDrag_) {
+                    externalDrag_ = false;
+                    if (onMenuBarDragCancel)
+                        onMenuBarDragCancel();
+                }
+                ReorderPreview(*inside);
+            } else {
+                externalDrag_ = true;
+                if (pressedIcon_ && onMenuBarDrag)
+                    onMenuBarDrag(*pressedIcon_, surface_.ContentToScreen(pt));
+            }
         }
         return;
     }
@@ -679,6 +791,8 @@ bool TrayPanel::Message(UINT m, WPARAM w, LPARAM l, LRESULT& result)
         dragArmed_ = m == WM_LBUTTONDOWN && pressedIcon_.has_value();
         if (dragArmed_)
             SetCapture(surface_.Hwnd());
+        else
+            ResetDragOrder();
         return true;
     case WM_CAPTURECHANGED:
         if (dragArmed_ || dragging_)

@@ -25,6 +25,8 @@
 #include "shell/games.h"
 #include "shell/icon_pack.h"
 #include "shell/icon_pack_loader.h"
+#include "shell/shell_icon.h"
+#include "shell/tray_match.h"
 #include "shell/ime_status.h"
 #include "shell/messengers.h"
 #include "shell/notification_listener.h"
@@ -33,6 +35,7 @@
 #include "shell/task_model.h"
 #include "shell/task_split.h"
 #include "shell/tray_model.h"
+#include "shell/tray_order.h"
 #include "shell/update_checker.h"
 #include "shell/wechat_source.h"
 #include "shell/win_key.h"
@@ -57,7 +60,9 @@
 
 #include <algorithm>
 #include <iterator>
+#include <map>
 #include <optional>
+#include <utility>
 
 namespace atrium {
 
@@ -480,6 +485,9 @@ void ApplyEffectiveSettings(Settings s, bool refreshDisplays)
     const bool iconPackChanged = g_app.displaySettings.iconPack != s.iconPack;
     const bool combineChanged = g_app.displaySettings.barCombine != s.barCombine;
     g_app.displaySettings = s;
+    // Drag-edited tray layout: the panel's own order, and the ids kept on the bar after its arrow.
+    // The bars pick their side of it up in SyncDisplayBars -> Bar::Apply.
+    g_app.trayPanel->SetTrayLayout(s.trayIconOrder, s.barTrayIcons);
     Theme::SetGlass(s.tint, s.transparency);
     const float radius = float(std::clamp(s.cornerRadius, 8.0, std::max(8.0, s.height / 2)));
     g_app.start->SetRadius(radius), g_app.trayPanel->SetRadius(radius), g_app.extras->Apply(s, radius);
@@ -720,6 +728,54 @@ void ActivateBarItem(Bar& bar, const std::wstring& key)
         g_app.tasks->Activate(key, bar.TaskMonitor());
 }
 
+// A kept tray icon's saved id resolves to the live icon of the running app (never to an index).
+// Icons() returns a snapshot by value: hand back a copy, never a pointer into that temporary.
+std::optional<TrayIcon> LiveTrayIcon(const std::wstring& id)
+{
+    if (!g_app.tray || id.empty())
+        return std::nullopt;
+    const std::vector<TrayIcon> icons = g_app.tray->Icons();
+    const auto it = std::ranges::find_if(icons, [&](const TrayIcon& icon) { return TrayIconStableId(icon) == id; });
+    return it == icons.end() ? std::nullopt : std::make_optional(*it);
+}
+
+// The tray host's artwork is the DPI-sized icon an app passed to Shell_NotifyIcon
+// (16..48 px). The bar draws magnified icons, so take the executable's own large
+// icon resource when it has one; shell-owned icons keep their small artwork.
+std::shared_ptr<const IconImage> BigTrayIcon(const std::wstring& exe, int px)
+{
+    if (exe.empty() || px <= 0 || tray::IsShellExplorerExe(exe))
+        return {};
+    using Key = std::pair<std::wstring, int>;
+    static std::map<Key, std::shared_ptr<const IconImage>> cache;
+    const Key key{exe, px};
+    if (const auto it = cache.find(key); it != cache.end())
+        return it->second;
+    IconImage img;
+    std::shared_ptr<const IconImage> picture;
+    if (LoadShellImage(exe, px, img) && !img.Empty())
+        picture = std::make_shared<const IconImage>(std::move(img));
+    cache.emplace(key, picture);
+    return picture;
+}
+
+std::vector<BarTrayIcon> KeptBarTrayIcons(const std::vector<std::wstring>& ids, int iconPx)
+{
+    std::vector<BarTrayIcon> out;
+    out.reserve(ids.size());
+    for (const std::wstring& id : ids) {
+        const std::optional<TrayIcon> icon = LiveTrayIcon(id);
+        if (!icon)
+            continue; // its app is not running: the slot waits, as Windows' tray does
+        std::shared_ptr<const IconImage> picture = BigTrayIcon(icon->exe, iconPx);
+        if (!picture)
+            picture = icon->image;
+        out.push_back({id, TrayIconTooltip(icon->tip, icon->appTooltip), picture, icon->imageVersion,
+                       icon->flashing || (g_app.trayPanel && g_app.trayPanel->HasAttention(*icon)), icon->appTooltip});
+    }
+    return out;
+}
+
 } // namespace
 
 void ConfigureBar(Bar& bar)
@@ -774,6 +830,20 @@ void ConfigureBar(Bar& bar)
     bar.onStartMenu = ShowStartMenu;
     bar.onNotifyClick = [](RECT) { g_app.notes->ToggleCenter(); };
     bar.onTrayClick = ToggleTray;
+    // The icons kept on the bar after the tray arrow: live pictures from the tray model, their
+    // clicks as the panel would send them, and a drag onto the arrow back into the panel.
+    bar.barTrayIconProvider = KeptBarTrayIcons;
+    bar.onBarTrayIconActivate = [](const std::wstring& id, RECT cell, bool right) {
+        if (const std::optional<TrayIcon> icon = LiveTrayIcon(id); icon && g_app.trayPanel)
+            g_app.trayPanel->ActivateIcon(*icon, cell, right, true);
+    };
+    bar.onBarTrayIconUnpin = [](const std::wstring& id) {
+        if (!g_app.server)
+            return false;
+        bool changed = false;
+        const bool saved = g_app.server->Modify([&](Settings& s) { changed = UnpinTrayIcon(s.barTrayIcons, id); });
+        return saved && changed;
+    };
     bar.onDesktopClick = [] { SendWinShortcut('D'); }; // the system's Show Desktop: a second click brings the windows back
     bar.onStatusClick = ToggleControl;
     g_app.extras->ConfigureBar(bar);

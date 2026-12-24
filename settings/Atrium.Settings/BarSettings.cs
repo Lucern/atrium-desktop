@@ -138,6 +138,10 @@ internal sealed partial class BarSettings
     public const int MaxMenuBarApps = 16;
     public List<PinnedApp> MenuBarApps { get; set; } = []; // apps kept on the menu bar, left of its entries
     public bool MenuBarAppsRunningOnly { get; set; } // on: a kept app only while it has a live tray icon; off: always shown as a shortcut
+    // Drag-edited tray layout (native/core/shell/tray_order.h). Pass-through only: the settings
+    // app never shows or edits these, but must not drop them when it commits a settings page.
+    public List<string> BarTrayIcons { get; set; } = []; // tray icons kept on the bar after its arrow
+    public List<string> TrayIconOrder { get; set; } = []; // the tray panel's saved order
     // The control centre's optional modules, in the order of kControlModules in native/core/control_rows.h.
     public static readonly string[] ControlModuleIds =
         ["stage", "energysaver", "darkmode", "hotspot", "dnd", "airplane", "hideicons", "vpn", "studio", "screenshot", "record", "livecaptions",
@@ -298,6 +302,8 @@ internal sealed partial class BarSettings
         copy.ControlRows = [.. ControlRows];
         copy.MenuBarItems = [.. MenuBarItems];
         copy.MenuBarApps = [.. MenuBarApps];
+        copy.BarTrayIcons = [.. BarTrayIcons];
+        copy.TrayIconOrder = [.. TrayIconOrder];
         return copy;
     }
 
@@ -344,6 +350,7 @@ internal sealed partial class BarSettings
         MenuBarAutoHide == o.MenuBarAutoHide && MenuBarDodge == o.MenuBarDodge && MenuBarFullscreenHide == o.MenuBarFullscreenHide &&
         MenuBarMonochrome == o.MenuBarMonochrome && MenuBarItems.SequenceEqual(o.MenuBarItems) && MenuBarApps.SequenceEqual(o.MenuBarApps) &&
         MenuBarAppsRunningOnly == o.MenuBarAppsRunningOnly &&
+        BarTrayIcons.SequenceEqual(o.BarTrayIcons) && TrayIconOrder.SequenceEqual(o.TrayIconOrder) &&
         ControlRows.SequenceEqual(o.ControlRows) && ControlButtonSize == o.ControlButtonSize && NotifyTimeout == o.NotifyTimeout &&
         NotifyAlways == o.NotifyAlways &&
         NotifyHideBody == o.NotifyHideBody && NotifyShowIcon == o.NotifyShowIcon && NotifyFullscreen == o.NotifyFullscreen &&

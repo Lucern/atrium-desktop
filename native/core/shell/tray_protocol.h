@@ -65,6 +65,14 @@ inline void EncodeCallback(UINT version, UINT uid, UINT notification, POINT at, 
     }
 }
 
+// Only an activation click can make the app raise one of its minimized windows.
+// The genie effect takes that window's own restore animation off before the
+// callback is sent; a menu, hover or middle click must not touch any window.
+inline bool ShouldArmHostedRestore(HostAction action)
+{
+    return action == HostAction::Left || action == HostAction::Double || action == HostAction::DoubleContinuation || action == HostAction::Open;
+}
+
 // Updates an icon's protocol version from a Shell_NotifyIcon call. NIM_SETVERSION
 // is authoritative (even for 0). Before it is seen — an icon learnt from NIM_MODIFY,
 // or whose NIM_SETVERSION was missed — NIF_SHOWTIP (defined only for version 4) or

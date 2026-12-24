@@ -146,6 +146,8 @@ TEST(BarEdgeTest, BarWindowPlacementMargins)
 TEST(BarEdgeTest, TopmostCoverPolicyIgnoresMenusAndOverlays)
 {
     EXPECT_TRUE(ShouldIgnoreTopmostCover(L"#32768", 0, 0, false, false)) << "native menu class is ignored";
+    EXPECT_TRUE(ShouldIgnoreTopmostCover(L"Microsoft.UI.Content.PopupWindowSiteBridge", 0, 0, false, false))
+        << "Explorer's WinUI context menu and submenu class is ignored";
     EXPECT_TRUE(ShouldIgnoreTopmostCover(L"tooltips_class32", 0, 0, false, false)) << "tooltip class is ignored";
     EXPECT_TRUE(ShouldIgnoreTopmostCover(L"CustomOverlay", 0, WS_EX_TRANSPARENT | WS_EX_LAYERED, false, false)) << "click-through overlay is ignored";
 
@@ -206,6 +208,69 @@ TEST(BarEdgeTest, ExplorerSubmenuOnlyDisplacesTheBarWhileOverlapping)
     DestroyWindow(folder);
     UnregisterClassW(cls.lpszClassName, cls.hInstance);
     UnregisterClassW(L"CabinetWClass", cls.hInstance);
+}
+
+TEST(BarEdgeTest, ExplorerMenuSessionSurvivesSubmenuForegroundChanges)
+{
+    // WinUI activates a popup site bridge when a submenu such as "App extensions"
+    // opens. That foreground change must not end the menu session or raise the bar.
+    WNDCLASSW cls{};
+    cls.hInstance = GetModuleHandleW(nullptr);
+    cls.lpfnWndProc = DefWindowProcW;
+    cls.lpszClassName = L"CabinetWClass";
+    ASSERT_NE(RegisterClassW(&cls), 0);
+    cls.lpszClassName = L"Microsoft.UI.Content.PopupWindowSiteBridge";
+    ASSERT_NE(RegisterClassW(&cls), 0);
+    cls.lpszClassName = L"UnrelatedWindow";
+    ASSERT_NE(RegisterClassW(&cls), 0);
+    HWND folder = CreateWindowExW(WS_EX_TOOLWINDOW, L"CabinetWClass", L"", WS_POPUP, -8000, 0, 640, 480, nullptr, nullptr, cls.hInstance, nullptr);
+    HWND other = CreateWindowExW(WS_EX_TOOLWINDOW, L"UnrelatedWindow", L"", WS_POPUP, -8000, 0, 100, 100, nullptr, nullptr, cls.hInstance, nullptr);
+    const auto popup = [&](int x, int y) {
+        return CreateWindowExW(WS_EX_NOACTIVATE, L"Microsoft.UI.Content.PopupWindowSiteBridge", L"", WS_POPUP | WS_VISIBLE, x, y, 180, 200, folder,
+                               nullptr, cls.hInstance, nullptr);
+    };
+    HWND menu = popup(-8000, 200);
+    HWND submenu = popup(-7820, 260);
+    const RECT bar{-8000, 430, -7360, 480};
+
+    // EVENT_SYSTEM_FOREGROUND can arrive before EVENT_OBJECT_SHOW: another popup of the
+    // same Explorer frame is already foreground when the first one is announced.
+    ExplorerFlyouts late;
+    EXPECT_TRUE(late.Show(menu, submenu));
+    EXPECT_TRUE(late.Active());
+
+    ExplorerFlyouts flyouts;
+    EXPECT_FALSE(flyouts.Show(menu, nullptr));
+    EXPECT_TRUE(flyouts.Show(menu, folder));
+    EXPECT_TRUE(flyouts.Active());
+    EXPECT_TRUE(flyouts.Show(submenu, menu));
+    EXPECT_TRUE(flyouts.Overlaps(bar));
+    EXPECT_FALSE(flyouts.SetForeground(submenu));
+    EXPECT_FALSE(flyouts.SetForeground(menu));
+    EXPECT_FALSE(flyouts.SetForeground(folder));
+    EXPECT_TRUE(flyouts.Overlaps(bar)) << "switching foreground between parent menu and submenu keeps the menu bounds";
+    EXPECT_TRUE(flyouts.Active());
+    EXPECT_TRUE(flyouts.SetForeground(other)) << "clicking away from the Explorer frame ends the session";
+    EXPECT_FALSE(flyouts.Active());
+    EXPECT_FALSE(flyouts.Overlaps(bar));
+
+    DestroyWindow(submenu);
+    DestroyWindow(menu);
+    DestroyWindow(other);
+    DestroyWindow(folder);
+    UnregisterClassW(L"UnrelatedWindow", cls.hInstance);
+    UnregisterClassW(L"Microsoft.UI.Content.PopupWindowSiteBridge", cls.hInstance);
+    UnregisterClassW(L"CabinetWClass", cls.hInstance);
+}
+
+TEST(BarEdgeTest, ExplorerMenuDoesNotTuckTheBar)
+{
+    // A WinUI context menu near the dock must not slide it away. WinUI repositions its
+    // popups on every submenu step, so any menu-dependent tuck also flickers elsewhere.
+    EXPECT_FALSE(ShouldTuckBar(true, false, false)) << "an uncovered dock stays up during a menu session";
+    EXPECT_FALSE(ShouldTuckBar(false, true, false)) << "a hidden dock needs no tuck";
+    EXPECT_TRUE(ShouldTuckBar(true, true, false)) << "the auto-hide cover state still hides the dock";
+    EXPECT_FALSE(ShouldTuckBar(true, true, true)) << "a revealed dock stays up";
 }
 
 TEST(BarEdgeTest, TopmostCoverPolicyPreservesNonMenuWindows)

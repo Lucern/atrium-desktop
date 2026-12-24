@@ -140,6 +140,18 @@ void MenuBarDragOverlay::Show(const TrayIcon& icon, POINT center)
     surface_.Invalidate();
 }
 
+void MenuBarDragOverlay::ShowImage(std::shared_ptr<const IconImage> image, POINT center)
+{
+    KillTimer(surface_.Hwnd(), kDropTimer);
+    dropping_ = false;
+    image_ = std::move(image);
+    inked_.reset();
+    surface_.ForgetImage(L"menubar-drag|normal");
+    surface_.ForgetImage(L"menubar-drag|inked");
+    Place(center);
+    surface_.Invalidate();
+}
+
 void MenuBarDragOverlay::Move(POINT center)
 {
     if (dropping_)

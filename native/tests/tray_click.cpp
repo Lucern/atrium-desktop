@@ -40,6 +40,47 @@ TEST(TrayClickTest, MenuFollow)
     EXPECT_FALSE(ShouldMoveFollowedMenu({-300, 900, -130, 1020}, trayIcon, left, left, true));
 }
 
+TEST(TrayClickTest, MenuAtABarIcon)
+{
+    const RECT work{0, 0, 2160, 1380};
+    const RECT icon{1300, 1330, 1340, 1370}; // a kept tray icon on the bottom dock
+    constexpr int w = 320, h = 380;
+    const POINT atIcon = PlaceMenuAtIcon(icon, w, h, work);
+    EXPECT_EQ(atIcon.x, (icon.left + icon.right) / 2 - w / 2) << "a wide menu is centred on the icon, not left-aligned with it";
+    EXPECT_EQ(atIcon.y, icon.top - h - 8) << "the menu opens above the icon with a gap, as the system tray does";
+    const POINT atPointer = PlaceMenu({1320, 1350}, w, h, work);
+    EXPECT_NE(atIcon.x, atPointer.x);
+
+    // Near the right edge the menu hugs the work area instead of running off-screen.
+    const RECT rightIcon{2100, 1330, 2140, 1370};
+    EXPECT_EQ(PlaceMenuAtIcon(rightIcon, w, h, work).x, work.right - w);
+    // A dock at the top opens downwards.
+    EXPECT_EQ(PlaceMenuAtIcon({1300, 0, 1340, 40}, w, h, work).y, 48);
+
+    // A Chromium menu grows after EVENT_OBJECT_SHOW: the placement must be redone once.
+    EXPECT_TRUE(ShouldReplaceMenuPlacement(w, 380, w, 78));
+    EXPECT_FALSE(ShouldReplaceMenuPlacement(w, 380, w, 380)) << "hover moves alone must not fight the app";
+}
+
+TEST(TrayClickTest, VisibleMenuFrameAtABarIcon)
+{
+    const RECT work{0, 0, 1920, 1080};
+    const RECT icon{900, 1000, 926, 1026};    // the drawn icon square, not the wider hover plate
+    const RECT window{90, 90, 410, 470};      // window rectangle including 10 px of transparent shadow
+    const RECT frame{100, 100, 400, 460};     // visible 300x360, inset 10 px
+    const POINT visible = PlaceMenuAtIcon(icon, 300, 360, work);
+    EXPECT_EQ(visible.x, 763) << "the visible menu is centred over the icon";
+    EXPECT_EQ(visible.y, 632) << "the visible menu opens above the icon with an 8 px gap";
+    const POINT p = PlaceVisibleMenuAtIcon(window, frame, icon, work);
+    EXPECT_EQ(p.x, visible.x - 10) << "SetWindowPos compensates the shadow inset";
+    EXPECT_EQ(p.y, visible.y - 10);
+
+    // Chromium's popup grows after SHOW: the finished menu is centred again, not left-aligned.
+    EXPECT_EQ(PlaceMenuAtIcon(icon, 300, 560, work).x, visible.x);
+    EXPECT_EQ(PlaceMenuAtIcon(icon, 300, 560, work).y, 432);
+    EXPECT_EQ(PlaceMenuAtIcon({1880, 1000, 1906, 1026}, 300, 360, work).x, work.right - 300);
+}
+
 TEST(TrayClickTest, ClassicGesture)
 {
     for (Action action : {Action::Left, Action::Right, Action::Double}) {

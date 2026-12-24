@@ -87,6 +87,66 @@ inline bool ShouldRunPendingOnSnapshotFailure(HWND completedWindow, HWND pending
     return !ok && completedWindow != nullptr && completedWindow == pendingWindow && pendingRequestId != 0 && completedRequestId == pendingRequestId;
 }
 
+// How long Watch() waits before asking for another picture of the front window.
+inline ULONGLONG GeniePictureRefreshAfterMs(bool fits, bool atButtons, ULONGLONG drawnMs, ULONGLONG nearMs, ULONGLONG farMs)
+{
+    return fits ? (atButtons ? nearMs : farMs) : drawnMs;
+}
+
+// PrintWindow can force an application repaint, so an unchanged picture is reused on an
+// idle desktop. A focus change never reuses one: the window may have redrawn itself, and
+// its first caption click must not arrive before its first picture.
+inline bool ShouldReuseIdleGeniePicture(bool changed, bool fits, bool atButtons, bool takenSinceFront, bool desktopIdle)
+{
+    return !changed && fits && !atButtons && takenSinceFront && desktopIdle;
+}
+
+// A window going down before Watch() held it (its first caption click) keeps its cached
+// picture; PruneWatchMeta() otherwise drops iconic windows that never poured.
+inline bool ShouldKeepPictureAfterUnheldMinimize(bool hadMeta, bool higherIntegrity)
+{
+    return hadMeta && !higherIntegrity;
+}
+
+// A failed first capture (an app not drawn yet, or a WGC fallback that failed) is retried
+// at once a few times instead of waiting a whole 300 ms timer turn: the first caption click
+// and the first restore from the bar both need that picture. Bounded so a window that can
+// never be captured does not spin the worker.
+inline constexpr uint64_t kGenieSnapshotRetries = 6;
+inline bool ShouldRetryGenieSnapshot(uint64_t failures)
+{
+    return failures <= kGenieSnapshotRetries;
+}
+
+// EVENT_SYSTEM_MINIMIZEEND can also be our own Restore()'s callback raising the window,
+// or a window whose flight is still on screen. Only a genuinely external restore needs
+// Atrium to pour the cached picture out over an already-visible window.
+inline bool ShouldPourOnExternalRestore(bool enabled, bool ownRestore, bool alreadyFlying)
+{
+    return enabled && !ownRestore && !alreadyFlying;
+}
+
+// A hold taken before a tray icon's callback is sent expires once the app has had
+// time to raise its window. It stays while the effect's flight is on screen, so the
+// window's own animation cannot come back under the picture pouring out.
+inline bool ShouldExpireHostedRestoreHold(bool flying, ULONGLONG now, ULONGLONG until)
+{
+    return !flying && now >= until;
+}
+
+// Windows' minimize/restore animation is a session-wide user setting (MinAnimate),
+// not only a per-window DWM attribute: an iconic window can still fly back out of
+// its taskbar button with DWMWA_TRANSITIONS_FORCEDISABLED set. Take it off for the
+// short hold around a tray callback and put the user's own value back afterwards.
+inline bool ShouldTakeMinAnimate(bool held, bool hasHolds, int savedValue)
+{
+    return !held && hasHolds && savedValue != 0;
+}
+inline bool ShouldGiveMinAnimateBack(bool held, bool hasHolds)
+{
+    return held && !hasHolds;
+}
+
 bool IsGenieMinimizableWindow(HWND hwnd);
 
 class GenieMinimize {
@@ -102,6 +162,11 @@ public:
     void SetEnabled(bool on);
     void SetTiming(double flightMs, double dissolveMs);
     void Minimizing(HWND window); // EVENT_SYSTEM_MINIMIZESTART
+    void Restored(HWND window);   // EVENT_SYSTEM_MINIMIZEEND: a restore the shell or an app did itself
+    // Just before a tray icon's callback goes to its owner: turn Windows' own restore
+    // animation off for the minimized windows of that process we have a picture of,
+    // so the genie flight that follows MINIMIZEEND is the only animation on screen.
+    void PrepareHostedRestore(DWORD pid);
     void Foreground(HWND window)
     {
         // An owned form can briefly activate its owner just before MINIMIZESTART.
@@ -124,6 +189,7 @@ private:
         RECT frame{};        // where the window was, screen px
         uint64_t pictureId = 0;
         bool poured = false; // went down in front (into its icon or not; else a picture of it minimized is dropped)
+        uint64_t failures = 0; // consecutive failed first captures of the front window
         bool higherIntegrity = false;
         bool integrityChecked = false;
     };
@@ -165,10 +231,13 @@ private:
     void Watch();                                              // kWatchTimer: the window in front, its picture, its animations
     HWND ResolveWatchTarget() const;
     void PruneWatchMeta(HWND root);
+    void ExpireHostedRestoreHolds();
+    void TakeMinAnimate();
+    void GiveMinAnimateBack();
     bool CachePicture(WindowSnapshots::Result& result);
     void Release(HWND window, bool restoreTransitions = true); // its own animations back (unless another owner took it)
     void Hold(HWND window, RECT target);                       // its own animations off
-    void AcquireTransitions(HWND window);
+    HRESULT AcquireTransitions(HWND window);
     void ReleaseTransitions(HWND window, bool restoreAttribute);
     std::optional<CachedPictureHit> LookupCachedPicture(HWND window);
     bool HasActiveHardwareMinimize(HWND window) const;
@@ -205,8 +274,10 @@ private:
     std::function<std::optional<RECT>(HWND)> target_;
     std::function<bool(HWND)> skip_;
     bool enabled_ = false;
-    HWINEVENTHOOK hook_ = nullptr, fgHook_ = nullptr;
+    HWINEVENTHOOK hook_ = nullptr, fgHook_ = nullptr, restoreHook_ = nullptr;
     HWND front_ = nullptr, held_ = nullptr; // the window in front; the one whose animations are off
+    HWND selfRestoreWindow_ = nullptr;      // our own Restore(): its MINIMIZEEND must not launch a second flight
+    ULONGLONG selfRestoreUntil_ = 0;
     RECT heldTarget_{}; // last taskbar position before an app hides its form to minimize
     ULONGLONG frontSince_ = 0;
     WindowPictureCache pictureCache_;
@@ -226,6 +297,9 @@ private:
     ULONGLONG primedUntil_ = 0;
     std::function<void()> pendingMinimize_;
     std::unordered_map<HWND, int> transitionHolds_;
+    std::unordered_map<HWND, ULONGLONG> hostedRestoreHolds_; // window -> expiry of a hold taken before a tray callback
+    bool minAnimateHeld_ = false;                            // the user's MinAnimate is off until the holds are gone
+    int savedMinAnimate_ = 0;
     double flightMs_ = kGenieFlightMs;
     double dissolveMs_ = kGenieDissolveMs;
     double eventMs_ = 0; // when the last minimize came, for the log

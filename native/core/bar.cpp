@@ -41,7 +41,6 @@ constexpr wchar_t kInputClass[] = L"AtriumBarInput";
 std::vector<Bar*> g_bars;
 constexpr DWORD kStackingEvents[] = {EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_MOVESIZEEND, EVENT_OBJECT_LOCATIONCHANGE};
 HWINEVENTHOOK g_hooks[std::size(kStackingEvents)]{};
-ExplorerFlyouts g_flyouts;
 
 template<class Action> void ForVisibleBars(const Action& action)
 {
@@ -243,7 +242,7 @@ void Bar::UninstallStackingHooks()
     std::erase(g_bars, this);
     if (!g_bars.empty())
         return;
-    g_flyouts.SetForeground(nullptr);
+    BarFlyouts().SetForeground(nullptr);
     for (auto& hook : g_hooks) {
         if (hook)
             UnhookWinEvent(hook);
@@ -407,6 +406,7 @@ void Bar::Apply(const Settings& s)
         HideTooltip();
     }
     settings_ = s;
+    RefreshBarTrayIcons(); // the ids kept after the arrow may have changed
     if (!settings_.touchGestures) {
         if (input_)
             KillTimer(input_, kTouchHoldTimer);
@@ -691,7 +691,7 @@ void Bar::OnWindowVisibility(HWND window, bool shown)
 {
     if (g_bars.empty())
         return;
-    if (shown ? g_flyouts.Show(window, GetForegroundWindow()) : g_flyouts.Hide(window))
+    if (shown ? BarFlyouts().Show(window, GetForegroundWindow()) : BarFlyouts().Hide(window))
         ForVisibleBars([](Bar& bar) { bar.UpdateAutoHide(); });
 }
 
@@ -700,15 +700,16 @@ void CALLBACK Bar::WinEvent(HWINEVENTHOOK hook, DWORD event, HWND hwnd, LONG idO
     if (idObject != OBJID_WINDOW || idChild != CHILDID_SELF || std::ranges::find(g_hooks, hook) == std::end(g_hooks))
         return;
     if (event == EVENT_OBJECT_LOCATIONCHANGE) {
-        if (g_flyouts.Move(hwnd))
-            ForVisibleBars([](Bar& bar) { bar.UpdateAutoHide(); });
+        // Menu popups move constantly while WinUI positions them. Track the bounds, but
+        // never reconsider the bar's visibility here: that made the dock flicker.
+        BarFlyouts().Move(hwnd);
         // Movement only queues work. Avoid copying the display list on this hot path.
         for (Bar* bar : g_bars)
             if (bar->visible_)
                 bar->QueueWindowMove(hwnd);
         return;
     }
-    const bool changed = event == EVENT_SYSTEM_FOREGROUND && g_flyouts.SetForeground(hwnd);
+    const bool changed = event == EVENT_SYSTEM_FOREGROUND && BarFlyouts().SetForeground(hwnd);
     ForVisibleBars([&](Bar& bar) {
         if (changed)
             bar.UpdateAutoHide();
@@ -787,8 +788,7 @@ bool Bar::RevealOverGame()
 
 void Bar::UpdateAutoHide()
 {
-    const bool menuOverBar = visible_ && g_flyouts.Overlaps(BarRect());
-    const bool tuck = visible_ && (menuOverBar || (covered_ && !revealed_));
+    const bool tuck = ShouldTuckBar(visible_, covered_, revealed_);
     if (tuck == tucked_)
         return;
     tucked_ = scene_.tucked = tuck;
@@ -797,13 +797,7 @@ void Bar::UpdateAutoHide()
     if (tuck) {
         HideTooltip();
         SetRegion(false);
-        if (menuOverBar && appliedVisible_) {
-            // The menu is already interactive. Don't let the input window eat a
-            // click during the slide-out animation.
-            KillTimer(input_, kSlideTimer);
-            slidOut_ = true;
-            Relayout();
-        } else if (!appliedVisible_) {
+        if (!appliedVisible_) {
             KillTimer(input_, kSlideTimer);
             slidOut_ = true;
             Log(L"bar: starts hidden under foreground fullscreen app");
@@ -886,6 +880,15 @@ RECT Bar::EntryRect(const std::wstring& key) const
     if (key == kStartKey || key == kLaunchpadKey || key == kSpotlightKey)
         return frame.ToArea(RECT{LONG(scene_.bar.left), LONG(scene_.bar.top), LONG(scene_.bar.left) + h, LONG(scene_.bar.bottom)});
     return frame.ToArea(RECT{LONG(scene_.bar.right) - h, LONG(scene_.bar.top), LONG(scene_.bar.right), LONG(scene_.bar.bottom)});
+}
+
+RECT Bar::EntryIconRect(const std::wstring& key) const
+{
+    const EdgeFrame frame{edge_, window_};
+    for (const auto& it : scene_.extras)
+        if (it.key == key)
+            return frame.ToArea(RECT{LONG(it.icon.left), LONG(it.icon.top), LONG(it.icon.right), LONG(it.icon.bottom)});
+    return EntryRect(key);
 }
 
 RECT Bar::BarRect() const

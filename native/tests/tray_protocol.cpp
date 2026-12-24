@@ -58,6 +58,28 @@ TEST(TrayProtocolTest, CallbackSequencesAndEncoding)
     EXPECT_EQ(short(HIWORD(w)), 2000) << "v4: the pointer in wParam, negative monitors too";
 }
 
+TEST(TrayProtocolTest, DirectCallbackOnlyForLiveHostedIcons)
+{
+    using atrium::HostIcon;
+    HostIcon icon;
+    icon.key = L"hwnd:0000000000000001:8";
+    icon.hwnd = HWND(1); // only non-null matters here; liveness is passed in separately
+    icon.uid = 8;
+    icon.callback = 0x8001;
+    EXPECT_TRUE(CanSendHostCallbackDirectly(icon, HostAction::Left, true)) << "the shell's left-click sequence can go straight to the app";
+    EXPECT_TRUE(CanSendHostCallbackDirectly(icon, HostAction::Right, true)) << "and so can its context menu";
+    EXPECT_TRUE(CanSendHostCallbackDirectly(icon, HostAction::Double, true)) << "and a whole double click";
+    EXPECT_FALSE(CanSendHostCallbackDirectly(icon, HostAction::Left, false)) << "the owner window is gone";
+    icon.callback = 0;
+    EXPECT_FALSE(CanSendHostCallbackDirectly(icon, HostAction::Left, true)) << "an icon with no callback takes no clicks";
+    icon.callback = 0x8001, icon.hwnd = nullptr;
+    EXPECT_FALSE(CanSendHostCallbackDirectly(icon, HostAction::Right, true)) << "no owner window to send to";
+    icon.hwnd = HWND(1), icon.version = 3;
+    EXPECT_FALSE(CanSendHostCallbackDirectly(icon, HostAction::PopupOpen, true)) << "popup requests exist only for v4";
+    icon.version = 4;
+    EXPECT_TRUE(CanSendHostCallbackDirectly(icon, HostAction::PopupOpen, true));
+}
+
 TEST(TrayProtocolTest, YieldPolicyOtherProcess)
 {
     using atrium::TrayHostYieldPolicy;
@@ -300,6 +322,21 @@ TEST(TrayProtocolTest, UpdateHostIconVersionInfersV4WhenSetVersionMissedAndHonou
         UpdateHostIconVersion(version, explicitVersion, NIM_MODIFY, NIF_SHOWTIP, false, 0);
         EXPECT_EQ(version, NOTIFYICON_VERSION_4);
     }
+}
+
+TEST(TrayProtocolTest, HostedRestoreArmedOnlyForActivationClicks)
+{
+    // Only a click that can raise the app's window may take Windows' restore
+    // animation off. A context menu, hover or middle click must leave every window alone.
+    EXPECT_TRUE(ShouldArmHostedRestore(HostAction::Left));
+    EXPECT_TRUE(ShouldArmHostedRestore(HostAction::Double));
+    EXPECT_TRUE(ShouldArmHostedRestore(HostAction::DoubleContinuation));
+    EXPECT_TRUE(ShouldArmHostedRestore(HostAction::Open));
+    EXPECT_FALSE(ShouldArmHostedRestore(HostAction::Right));
+    EXPECT_FALSE(ShouldArmHostedRestore(HostAction::Middle));
+    EXPECT_FALSE(ShouldArmHostedRestore(HostAction::HoverIn));
+    EXPECT_FALSE(ShouldArmHostedRestore(HostAction::PopupOpen));
+    EXPECT_FALSE(ShouldArmHostedRestore(HostAction::PopupClose));
 }
 
 } // namespace
