@@ -57,6 +57,11 @@ template<class Each> void ForLines(std::wstring_view text, Each each)
     }
 }
 
+bool IsOffsetTag(std::wstring_view tag)
+{
+    return tag.size() >= 8 && std::ranges::equal(tag.substr(0, 7), std::wstring_view(L"offset:"), [](wchar_t a, wchar_t b) { return std::towlower(a) == b; });
+}
+
 // Standard LRC / KRC "[offset:±ms]": positive shifts lyrics earlier (subtracts from timestamps).
 int ParseOffsetMs(std::wstring_view text, int fallback = 0)
 {
@@ -74,7 +79,7 @@ int ParseOffsetMs(std::wstring_view text, int fallback = 0)
                 break;
             const std::wstring_view tag = line.substr(1, close - 1);
             line.remove_prefix(close + 1);
-            if (tag.size() < 8 || _wcsnicmp(tag.data(), L"offset:", 7) != 0)
+            if (!IsOffsetTag(tag))
                 continue;
             std::wstring_view value = tag.substr(7);
             while (!value.empty() && iswspace(value.front()))
