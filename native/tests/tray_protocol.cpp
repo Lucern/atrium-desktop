@@ -324,4 +324,14 @@ TEST(TrayProtocolTest, UpdateHostIconVersionInfersV4WhenSetVersionMissedAndHonou
     }
 }
 
+TEST(TrayProtocolTest, OnlyActivationClicksArmHostedRestore)
+{
+    // A menu, hover or middle click never takes a window's system animation off.
+    EXPECT_TRUE(ShouldArmHostedRestore(HostAction::Left));
+    EXPECT_TRUE(ShouldArmHostedRestore(HostAction::Double));
+    EXPECT_TRUE(ShouldArmHostedRestore(HostAction::DoubleContinuation));
+    EXPECT_TRUE(ShouldArmHostedRestore(HostAction::Open));
+    EXPECT_FALSE(ShouldArmHostedRestore(HostAction::Right));
+}
+
 } // namespace

@@ -733,6 +733,20 @@ bool ShowOverflow(IUIAutomation* uia, HANDLE stopEvent)
 
 DWORD TrayModel::LastSyntheticInput() { return g_syntheticInput; }
 
+namespace {
+std::function<void(DWORD)> g_hostedRestoreHook;
+}
+
+void TrayModel::SetHostedRestoreHook(std::function<void(DWORD pid)> hook) { g_hostedRestoreHook = std::move(hook); }
+
+void TrayModel::ArmHostedRestore(DWORD pid, tray::HostAction action)
+{
+    if (pid && tray::ShouldArmHostedRestore(action) && g_hostedRestoreHook) {
+        Log(L"tray: arm restore pid=%lu action=%s", pid, tray::TrayActionName(action));
+        g_hostedRestoreHook(pid);
+    }
+}
+
 HostSendStatus TrayModel::SendHosted(const std::wstring& key, tray::HostAction action, POINT at, RECT cell)
 {
     DesktopAgentClient* agent = desktopAgent_.load();
@@ -778,7 +792,8 @@ bool TrayModel::ClickHosted(const TrayIcon& icon, tray::HostAction hostAction, R
 {
     if (icon.hostKey.empty())
         return false;
-    if (const DWORD pid = icon.pid ? icon.pid : tray::RecordPid(icon.recordId); pid != 0)
+    const DWORD pid = icon.pid ? icon.pid : tray::RecordPid(icon.recordId);
+    if (pid != 0)
         AllowSetForegroundWindow(pid);
     POINT at{};
     GetCursorPos(&at);
@@ -875,6 +890,7 @@ bool TrayModel::SendHostedDirectly(const std::wstring& key, tray::HostAction act
     }
     if (it->pid)
         AllowSetForegroundWindow(it->pid); // as the shell does before an app takes the foreground
+    ArmHostedRestore(it->pid, action);     // the genie flight is the only animation on the app's restore
     const std::vector<UINT> seq = tray::CallbackSequence(action, it->version);
     size_t sent = 0;
     for (UINT notification : seq) {

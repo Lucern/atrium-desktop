@@ -434,6 +434,20 @@ TEST(GenieMinimizeTest, OnlyTheMinimizeButtonTakesSystemTransitions)
     EXPECT_FALSE(ShouldPourOverWindowTransitions(true, true));
 }
 
+TEST(GenieMinimizeTest, HoverAndHostedRestoreHoldRules)
+{
+    // Geometry wins outright; a WM_NCHITTEST answer is only sticky for a short while.
+    EXPECT_TRUE(ShouldHoldMinimizeButtonHover(true, false, 9999, 200));
+    EXPECT_TRUE(ShouldHoldMinimizeButtonHover(false, true, 100, 200));
+    EXPECT_FALSE(ShouldHoldMinimizeButtonHover(false, true, 200, 200));
+    EXPECT_FALSE(ShouldHoldMinimizeButtonHover(false, false, 0, 200));
+
+    // A tray callback's per-window hold expires on its deadline, never during a flight.
+    EXPECT_TRUE(ShouldExpireHostedRestoreHold(false, 1000, 900));
+    EXPECT_FALSE(ShouldExpireHostedRestoreHold(false, 800, 900));
+    EXPECT_FALSE(ShouldExpireHostedRestoreHold(true, 1000, 900));
+}
+
 TEST(GenieMinimizeTest, HoldingAPictureLeavesSystemAnimationsAlone)
 {
     const HINSTANCE inst = GetModuleHandleW(nullptr);
@@ -469,6 +483,31 @@ TEST(GenieMinimizeTest, SystemOwnedMinimizeDoesNotPour)
     genie.Minimizing(win.hwnd);
     EXPECT_EQ(host.scenes.size(), scenesBefore) << "Windows is animating this minimize: no second animation";
     EXPECT_EQ(GenieMinimizeTestAccess::DisabledTransitionCount(genie), 0U);
+
+    genie.SetEnabled(false);
+    genie.SetHardwareHost(nullptr);
+}
+
+TEST(GenieMinimizeTest, SystemOwnedHeldMinimizeKeepsPictureForFirstBarRestore)
+{
+    const HINSTANCE inst = GetModuleHandleW(nullptr);
+    ScopedHwnd win{CreateWindowExW(0, L"STATIC", L"SysHold", WS_POPUP | WS_VISIBLE, -30000, -30000, 200, 200, nullptr, nullptr, inst, nullptr)};
+    ScopedHwnd other{CreateWindowExW(0, L"STATIC", L"SysHoldOther", WS_POPUP | WS_VISIBLE, -30000, -30000, 200, 200, nullptr, nullptr, inst, nullptr)};
+    ASSERT_TRUE(win.hwnd && other.hwnd);
+    FakeGenieHost host;
+    GenieMinimize genie(inst, [](HWND) -> std::optional<RECT> { return RECT{10, 700, 58, 748}; }, [](HWND) { return false; });
+    genie.SetHardwareHost(&host);
+    genie.SetEnabled(true);
+    GenieMinimizeTestAccess::HoldWithPicture(genie, win.hwnd, {100, 100, 300, 300}, {10, 700, 58, 748}, MakeGenieTestPicture());
+
+    const size_t scenesBefore = host.scenes.size();
+    ShowWindow(win.hwnd, SW_MINIMIZE);
+    ASSERT_TRUE(IsIconic(win.hwnd));
+    genie.Minimizing(win.hwnd); // Windows owns it: no flight
+    EXPECT_EQ(host.scenes.size(), scenesBefore);
+    GenieMinimizeTestAccess::Prune(genie, other.hwnd);
+    EXPECT_EQ(GenieMinimizeTestAccess::CachedPictureCount(genie), 1U)
+        << "the bar still needs this picture to pour the window back out on its first restore";
 
     genie.SetEnabled(false);
     genie.SetHardwareHost(nullptr);

@@ -117,6 +117,19 @@ inline bool ShouldPourOverWindowTransitions(bool ownsTransitions, bool alreadyFl
     return ownsTransitions && !alreadyFlying;
 }
 
+// Geometry covers the standard DWM caption; WM_NCHITTEST covers apps that draw their own title bar
+// (Chromium, WinUI, Qt). The hit-test answer is sticky for a short while between two probes.
+inline bool ShouldHoldMinimizeButtonHover(bool geometryHit, bool hitTestMinButton, ULONGLONG ageMs, ULONGLONG stickyMs)
+{
+    return geometryHit || (hitTestMinButton && ageMs < stickyMs);
+}
+
+// A tray callback's hold is kept while its flight is on screen, then released on its deadline.
+inline bool ShouldExpireHostedRestoreHold(bool flying, ULONGLONG nowMs, ULONGLONG untilMs)
+{
+    return !flying && nowMs >= untilMs;
+}
+
 // How long Watch() waits before asking for another picture of the front window.
 inline ULONGLONG GeniePictureRefreshAfterMs(bool fits, bool atButtons, ULONGLONG drawnMs, ULONGLONG nearMs, ULONGLONG farMs)
 {
@@ -170,6 +183,7 @@ public:
     void SetHardwareHost(GenieHost* host);
     void SetEnabled(bool on);
     void SetTiming(double flightMs, double dissolveMs);
+    void PrepareHostedRestore(DWORD pid); // a tray callback is about to raise an app's window
     void Minimizing(HWND window); // EVENT_SYSTEM_MINIMIZESTART
     void Restored(HWND window);   // EVENT_SYSTEM_MINIMIZEEND: a restore the shell or an app did itself
     void Foreground(HWND window)
@@ -243,6 +257,7 @@ private:
     void UpdateTransitions(HWND window);
     void SetButtonTransitions(HWND window);
     void SyncButtonTransitions();                              // kHoverTimer: only on the minimize button
+    void ExpireHostedRestoreHolds();
     void AcquireTransitions(HWND window);
     void ReleaseTransitions(HWND window, bool restoreAttribute);
     std::optional<CachedPictureHit> LookupCachedPicture(HWND window);
@@ -283,6 +298,9 @@ private:
     HWINEVENTHOOK hook_ = nullptr, fgHook_ = nullptr, restoreHook_ = nullptr;
     HWND front_ = nullptr, held_ = nullptr; // the window in front; the one with a picture and a target
     HWND buttonHeld_ = nullptr;             // the one window currently under the minimize button (its transitions off)
+    bool hitTestMinButton_ = false;         // last WM_NCHITTEST answer (self-drawn caption buttons)
+    ULONGLONG hitTestAt_ = 0;
+    std::unordered_map<HWND, ULONGLONG> hostedRestoreHolds_; // tray callback in flight: window -> expiry
     std::unordered_set<HWND> transitionsDisabled_; // windows whose DWM transitions Atrium has actually turned off
     HWND selfRestoreWindow_ = nullptr;      // our own Restore(): its MINIMIZEEND must not launch a second flight
     ULONGLONG selfRestoreUntil_ = 0;
@@ -301,6 +319,7 @@ private:
     ULONGLONG pendingTransitionsUntil_ = 0;
     uint64_t nextSnapshotRequestId_ = 0;
     uint64_t pendingRequestId_ = 0;
+    int pendingRetries_ = 0;
     HWND primed_ = nullptr;  // Prime()d, until primedUntil_ (GetTickCount64)
     uint64_t primedPicture_ = 0;
     RECT primedBounds_{};

@@ -349,6 +349,11 @@ public:
     void OpenSystemTray(); // explicit asynchronous fallback
     // GetLastInputInfo time of the last real pointer click sent to a tray button (0: none).
     static DWORD LastSyntheticInput();
+    // Set by the app: an activation callback is about to go to an icon owner of `pid`.
+    // The genie effect uses it to take Windows' own restore animation off before the
+    // app raises its window (the MINIMIZEEND hook is too late to stop that animation).
+    static void SetHostedRestoreHook(std::function<void(DWORD pid)> hook);
+    static void ArmHostedRestore(DWORD pid, tray::HostAction action);
     // True while the physical pointer right-click fallback is moving the cursor.
     static bool SyntheticPointerInFlight() { return tray::g_pointerInFlight; }
     // Opens an existing background session; false when the app is not in the tray/running.

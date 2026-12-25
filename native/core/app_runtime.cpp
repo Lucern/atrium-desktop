@@ -680,6 +680,10 @@ void InitializeSubsystems(HINSTANCE instance, Settings& settings)
     };
     TaskModel::SetWindowSteps([](HWND w, std::function<void()> step) { return g_app.genie && g_app.genie->Minimize(w, std::move(step)); },
                               [](HWND w, std::function<void()> step) { return g_app.genie && g_app.genie->Restore(w, std::move(step)); });
+    TrayModel::SetHostedRestoreHook([](DWORD pid) {
+        if (g_app.genie)
+            g_app.genie->PrepareHostedRestore(pid);
+    });
     g_app.status = std::make_unique<SystemStatusReader>(g_app.host, WM_STATUS, WM_VOLUME);
     g_app.usb = std::make_unique<UsbVolumeMonitor>([host = g_app.host] { PostMessageW(host, WM_USB, 0, 0); });
     BindNoteAndWidgetCallbacks();
@@ -845,6 +849,7 @@ void ShutdownApp(HANDLE mutex, std::thread& startupThread)
     StopAppMenuJumpWorker();
     g_app.menu.reset(), g_app.preview.reset();
     TaskModel::SetWindowSteps({}, {});
+    TrayModel::SetHostedRestoreHook({});
     if (g_app.genie)
         g_app.genie->SetEnabled(false);
     const ULONGLONG snapshotDeadline = GetTickCount64() + 400;
