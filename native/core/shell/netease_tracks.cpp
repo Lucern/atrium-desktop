@@ -15,6 +15,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <mutex>
 #include <string_view>
 #include <utility>
 #include <vector>
@@ -325,6 +326,34 @@ bool ParseQueue(const std::wstring& text, std::vector<NeteaseQueuedTrack>& out)
     return true;
 }
 
+struct SharedQueue {
+    std::mutex mutex;
+    NeteaseQueueCache cache;
+};
+
+SharedQueue& QueueState()
+{
+    static SharedQueue state;
+    return state;
+}
+
+// The queue, read again when its file changes. Shared across MediaSessionWatcher threads (ExtrasHost
+// and DesktopWidgets each run one), so updates and lookups serialize under one mutex.
+template<class Fn> auto WithQueue(Fn&& fn)
+{
+    SharedQueue& shared = QueueState();
+    const std::lock_guard lock(shared.mutex);
+    const std::wstring path = QueuePath();
+    uint64_t size = 0;
+    const uint64_t writeTime = WriteTime(path, &size);
+    if (writeTime && shared.cache.NeedsRead(writeTime, size)) {
+        const std::wstring text = ReadText(path);
+        if (!text.empty())
+            shared.cache.Update(text, writeTime, size);
+    }
+    return fn(static_cast<const NeteaseQueueCache&>(shared.cache));
+}
+
 } // namespace
 
 bool NeteaseQueueCache::Update(const std::wstring& text, uint64_t writeTime, uint64_t sizeBytes)
@@ -363,27 +392,17 @@ int64_t NeteaseQueueCache::FindLengthUs(const std::wstring& title, const std::ws
     return t ? t->lengthUs : 0;
 }
 
-// The queue, read again when its file changes.
-const NeteaseQueueCache& Queue()
+int64_t NeteaseTrackLengthUs(const std::wstring& title, const std::wstring& artist)
 {
-    static NeteaseQueueCache cache;
-    const std::wstring path = QueuePath();
-    uint64_t size = 0;
-    const uint64_t writeTime = WriteTime(path, &size);
-    if (writeTime && cache.NeedsRead(writeTime, size)) {
-        const std::wstring text = ReadText(path);
-        if (!text.empty())
-            cache.Update(text, writeTime, size);
-    }
-    return cache;
+    return WithQueue([&](const NeteaseQueueCache& q) { return q.FindLengthUs(title, artist); });
 }
-
-int64_t NeteaseTrackLengthUs(const std::wstring& title, const std::wstring& artist) { return Queue().FindLengthUs(title, artist); }
 
 std::wstring NeteaseTrackId(const std::wstring& title, const std::wstring& artist)
 {
-    const NeteaseQueuedTrack* track = Queue().Find(title, artist);
-    return track ? track->id : std::wstring();
+    return WithQueue([&](const NeteaseQueueCache& q) {
+        const NeteaseQueuedTrack* track = q.Find(title, artist);
+        return track ? track->id : std::wstring();
+    });
 }
 
 std::optional<bool> NeteaseLikes::Liked(const std::wstring& title, const std::wstring& artist)
@@ -419,8 +438,7 @@ std::wstring NeteaseLikes::CurrentId(const std::wstring& title, const std::wstri
     const std::wstring a = FoldCase(title), b = FoldCase(recentName_);
     if (!recentId_.empty() && !a.empty() && a == b)
         return recentId_;
-    const NeteaseQueuedTrack* track = Queue().Find(title, artist);
-    return track ? track->id : std::wstring();
+    return NeteaseTrackId(title, artist);
 }
 
 bool NeteaseLikes::Read(const std::wstring& path, bool& retryable)

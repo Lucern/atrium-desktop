@@ -9,6 +9,8 @@
 #include <winrt/base.h>
 
 #include <limits>
+#include <thread>
+#include <vector>
 
 using namespace atrium;
 
@@ -212,13 +214,15 @@ TEST(MediaModelTest, NeteaseQueueCache)
     ASSERT_TRUE(roInit.Ok()) << "RoInitialize succeeds for NeteaseQueueCache";
 
     NeteaseQueueCache cache;
-    const std::wstring validJson = LR"({"list":[{"track":{"name":"Blue Bird","duration":215000,"artists":[{"name":"Ikimonogakari"}]}},)"
+    const std::wstring validJson = LR"({"list":[{"id":42,"track":{"name":"Blue Bird","duration":215000,"artists":[{"name":"Ikimonogakari"}]}},)"
                                    LR"({"track":{"name":"BadZero","duration":0}},{"track":{"name":"BadHuge","duration":90000000}},)"
                                    LR"({"track":{"name":"BadNeg","duration":-500}}]})";
     EXPECT_TRUE(cache.NeedsRead(100, 200)) << "fresh cache needs read";
     EXPECT_TRUE(cache.Update(validJson, 100, 200)) << "valid queue JSON parses";
     EXPECT_FALSE(cache.NeedsRead(100, 200)) << "matching stamp/size skips re-read";
     EXPECT_EQ(cache.FindLengthUs(L"Blue Bird", L"Ikimonogakari"), 215'000'000) << "valid track duration parsed";
+    ASSERT_NE(cache.Find(L"Blue Bird", L"Ikimonogakari"), nullptr);
+    EXPECT_EQ(cache.Find(L"Blue Bird", L"Ikimonogakari")->id, L"42") << "valid track id parsed";
     EXPECT_EQ(cache.FindLengthUs(L"BadZero", L""), 0) << "zero duration ignored";
     EXPECT_EQ(cache.FindLengthUs(L"BadHuge", L""), 0) << "out-of-range duration ignored";
     EXPECT_EQ(cache.FindLengthUs(L"BadNeg", L""), 0) << "negative duration ignored";
@@ -228,6 +232,23 @@ TEST(MediaModelTest, NeteaseQueueCache)
     EXPECT_FALSE(cache.Update(LR"({"other":1})", 101, 11)) << "JSON missing list array fails update";
     EXPECT_FALSE(cache.NeedsRead(100, 200)) << "transient failure preserves previous file stamp/size";
     EXPECT_EQ(cache.FindLengthUs(L"Blue Bird", L"Ikimonogakari"), 215'000'000) << "transient failure preserves previous tracks";
+}
+
+TEST(MediaModelTest, NeteaseQueueLookupIsThreadSafe)
+{
+    std::vector<std::thread> workers;
+    workers.reserve(4);
+    for (int t = 0; t < 4; ++t) {
+        workers.emplace_back([] {
+            const RoInitGuard roInit;
+            for (int i = 0; i < 64; ++i) {
+                (void)NeteaseTrackLengthUs(L"Blue Bird", L"Ikimonogakari");
+                (void)NeteaseTrackId(L"Blue Bird", L"Ikimonogakari");
+            }
+        });
+    }
+    for (std::thread& worker : workers)
+        worker.join();
 }
 
 TEST(MediaModelTest, SparseGsmtcTimeline)
