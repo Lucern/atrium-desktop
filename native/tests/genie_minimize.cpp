@@ -46,6 +46,9 @@ struct GenieMinimizeTestAccess {
     static void SetFront(GenieMinimize& g, HWND window) { g.front_ = window; }
     static void Prune(GenieMinimize& g, HWND root) { g.PruneWatchMeta(root); }
     static size_t CachedPictureCount(const GenieMinimize& g) { return g.pictureCache_.Count(); }
+    static void ArmTransitions(GenieMinimize& g, HWND window) { g.AcquireTransitions(window); }
+    static bool OwnsTransitions(const GenieMinimize& g, HWND window) { return g.OwnsWindowTransitions(window); }
+    static size_t DisabledTransitionCount(const GenieMinimize& g) { return g.transitionsDisabled_.size(); }
 };
 
 } // namespace atrium
@@ -273,6 +276,7 @@ TEST(GenieMinimizeTest, OwnerActivationBeforeMinimizeKeepsLastIconPosition)
     picture->image = IconImage::FromBgra(36, 36, std::vector<uint8_t>(36u * 36u * 4u, 0xFF));
     GenieMinimizeTestAccess::HoldWithPicture(genie, owner.hwnd, {100, 100, 300, 300}, target, picture);
     genie.Foreground(owner.hwnd);
+    GenieMinimizeTestAccess::ArmTransitions(genie, owner.hwnd); // the minimize button / bar click owns this one
     genie.Minimizing(owner.hwnd);
     ASSERT_FALSE(host.scenes.empty());
     ASSERT_EQ(host.scenes.back().flights.size(), 1U);
@@ -386,6 +390,7 @@ TEST(GenieMinimizeTest, FirstCaptionMinimizePoursCachedPicture)
     genie.SetEnabled(true);
     genie.SetTiming(100.0, 50.0);
     GenieMinimizeTestAccess::CachePictureFor(genie, win.hwnd, frame, MakeGenieTestPicture());
+    GenieMinimizeTestAccess::ArmTransitions(genie, win.hwnd); // pointer on the minimize button
 
     const size_t scenesBefore = host.scenes.size();
     genie.Minimizing(win.hwnd);
@@ -397,6 +402,97 @@ TEST(GenieMinimizeTest, FirstCaptionMinimizePoursCachedPicture)
     EXPECT_FALSE(scene.flights.front().isRestore);
 
     genie.SetEnabled(false);
+    genie.SetHardwareHost(nullptr);
+}
+
+TEST(GenieMinimizeTest, OnlyTheMinimizeButtonTakesSystemTransitions)
+{
+    const RECT frame{100, 100, 900, 700};
+    const RECT button = GenieMinimizeButtonRect(frame, 1.f);
+    EXPECT_EQ(button.left, 900 - 138);
+    EXPECT_EQ(button.right, 900 - 92);
+    EXPECT_EQ(button.top, 100);
+    EXPECT_EQ(button.bottom, 132);
+    EXPECT_TRUE(PointerOnGenieMinimizeButton({button.left + 2, button.top + 2}, frame, 1.f));
+
+    // The maximize and close buttons, the rest of the caption and the client area keep Windows' animation.
+    EXPECT_FALSE(PointerOnGenieMinimizeButton({900 - 92 + 10, 110}, frame, 1.f));
+    EXPECT_FALSE(PointerOnGenieMinimizeButton({900 - 46 + 10, 110}, frame, 1.f));
+    EXPECT_FALSE(PointerOnGenieMinimizeButton({400, 110}, frame, 1.f));
+    EXPECT_FALSE(PointerOnGenieMinimizeButton({button.left + 2, 400}, frame, 1.f));
+
+    // Scaling with the window's DPI keeps the same three-button layout.
+    const RECT scaled = GenieMinimizeButtonRect(frame, 1.5f);
+    EXPECT_EQ(scaled.left, 900 - LONG(3 * 46 * 1.5f));
+    EXPECT_TRUE(PointerOnGenieMinimizeButton({scaled.left + 2, scaled.top + 2}, frame, 1.5f));
+    const RECT emptyButton = GenieMinimizeButtonRect({}, 1.f);
+    EXPECT_TRUE(IsRectEmpty(&emptyButton));
+    EXPECT_FALSE(PointerOnGenieMinimizeButton({120, 110}, {}, 1.f));
+
+    EXPECT_TRUE(ShouldPourOverWindowTransitions(true, false));
+    EXPECT_FALSE(ShouldPourOverWindowTransitions(false, false));
+    EXPECT_FALSE(ShouldPourOverWindowTransitions(true, true));
+}
+
+TEST(GenieMinimizeTest, HoldingAPictureLeavesSystemAnimationsAlone)
+{
+    const HINSTANCE inst = GetModuleHandleW(nullptr);
+    ScopedHwnd win{CreateWindowExW(0, L"STATIC", L"HoldSys", WS_POPUP, -30000, -30000, 200, 200, nullptr, nullptr, inst, nullptr)};
+    ASSERT_NE(win.hwnd, nullptr);
+    FakeGenieHost host;
+    GenieMinimize genie(inst, [](HWND) -> std::optional<RECT> { return RECT{10, 700, 58, 748}; }, [](HWND) { return false; });
+    genie.SetHardwareHost(&host);
+    genie.SetEnabled(true);
+    GenieMinimizeTestAccess::HoldWithPicture(genie, win.hwnd, {100, 100, 300, 300}, {10, 700, 58, 748}, MakeGenieTestPicture());
+
+    // A picture ready to pour must not disable the window's DWM transitions: its maximize and
+    // restore animations stay exactly as Windows draws them while the window is in front.
+    EXPECT_FALSE(GenieMinimizeTestAccess::OwnsTransitions(genie, win.hwnd));
+    EXPECT_EQ(GenieMinimizeTestAccess::DisabledTransitionCount(genie), 0U);
+
+    genie.SetEnabled(false);
+    genie.SetHardwareHost(nullptr);
+}
+
+TEST(GenieMinimizeTest, SystemOwnedMinimizeDoesNotPour)
+{
+    const HINSTANCE inst = GetModuleHandleW(nullptr);
+    ScopedHwnd win{CreateWindowExW(0, L"STATIC", L"SysOwn", WS_POPUP, -30000, -30000, 200, 200, nullptr, nullptr, inst, nullptr)};
+    ASSERT_NE(win.hwnd, nullptr);
+    FakeGenieHost host;
+    GenieMinimize genie(inst, [](HWND) -> std::optional<RECT> { return RECT{10, 700, 58, 748}; }, [](HWND) { return false; });
+    genie.SetHardwareHost(&host);
+    genie.SetEnabled(true);
+    GenieMinimizeTestAccess::CachePictureFor(genie, win.hwnd, {100, 100, 300, 300}, MakeGenieTestPicture());
+
+    const size_t scenesBefore = host.scenes.size();
+    genie.Minimizing(win.hwnd);
+    EXPECT_EQ(host.scenes.size(), scenesBefore) << "Windows is animating this minimize: no second animation";
+    EXPECT_EQ(GenieMinimizeTestAccess::DisabledTransitionCount(genie), 0U);
+
+    genie.SetEnabled(false);
+    genie.SetHardwareHost(nullptr);
+}
+
+TEST(GenieMinimizeTest, OwnedMinimizePoursAndGivesTransitionsBack)
+{
+    const HINSTANCE inst = GetModuleHandleW(nullptr);
+    ScopedHwnd win{CreateWindowExW(0, L"STATIC", L"OwnMin", WS_POPUP, -30000, -30000, 200, 200, nullptr, nullptr, inst, nullptr)};
+    ASSERT_NE(win.hwnd, nullptr);
+    FakeGenieHost host;
+    GenieMinimize genie(inst, [](HWND) -> std::optional<RECT> { return RECT{10, 700, 58, 748}; }, [](HWND) { return false; });
+    genie.SetHardwareHost(&host);
+    genie.SetEnabled(true);
+    GenieMinimizeTestAccess::CachePictureFor(genie, win.hwnd, {100, 100, 300, 300}, MakeGenieTestPicture());
+    GenieMinimizeTestAccess::ArmTransitions(genie, win.hwnd);
+    ASSERT_TRUE(GenieMinimizeTestAccess::OwnsTransitions(genie, win.hwnd));
+
+    const size_t scenesBefore = host.scenes.size();
+    genie.Minimizing(win.hwnd);
+    EXPECT_GT(host.scenes.size(), scenesBefore);
+
+    genie.SetEnabled(false);
+    EXPECT_EQ(GenieMinimizeTestAccess::DisabledTransitionCount(genie), 0U) << "the system animation comes back on exit";
     genie.SetHardwareHost(nullptr);
 }
 

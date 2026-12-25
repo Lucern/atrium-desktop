@@ -1,9 +1,12 @@
 // The genie effect, as macOS minimizes (setting genieMinimize): a window going down pours into its icon on
 // the bar, its sides bending towards the icon while the picture slides down into it, the rows nearest the
 // bar first; one the bar restores pours back out of its icon the same way and dissolves into the window.
-// Windows' own minimize animation is off for the window in front while this is on
-// (DWMWA_TRANSITIONS_FORCEDISABLED), once a picture of it is at hand, and back on as soon as it is down,
-// so restoring it some other way is Windows' own. A minimized window has nothing to show: the picture is
+// Windows' own animation is left alone by default: DWMWA_TRANSITIONS_FORCEDISABLED disables *all* of a
+// window's transitions (minimize, maximize and restore), so holding it for the whole time a window is in
+// front makes the system's maximize/restore snap instead of animate. Atrium turns it off only for the few
+// moments it owns an animation: while the pointer is on the window's minimize button, and during its own
+// minimize/restore flights. Everything else (maximize, restore, a tray icon's own restore) stays Windows'.
+// A minimized window has nothing to show: the picture is
 // kept fresh while it is in front (often while the pointer is near its caption buttons, where a minimize
 // comes from), at its monitor's resolution, as Stage Manager keeps its pictures; pictures of windows
 // behind stay (a byte-bounded cache) so one brought back to front is held at once, if its picture still
@@ -29,6 +32,7 @@
 #include <span>
 #include <string_view>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 namespace atrium {
@@ -85,6 +89,32 @@ inline bool IsMinimizableWindowCandidate(LONG_PTR style, LONG_PTR exStyle, bool 
 inline bool ShouldRunPendingOnSnapshotFailure(HWND completedWindow, HWND pendingWindow, uint64_t completedRequestId, uint64_t pendingRequestId, bool ok)
 {
     return !ok && completedWindow != nullptr && completedWindow == pendingWindow && pendingRequestId != 0 && completedRequestId == pendingRequestId;
+}
+
+// DWM caption buttons are 46x32 at 100% scaling, close, maximize and minimize from the right edge of
+// the visible frame. Only the minimize button earns Atrium a turn at the animation; the maximize button
+// (and the rest of the title bar) must always keep Windows' own transition. Deliberately conservative:
+// missing a custom-drawn title bar costs a clean genie, never the system animation.
+inline RECT GenieMinimizeButtonRect(const RECT& frame, float scale)
+{
+    if (IsRectEmpty(&frame))
+        return {};
+    const LONG w = std::max(1L, LONG(46 * scale));
+    const LONG h = std::max(1L, LONG(32 * scale));
+    return RECT{frame.right - 3 * w, frame.top, frame.right - 2 * w, frame.top + h};
+}
+
+inline bool PointerOnGenieMinimizeButton(POINT pt, const RECT& frame, float scale)
+{
+    const RECT button = GenieMinimizeButtonRect(frame, scale);
+    return !IsRectEmpty(&button) && PtInRect(&button, pt) != FALSE;
+}
+
+// A flight may pour only when Atrium took the window's transitions off beforehand. Otherwise Windows is
+// animating that window and superposition would show two animations at once.
+inline bool ShouldPourOverWindowTransitions(bool ownsTransitions, bool alreadyFlying)
+{
+    return ownsTransitions && !alreadyFlying;
 }
 
 // How long Watch() waits before asking for another picture of the front window.
@@ -203,12 +233,16 @@ private:
     static LRESULT CALLBACK OverlayProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam);
     void EnsureOverlayWindow();
     void DestroyOverlayWindow();
-    void Watch();                                              // kWatchTimer: the window in front, its picture, its animations
+    void Watch();                                              // kWatchTimer: the window in front and its picture
     HWND ResolveWatchTarget() const;
     void PruneWatchMeta(HWND root);
     bool CachePicture(WindowSnapshots::Result& result);
-    void Release(HWND window, bool restoreTransitions = true); // its own animations back (unless another owner took it)
-    void Hold(HWND window, RECT target);                       // its own animations off
+    void Release(HWND window, bool restoreTransitions = true);
+    void Hold(HWND window, RECT target);                       // a picture and a target are ready: a flight may pour
+    bool OwnsWindowTransitions(HWND window) const;
+    void UpdateTransitions(HWND window);
+    void SetButtonTransitions(HWND window);
+    void SyncButtonTransitions();                              // kHoverTimer: only on the minimize button
     void AcquireTransitions(HWND window);
     void ReleaseTransitions(HWND window, bool restoreAttribute);
     std::optional<CachedPictureHit> LookupCachedPicture(HWND window);
@@ -247,7 +281,9 @@ private:
     std::function<bool(HWND)> skip_;
     bool enabled_ = false;
     HWINEVENTHOOK hook_ = nullptr, fgHook_ = nullptr, restoreHook_ = nullptr;
-    HWND front_ = nullptr, held_ = nullptr; // the window in front; the one whose animations are off
+    HWND front_ = nullptr, held_ = nullptr; // the window in front; the one with a picture and a target
+    HWND buttonHeld_ = nullptr;             // the one window currently under the minimize button (its transitions off)
+    std::unordered_set<HWND> transitionsDisabled_; // windows whose DWM transitions Atrium has actually turned off
     HWND selfRestoreWindow_ = nullptr;      // our own Restore(): its MINIMIZEEND must not launch a second flight
     ULONGLONG selfRestoreUntil_ = 0;
     RECT heldTarget_{}; // last taskbar position before an app hides its form to minimize
@@ -261,6 +297,8 @@ private:
     GenieFlightStateMachine stateMachine_;
     unsigned flightGen_ = 0;
     HWND pending_ = nullptr; // the bar's minimize, waiting for its picture
+    HWND pendingTransitions_ = nullptr;      // its short-lived hold, until MINIMIZESTART or the timeout
+    ULONGLONG pendingTransitionsUntil_ = 0;
     uint64_t nextSnapshotRequestId_ = 0;
     uint64_t pendingRequestId_ = 0;
     HWND primed_ = nullptr;  // Prime()d, until primedUntil_ (GetTickCount64)
