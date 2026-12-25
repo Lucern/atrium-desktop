@@ -26,6 +26,7 @@ constexpr const wchar_t* kStoreFolders[] = {L"\\steamapps\\common\\", L"\\epic g
 // Not games, though installed under a game store folder: launchers and utilities like any other app.
 constexpr const wchar_t* kStoreApps[] = {L"\\steamapps\\common\\wallpaper_engine\\",
                                          L"\\steamapps\\common\\obs studio\\",
+                                         L"\\steamapps\\common\\blender\\",
                                          L"\\steamapps\\common\\steamworks shared\\",
                                          L"\\epic games\\launcher\\",
                                          L"\\epic games\\epic online services\\",

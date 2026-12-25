@@ -17,8 +17,10 @@ Please review this page before opening an issue. Most questions about auto-hide 
 - [4. Why are global window open/close animations not supported? (Architecture)](#4-why-are-global-window-openclose-animations-not-supported-architecture)
   - [Will Atrium include cursor themes or wallpaper management?](#will-atrium-include-cursor-themes-or-wallpaper-management)
 - [5. Atrium is invisible in remote desktop/recording, or glass only shows static wallpaper](#5-atrium-is-invisible-in-remote-desktoprecording-or-glass-only-shows-static-wallpaper)
+  - [Why do I see a ghost cursor in the glass when I move the mouse over the taskbar?](#why-do-i-see-a-ghost-cursor-in-the-glass-when-i-move-the-mouse-over-the-taskbar)
   - [Why does WeChat lack the Genie effect or disappear behind the glass?](#why-does-wechat-lack-the-genie-effect-or-disappear-behind-the-glass)
 - [6. Privileges, optional services, and clean uninstall](#6-privileges-optional-services-and-clean-uninstall)
+  - [Why does the Win key open Windows Start only when certain apps have focus?](#why-does-the-win-key-open-windows-start-only-when-certain-apps-have-focus)
 - [7. Still need to report a bug? What to include](#7-still-need-to-report-a-bug-what-to-include)
 
 ---
@@ -49,6 +51,8 @@ If the Windows taskbar also reappears, check **Settings › System › Pause Atr
 
 - **To resume for this session**, right-click the Atrium icon in the Windows notification area and choose **Resume Atrium (paused for game)**.
 - **To keep using Atrium during games**, turn off the setting. The taskbar still stays out of the way in full-screen games to prevent accidental clicks at the screen edge.
+
+If the Atrium taskbar stays visible and the Win key works again as soon as you switch to the desktop, [check whether the foreground app is running as administrator](#why-does-the-win-key-open-windows-start-only-when-certain-apps-have-focus).
 
 Related reports include [frame drops in games #318](https://github.com/wynter-yaxley/atrium-desktop/issues/318) and [the pointer disappearing in a game #337](https://github.com/wynter-yaxley/atrium-desktop/issues/337).
 
@@ -131,7 +135,7 @@ These two frequently reported behaviors are **two sides of the same mechanism** 
 
 ### Case A: Atrium does not appear in remote desktop, screen sharing, or recordings
 
-- Normally, Atrium's liquid glass captures the live desktop behind it for real-time refraction. To prevent the glass from capturing itself recursively, Atrium excludes its own windows from screen capture (`WDA_EXCLUDEFROMCAPTURE`) by default, so some capture/remote apps cannot see Atrium.
+- To keep the glass from capturing itself, Atrium normally excludes its windows only from DXGI Desktop Duplication. Remote desktop and recording tools that use the same method also miss those windows. If Atrium falls back to Windows Graphics Capture (WGC), it must exclude those windows from capture system-wide, which can affect other screenshot and recording tools too.
 - **Fix**:
   - For **RustDesk** or **UU Remote**: keep **Remote control compatibility** on **Auto** (detecting RustDesk also requires **Host tray icons** enabled and the RustDesk tray icon visible).
   - For **ToDesk, Parsec, OBS, screen sharing**, or other remote tools: set **Remote control compatibility** to **Always enabled**.
@@ -142,6 +146,14 @@ These two frequently reported behaviors are **two sides of the same mechanism** 
   - Even if you did not select **Always enabled**, keeping the default **Auto** mode while **RustDesk** or **UU Remote** is running in the background automatically triggers this mode.
   - **To restore live refraction**: exit RustDesk / UU Remote when not in use, or set **Settings › System › Remote control compatibility** to **Disabled**.
 - **Hybrid GPU laptop / capture fallback**: On some iGPU + dGPU laptops, if desktop capture fails or returns black frames due to GPU adapter mismatch, Atrium falls back to wallpaper so the glass does not turn black. In Windows **Settings › System › Display › Graphics**, set `Atrium.exe` to **Power saving** (matching the display-driving GPU) and restart Atrium; if it persists, attach `core.log`.
+
+### Why do I see a ghost cursor in the glass when I move the mouse over the taskbar?
+
+On some devices, the desktop image captured by DXGI already includes the pointer. The glass blurs and refracts that copy along with the background, so you may see a faint second pointer next to the real one as you move the mouse.
+
+**To avoid the ghost cursor, try setting Settings › System › Remote control compatibility to Always enabled.** The glass will show static wallpaper and lose live refraction. You can restore your previous setting after testing.
+
+Atrium originally used WGC, which can omit the pointer but can also hide Atrium windows from screenshots, recordings, and remote sessions. To keep those windows visible in more tools, Atrium [switched to DXGI by default](https://github.com/wynter-yaxley/atrium-desktop/commit/2d937953a8611b5cdd714251bb694c87b51731b0). See [#254](https://github.com/wynter-yaxley/atrium-desktop/issues/254#issuecomment-7270845636) and [#575](https://github.com/wynter-yaxley/atrium-desktop/issues/575).
 
 ### Why does WeChat lack the Genie effect or disappear behind the glass?
 
@@ -158,6 +170,16 @@ If you do not need to hide your chats, turn off the option, quit WeChat complete
 - **No administrator rights or background services by default**: Atrium runs normally as a standard user with no background Windows services.
 - **Optional Enhanced Search service**: Only when you explicitly enable **Enhanced search** (NTFS index) in Spotlight does Atrium request a one-time UAC prompt to install the optional `AtriumIndexer` service. It can be removed anytime from Settings or the uninstall script.
 - **Clean restoration**: Exiting or uninstalling Atrium restores the native Windows taskbar automatically.
+
+### Why does the Win key open Windows Start only when certain apps have focus?
+
+When Atrium runs with standard privileges and the foreground app runs as administrator, Atrium lets Windows handle **Win** and **Win + number**. Pressing Win may open Windows Start, and Win + number no longer follows the order of apps on the Atrium taskbar. This can happen even with **Pause Atrium during games** turned off.
+
+The difference in privileges also affects window management. **Stage Manager** skips windows running with higher privileges than Atrium, and those windows minimize without Atrium’s **Genie effect**.
+
+**How can I check?** Press Win on the desktop or in File Explorer, then try again with the affected app (such as OBS) in focus. If the problem occurs only in that app, open **Task Manager › Details**, right-click a column heading, choose **Select columns**, and enable **Elevated**. Compare the entries for the app and Atrium.
+
+If the app does not need administrator rights, quit it completely and reopen it with standard privileges, then try again. If it needs administrator rights, switch to the desktop before pressing Win. You can leave Atrium running with standard privileges.
 
 ---
 
