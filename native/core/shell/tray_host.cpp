@@ -6,7 +6,6 @@
 #include "shell/task_model.h"
 #include "shell/tray_host_wire.h"
 #include "shell/tray_match.h"
-#include "shell/tray_model.h"
 #include "win32_path.h"
 
 #include <objbase.h>
@@ -892,9 +891,6 @@ HostSendStatus TrayHost::Send(const std::wstring& key, tray::HostAction action, 
     const std::vector<UINT> seq = tray::CallbackSequence(action, version);
     if (seq.empty())
         return HostSendStatus::NotSent;
-    // The icon's owner pid is authoritative here. Arm the genie effect before the
-    // first callback notification leaves Atrium: the app raises its own window.
-    TrayModel::ArmHostedRestore(pid, action);
     const auto before = checkPlacement ? HiddenMaximizedWindow(pid) : tray::TrayRestore{};
     size_t sentCount = 0;
     for (UINT notification : seq) {

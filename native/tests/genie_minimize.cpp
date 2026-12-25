@@ -46,19 +46,6 @@ struct GenieMinimizeTestAccess {
     static void SetFront(GenieMinimize& g, HWND window) { g.front_ = window; }
     static void Prune(GenieMinimize& g, HWND root) { g.PruneWatchMeta(root); }
     static size_t CachedPictureCount(const GenieMinimize& g) { return g.pictureCache_.Count(); }
-    static int TransitionHoldCount(const GenieMinimize& g, HWND h)
-    {
-        const auto it = g.transitionHolds_.find(h);
-        return it == g.transitionHolds_.end() ? 0 : it->second;
-    }
-    static size_t HostedHoldCount(const GenieMinimize& g) { return g.hostedRestoreHolds_.size(); }
-    static bool MinAnimateHeld(const GenieMinimize& g) { return g.minAnimateHeld_; }
-    static void ExpireHostedHolds(GenieMinimize& g) { g.ExpireHostedRestoreHolds(); }
-    static void ExpireHostedHoldNow(GenieMinimize& g, HWND h)
-    {
-        if (const auto it = g.hostedRestoreHolds_.find(h); it != g.hostedRestoreHolds_.end())
-            it->second = 0;
-    }
 };
 
 } // namespace atrium
@@ -378,55 +365,6 @@ TEST(GenieMinimizeTest, ExternalRestorePoursOnlyOnce)
     EXPECT_FALSE(ShouldPourOnExternalRestore(true, true, false)) << "our own restore is already animated";
     EXPECT_FALSE(ShouldPourOnExternalRestore(true, false, true)) << "a flight on screen is reused";
     EXPECT_FALSE(ShouldPourOnExternalRestore(false, true, true));
-}
-
-TEST(GenieMinimizeTest, HostedRestoreHoldOnlyExpiresAfterItsFlight)
-{
-    EXPECT_TRUE(ShouldExpireHostedRestoreHold(false, 1000, 900));
-    EXPECT_FALSE(ShouldExpireHostedRestoreHold(false, 800, 900)) << "the app still has time to raise its window";
-    EXPECT_FALSE(ShouldExpireHostedRestoreHold(true, 5000, 900)) << "the genie flight is on screen";
-    EXPECT_FALSE(ShouldExpireHostedRestoreHold(true, 5000, 6000));
-
-    EXPECT_TRUE(ShouldTakeMinAnimate(false, true, 1));
-    EXPECT_FALSE(ShouldTakeMinAnimate(false, true, 0)) << "already off, nothing to put back";
-    EXPECT_FALSE(ShouldTakeMinAnimate(true, true, 1)) << "we already own the setting";
-    EXPECT_FALSE(ShouldTakeMinAnimate(false, false, 1)) << "no window to restore";
-    EXPECT_TRUE(ShouldGiveMinAnimateBack(true, false));
-    EXPECT_FALSE(ShouldGiveMinAnimateBack(true, true)) << "a hold is still alive";
-    EXPECT_FALSE(ShouldGiveMinAnimateBack(false, false));
-}
-
-TEST(GenieMinimizeTest, TrayClickHoldsTheWindowsOwnRestoreAnimation)
-{
-    // A tray icon's callback raises a minimized window itself. Windows' restore
-    // animation must already be off when the callback is sent, or the genie flight
-    // started by MINIMIZEEND runs on top of it.
-    const HINSTANCE inst = GetModuleHandleW(nullptr);
-    ScopedHwnd win{CreateWindowExW(0, L"STATIC", L"TrayRestore", WS_POPUP | WS_VISIBLE, -30000, -30000, 200, 200, nullptr, nullptr, inst, nullptr)};
-    ASSERT_TRUE(win.hwnd);
-    FakeGenieHost host;
-    GenieMinimize genie(inst, [](HWND) -> std::optional<RECT> { return RECT{10, 700, 58, 748}; }, [](HWND) { return false; });
-    genie.SetHardwareHost(&host);
-    genie.SetEnabled(true);
-    GenieMinimizeTestAccess::CachePictureFor(genie, win.hwnd, {100, 100, 300, 300}, MakeGenieTestPicture());
-    ShowWindow(win.hwnd, SW_MINIMIZE);
-    ASSERT_TRUE(IsIconic(win.hwnd));
-
-    genie.PrepareHostedRestore(GetCurrentProcessId());
-    EXPECT_EQ(GenieMinimizeTestAccess::TransitionHoldCount(genie, win.hwnd), 1);
-    EXPECT_EQ(GenieMinimizeTestAccess::HostedHoldCount(genie), 1u);
-    EXPECT_TRUE(GenieMinimizeTestAccess::MinAnimateHeld(genie)) << "the session's own restore animation is off as well";
-    genie.PrepareHostedRestore(GetCurrentProcessId());
-    EXPECT_EQ(GenieMinimizeTestAccess::TransitionHoldCount(genie, win.hwnd), 1) << "a second click must not stack holds";
-
-    GenieMinimizeTestAccess::ExpireHostedHoldNow(genie, win.hwnd);
-    GenieMinimizeTestAccess::ExpireHostedHolds(genie);
-    EXPECT_EQ(GenieMinimizeTestAccess::TransitionHoldCount(genie, win.hwnd), 0) << "a click that restores nothing gives the animation back";
-    EXPECT_EQ(GenieMinimizeTestAccess::HostedHoldCount(genie), 0u);
-    EXPECT_FALSE(GenieMinimizeTestAccess::MinAnimateHeld(genie)) << "the user's MinAnimate value is put back";
-
-    genie.SetEnabled(false);
-    genie.SetHardwareHost(nullptr);
 }
 
 TEST(GenieMinimizeTest, UnheldMinimizeKeepsPicturePolicy)

@@ -26,7 +26,6 @@ constexpr UINT_PTR kWatchTimer = 0x4751, kIdleTimer = 0x4752, kFreshTimer = 0x47
 constexpr UINT kWatchMs = 300, kStateMs = 16, kFreshMs = 180, kIdleMs = 4000;
 constexpr ULONGLONG kDrawnMs = 350, kNearMs = 1000, kFarMs = 8000;
 constexpr double kHoldMs = 90;
-constexpr ULONGLONG kHostedRestoreHoldMs = 1500; // an app's tray callback can travel through the agent's pipe
 constexpr int kRows = 64, kBoundsPadPx = 8;
 constexpr size_t kPictureBudget = 128ULL * 1024 * 1024; // pictures of windows not in front stay, for their caption-button minimize
 constexpr wchar_t kOverlayClass[] = L"AtriumGenieOverlay";
@@ -51,10 +50,10 @@ void CALLBACK OnMinimizeEnd(HWINEVENTHOOK, DWORD, HWND window, LONG object, LONG
         g_genie->Restored(window);
 }
 
-HRESULT SetTransitionsDisabled(HWND h, bool disabled)
+void SetTransitionsDisabled(HWND h, bool disabled)
 {
     const BOOL off = disabled ? TRUE : FALSE;
-    return DwmSetWindowAttribute(h, DWMWA_TRANSITIONS_FORCEDISABLED, &off, sizeof(off));
+    DwmSetWindowAttribute(h, DWMWA_TRANSITIONS_FORCEDISABLED, &off, sizeof(off));
 }
 
 bool IsWindowCloaked(HWND h)
@@ -392,8 +391,6 @@ void GenieMinimize::Shutdown()
         if (!(skip_ && skip_(kv.first)) && IsWindow(kv.first))
             SetTransitionsDisabled(kv.first, false);
     transitionHolds_.clear();
-    hostedRestoreHolds_.clear();
-    GiveMinAnimateBack();
     pictureCache_.Clear();
     pictureMeta_.clear();
     front_ = nullptr;
@@ -436,11 +433,10 @@ void GenieMinimize::SetTiming(double flightMs, double dissolveMs)
     stateMachine_.SetConfig(cfg);
 }
 
-HRESULT GenieMinimize::AcquireTransitions(HWND window)
+void GenieMinimize::AcquireTransitions(HWND window)
 {
     if (window && transitionHolds_[window]++ == 0)
-        return SetTransitionsDisabled(window, true);
-    return S_OK;
+        SetTransitionsDisabled(window, true);
 }
 
 void GenieMinimize::ReleaseTransitions(HWND window, bool restoreAttribute)
@@ -574,7 +570,6 @@ void GenieMinimize::PruneWatchMeta(HWND root)
 // The window in front: its picture kept fresh, and its own minimize animation off once there is one.
 void GenieMinimize::Watch()
 {
-    ExpireHostedRestoreHolds();
     if (pending_)
         return;
     HWND root = ResolveWatchTarget();
@@ -844,115 +839,12 @@ void GenieMinimize::Restored(HWND window)
     if (!hit || !to)
         return;
     eventMs_ = ClockMs();
-    Log(L"genie: %p came back without the bar; pouring its cached picture out (held=%d minAnimate=%d)", window,
-        hostedRestoreHolds_.contains(window) ? 1 : 0, minAnimateHeld_ ? 0 : savedMinAnimate_);
+    Log(L"genie: %p came back without the bar; pouring its cached picture out", window);
     if (hardwareHost_) {
         LaunchHardwareFlight(window, *hit, *to, nullptr, true, false);
         return;
     }
     Launch(Flight{hit->picture, {}, hit->frame, *to, 0, window});
-}
-
-// A tray icon's left click restores its app's window with Windows' own animation,
-// while our MINIMIZEEND hook pours the cached picture out. Setting the attribute
-// when that event arrives is too late: the shell has already started the animation.
-// Do it before the callback leaves Atrium, for the minimized windows of that icon's
-// process that the hook would actually pour (a cached picture of the right window).
-void GenieMinimize::PrepareHostedRestore(DWORD pid)
-{
-    if (!enabled_ || !pid)
-        return;
-    const ULONGLONG now = GetTickCount64();
-    ExpireHostedRestoreHolds();
-    struct Look {
-        GenieMinimize* self;
-        DWORD pid;
-        std::vector<HWND> hits;
-    } look{this, pid, {}};
-    EnumWindows(
-        [](HWND hwnd, LPARAM param) -> BOOL {
-            auto& l = *reinterpret_cast<Look*>(param);
-            DWORD windowPid = 0;
-            GetWindowThreadProcessId(hwnd, &windowPid);
-            if (windowPid != l.pid || !IsIconic(hwnd) || !IsWindowVisible(hwnd))
-                return TRUE;
-            GenieMinimize& g = *l.self;
-            // Exactly the windows Restored() would pour: a live cached picture of
-            // the right window, with none of the conditions that reject a flight.
-            if (hwnd == g.pending_ || (g.skip_ && g.skip_(hwnd)) || WindowHasHigherIntegrity(hwnd) || !g.LookupCachedPicture(hwnd))
-                return TRUE;
-            l.hits.push_back(hwnd);
-            return TRUE;
-        },
-        reinterpret_cast<LPARAM>(&look));
-    for (HWND hwnd : look.hits) {
-        if (hostedRestoreHolds_.contains(hwnd)) {
-            hostedRestoreHolds_[hwnd] = now + kHostedRestoreHoldMs; // a second click only extends the hold
-            continue;
-        }
-        const HRESULT hr = AcquireTransitions(hwnd); // the reference count is what releases the attribute again
-        hostedRestoreHolds_[hwnd] = now + kHostedRestoreHoldMs;
-        Log(L"genie: tray restore pid=%lu holds %p (transitions off, hr=0x%lx)", pid, hwnd, static_cast<long>(hr));
-    }
-    if (look.hits.empty())
-        Log(L"genie: tray restore pid=%lu: no minimized window with a cached picture", pid);
-    TakeMinAnimate();
-}
-
-void GenieMinimize::TakeMinAnimate()
-{
-    if (minAnimateHeld_ || hostedRestoreHolds_.empty())
-        return;
-    ANIMATIONINFO info{sizeof(ANIMATIONINFO)};
-    if (!SystemParametersInfoW(SPI_GETANIMATION, sizeof(ANIMATIONINFO), &info, 0)) {
-        Log(L"genie: could not read MinAnimate (%lu)", GetLastError());
-        return;
-    }
-    if (ShouldTakeMinAnimate(minAnimateHeld_, !hostedRestoreHolds_.empty(), info.iMinAnimate)) {
-        ANIMATIONINFO off{sizeof(ANIMATIONINFO)};
-        off.iMinAnimate = 0;
-        if (!SystemParametersInfoW(SPI_SETANIMATION, sizeof(ANIMATIONINFO), &off, 0)) {
-            Log(L"genie: could not take MinAnimate off (%lu)", GetLastError());
-            return;
-        }
-    }
-    savedMinAnimate_ = info.iMinAnimate;
-    minAnimateHeld_ = true;
-    Log(L"genie: MinAnimate %d -> 0 for a tray restore (session only)", savedMinAnimate_);
-}
-
-void GenieMinimize::GiveMinAnimateBack()
-{
-    if (!ShouldGiveMinAnimateBack(minAnimateHeld_, !hostedRestoreHolds_.empty()))
-        return;
-    minAnimateHeld_ = false;
-    if (savedMinAnimate_ != 0) {
-        ANIMATIONINFO on{sizeof(ANIMATIONINFO)};
-        on.iMinAnimate = savedMinAnimate_;
-        if (!SystemParametersInfoW(SPI_SETANIMATION, sizeof(ANIMATIONINFO), &on, 0))
-            Log(L"genie: could not give MinAnimate back (%lu)", GetLastError());
-    }
-    Log(L"genie: MinAnimate %d restored", savedMinAnimate_);
-    savedMinAnimate_ = 0;
-}
-
-void GenieMinimize::ExpireHostedRestoreHolds()
-{
-    if (hostedRestoreHolds_.empty())
-        return;
-    const ULONGLONG now = GetTickCount64();
-    for (auto it = hostedRestoreHolds_.begin(); it != hostedRestoreHolds_.end();) {
-        const HWND window = it->first;
-        const bool flying = std::ranges::any_of(hwFlights_, [window](const HardwareFlight& f) { return f.window == window; }) ||
-                            std::ranges::any_of(flights_, [window](const Flight& f) { return f.window == window; });
-        if (!ShouldExpireHostedRestoreHold(flying, now, it->second)) {
-            ++it;
-            continue;
-        }
-        ReleaseTransitions(window, !(skip_ && skip_(window)));
-        it = hostedRestoreHolds_.erase(it);
-    }
-    GiveMinAnimateBack();
 }
 
 void GenieMinimize::LaunchHardwareFlight(HWND window, const CachedPictureHit& hit, const RECT& to, std::function<void()> cb, bool isRestore, bool waitForCover)
@@ -1077,7 +969,6 @@ bool GenieMinimize::ReconcileHardwareFlights(const std::vector<GenieFlightFrame>
 
 void GenieMinimize::TickHardwareFlights(double nowMs)
 {
-    ExpireHostedRestoreHolds();
     if (!hardwareHost_ || hwFlights_.empty()) {
         if (hwOverlay_)
             KillTimer(hwOverlay_, kStateTimer);

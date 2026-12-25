@@ -324,19 +324,4 @@ TEST(TrayProtocolTest, UpdateHostIconVersionInfersV4WhenSetVersionMissedAndHonou
     }
 }
 
-TEST(TrayProtocolTest, HostedRestoreArmedOnlyForActivationClicks)
-{
-    // Only a click that can raise the app's window may take Windows' restore
-    // animation off. A context menu, hover or middle click must leave every window alone.
-    EXPECT_TRUE(ShouldArmHostedRestore(HostAction::Left));
-    EXPECT_TRUE(ShouldArmHostedRestore(HostAction::Double));
-    EXPECT_TRUE(ShouldArmHostedRestore(HostAction::DoubleContinuation));
-    EXPECT_TRUE(ShouldArmHostedRestore(HostAction::Open));
-    EXPECT_FALSE(ShouldArmHostedRestore(HostAction::Right));
-    EXPECT_FALSE(ShouldArmHostedRestore(HostAction::Middle));
-    EXPECT_FALSE(ShouldArmHostedRestore(HostAction::HoverIn));
-    EXPECT_FALSE(ShouldArmHostedRestore(HostAction::PopupOpen));
-    EXPECT_FALSE(ShouldArmHostedRestore(HostAction::PopupClose));
-}
-
 } // namespace
